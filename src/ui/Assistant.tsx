@@ -3,7 +3,7 @@ import { useEffect, useReducer, useRef, useState } from 'react';
 import { QUICK_ACTIONS, mutationSummary } from '../core';
 import { assistant, type Action, type VoiceNote } from '../app/assistant';
 import { useApp } from './ctx';
-import { ICON, Check, Loader2, Mic, Send, Sparkles, Trash2, Undo2 } from './icons';
+import { ICON, Check, FileText, Loader2, Mic, Send, Sparkles, Trash2, Undo2 } from './icons';
 import { Segmented, Sheet, Toggle, btn, chip, ghost, input, note } from './kit';
 import { settings } from '../app/settings';
 import { useSettings } from './hooks';
@@ -170,15 +170,60 @@ function Chat() {
   );
 }
 
+/** Paste a meeting transcript, notes or an email and sort it into tasks. */
+export function PasteTranscript({ onSorted, initial = '' }: { onSorted: (id: string) => void; initial?: string }) {
+  const { rt } = useApp();
+  const [text, setText] = useState(initial);
+  const ready = rt.service.hasAi();
+  return (
+    <form
+      className="flex flex-col gap-2"
+      data-testid="paste-transcript"
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (!text.trim()) return;
+        const id = await assistant.addVoice(text, false, 'paste');
+        setText('');
+        onSorted(id);
+      }}
+    >
+      <textarea
+        className={`${input} min-h-36 py-2`}
+        aria-label="Transcript or notes"
+        placeholder="Paste a meeting or call transcript, notes or an email. The AI picks out what you need to do."
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="submit" className={btn} disabled={!text.trim() || !ready}>
+          Sort into tasks
+        </button>
+        <span className="text-[13px] text-pencil">{ready ? 'You review every task before it’s added.' : 'Add an AI key in Settings → AI first.'}</span>
+      </div>
+    </form>
+  );
+}
+
 function VoiceList({ onOpen }: { onOpen: (id: string) => void }) {
   const { voice } = useAssistant();
-  if (!voice.length) return <p className={`${note} py-8 text-center`}>Hold the + button and talk for a while. Longer voice notes are sorted by AI and kept here with their transcript.</p>;
+  const [paste, setPaste] = useState(false);
   return (
+    <div className="flex flex-col gap-3">
+      {paste ? (
+        <PasteTranscript onSorted={(id) => (setPaste(false), onOpen(id))} />
+      ) : (
+        <button type="button" className={`${ghost} self-start border border-rule`} data-testid="open-paste" onClick={() => setPaste(true)}>
+          Paste a transcript…
+        </button>
+      )}
+      {!voice.length ? (
+        <p className={`${note} py-6 text-center`}>Hold the + button and talk for a while, or paste a transcript. Longer notes are sorted by AI and kept here with what was said.</p>
+      ) : (
     <ul className="flex flex-col" data-testid="voice-list">
       {voice.map((v) => (
         <li key={v.id}>
           <button type="button" className="flex w-full items-start gap-3 border-b border-rule px-1 py-3 text-left hover:bg-paper-2" onClick={() => onOpen(v.id)}>
-            <Mic {...ICON} size={18} className="mt-0.5 shrink-0 text-pencil" />
+            {v.source === 'paste' ? <FileText {...ICON} size={18} className="mt-0.5 shrink-0 text-pencil" /> : <Mic {...ICON} size={18} className="mt-0.5 shrink-0 text-pencil" />}
             <span className="min-w-0 flex-1">
               <span className="line-clamp-2 text-[15px] text-ink">{v.summary ?? v.transcript}</span>
               <span className="text-[13px] text-pencil">
@@ -189,6 +234,8 @@ function VoiceList({ onOpen }: { onOpen: (id: string) => void }) {
         </li>
       ))}
     </ul>
+      )}
+    </div>
   );
 }
 
@@ -210,7 +257,7 @@ export function AssistantPanel({ onClose, tab: initialTab = 'chat', onVoice }: {
           {(
             [
               ['chat', 'Chat'],
-              ['voice', 'Voice notes'],
+              ['voice', 'Voice & transcripts'],
             ] as const
           ).map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={tab === id} className={chip(tab === id)} onClick={() => setTab(id)}>
@@ -234,10 +281,10 @@ export function VoiceNoteSheet({ id, onClose }: { id: string; onClose: () => voi
   const pending = v.actions.filter((a) => a.state === 'proposed' || a.state === 'undone' || a.state === 'failed');
   const applied = v.actions.filter((a) => a.state === 'applied');
   return (
-    <Sheet title="Voice note" onClose={onClose} testId="voice-note">
+    <Sheet title={v.source === 'paste' ? 'Pasted text' : 'Voice note'} onClose={onClose} testId="voice-note">
       <div className="flex flex-col gap-4">
         <section className="flex flex-col gap-1">
-          <p className="text-[13px] font-semibold uppercase tracking-wide text-pencil">What you said</p>
+          <p className="text-[13px] font-semibold uppercase tracking-wide text-pencil">{v.source === 'paste' ? 'What you pasted' : 'What you said'}</p>
           {edit !== null ? (
             <>
               <textarea className={`${input} min-h-32 py-2`} value={edit} onChange={(e) => setEdit(e.target.value)} aria-label="Transcript" />
@@ -251,8 +298,8 @@ export function VoiceNoteSheet({ id, onClose }: { id: string; onClose: () => voi
               </div>
             </>
           ) : (
-            <button type="button" className="whitespace-pre-wrap rounded-lg border border-rule bg-card p-3 text-left text-[15px] leading-relaxed text-ink" onClick={() => setEdit(v.transcript)} title="Tap to fix the transcript">
-              “{v.transcript}”
+            <button type="button" className="max-h-72 overflow-y-auto whitespace-pre-wrap rounded-lg border border-rule bg-card p-3 text-left text-[15px] leading-relaxed text-ink" onClick={() => setEdit(v.transcript)} title="Tap to fix the text">
+              {v.source === 'paste' ? v.transcript : `“${v.transcript}”`}
             </button>
           )}
         </section>
@@ -314,7 +361,7 @@ export function VoiceNoteSheet({ id, onClose }: { id: string; onClose: () => voi
             onClose();
           }}
         >
-          <Trash2 {...ICON} size={14} /> Delete voice note
+          <Trash2 {...ICON} size={14} /> Delete {v.source === 'paste' ? 'this' : 'voice note'}
         </button>
       </div>
     </Sheet>

@@ -68,6 +68,7 @@ import {
   EVENT_TEMPLATES,
   HABITS_PATH,
   applyPipeline,
+  dayLabel,
   type TaskFields,
   archivable,
   blockedPaths,
@@ -192,17 +193,20 @@ export class TaskService {
     if (!raw.trim()) return null;
     const c: Capture = { id: newId(), raw: raw.trim(), source, project: opts.project ?? INBOX, createdAt: Date.now(), ...(opts.due !== undefined ? { due: opts.due } : {}) };
     const parsed = parseQuickAdd(c.raw);
-    if (opts.today && !parsed.due_date && !parsed.someday && c.due === undefined) {
-      // A repeating task added on Today starts on its first real day ("every 3rd Tuesday" isn't today).
-      const first = parsed.recurrence ? nextOccurrence(parsed.recurrence, null, new Date(Date.now() - 864e5)) : null;
+    if (!parsed.due_date && !parsed.someday && c.due === undefined) {
+      // A repeating task starts on its first real day ("every 3rd Tuesday" isn't today), so it shows up
+      // on the right day instead of sitting undated. Today counts unless its time has already passed.
+      const now = new Date();
+      const passed = !!parsed.time && parsed.time <= `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+      const first = parsed.recurrence ? nextOccurrence(parsed.recurrence, null, passed ? now : new Date(now.getTime() - 864e5)) : null;
       if (first) c.due = first;
-      else c.raw = `${c.raw} today`;
+      else if (opts.today) c.raw = `${c.raw} today`;
     }
     await this.db.captures.put(c);
     const snack = opts.snackbar ?? true;
     const key = `cap-${c.id}`;
     const done = this.triage(c).then((t) => {
-      if (snack && t) showSnackbar({ key, message: `Added: ${t.title}${t.due_date ? ` · ${t.due_date === todayStr() ? 'today' : t.due_date}${t.due_time ? ` ${t.due_time}` : ''}` : ''}`, action: { label: 'Undo', run: () => void this.remove(t.path, false) } });
+      if (snack && t) showSnackbar({ key, message: `Added: ${t.title}${t.due_date ? ` · ${dayLabel(t.due_date).toLowerCase()}${t.due_time ? ` ${t.due_time}` : ''}` : ''}`, action: { label: 'Undo', run: () => void this.remove(t.path, false) } });
       else if (snack) showSnackbar({ key, message: `Saved: ${parseQuickAdd(c.raw).title} · waiting for AI` });
       return t;
     });

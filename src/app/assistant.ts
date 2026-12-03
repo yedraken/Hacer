@@ -9,6 +9,7 @@ import {
   assistantSystemPrompt,
   describeMutation,
   isLongDictation,
+  MAX_SORT_CHARS,
   minimizeTasks,
   mutationSummary,
   parseAssistantReply,
@@ -50,6 +51,8 @@ export interface ChatTurn {
 export interface VoiceNote {
   id: string;
   at: number;
+  /** Dictated, or pasted by hand (a meeting transcript, notes, an email). */
+  source?: 'voice' | 'paste';
   transcript: string;
   status: 'sorting' | 'ready' | 'failed';
   summary?: string;
@@ -117,9 +120,12 @@ async function applyOne(s: TaskService, m: Mutation, byId: Map<string, Task>): P
     case 'APPEND_SUBTASKS':
       ok = await s.appendSteps(fresh!.path, m.payload);
       break;
-    case 'COMPLETE_TASK':
-      ok = await s.setStatus(fresh!.path, 'done', false);
+    case 'COMPLETE_TASK': {
+      // A task that waits for another one can't be completed: report it as not done.
+      const r = await s.setStatus(fresh!.path, 'done', false);
+      ok = r?.status === 'done' ? r : null;
       break;
+    }
   }
   if (!ok) return null;
   const after = await s.livePaths();
@@ -229,9 +235,9 @@ export const assistant = {
   // ---------- voice notes ----------
 
   /** Keeps the transcript and asks the AI to sort it. The note opens for review when it's ready. */
-  async addVoice(transcript: string, open = true): Promise<string> {
+  async addVoice(transcript: string, open = true, source: 'voice' | 'paste' = 'voice'): Promise<string> {
     await load();
-    const note: VoiceNote = { id: uid(), at: Date.now(), transcript: transcript.trim(), status: 'sorting', actions: [] };
+    const note: VoiceNote = { id: uid(), at: Date.now(), source, transcript: transcript.trim(), status: 'sorting', actions: [] };
     voice = [note, ...voice];
     await saveVoice();
     emit();
@@ -252,7 +258,8 @@ export const assistant = {
       const { tasks, byId, projects } = await context();
       let reply = null;
       for (let i = 0; i < 2 && !reply; i++) {
-        const raw = await chatJson(voiceSystemPrompt(minimizeTasks(tasks), projects), [{ role: 'user', content: note.transcript }], settings.get().ai);
+        const text = note.transcript.length > MAX_SORT_CHARS ? `${note.transcript.slice(0, MAX_SORT_CHARS)}\n[…cut: the text was too long]` : note.transcript;
+        const raw = await chatJson(voiceSystemPrompt(minimizeTasks(tasks), projects, new Date(), note.source ?? 'voice'), [{ role: 'user', content: text }], settings.get().ai, 3000);
         reply = parseAssistantReply(raw, new Set(byId.keys()));
       }
       if (!reply) throw new Error('unreadable reply');
@@ -273,7 +280,7 @@ export const assistant = {
   async addAsTask(id: string): Promise<void> {
     const note = voice.find((v) => v.id === id);
     if (!note || !svc) return;
-    await svc.capture(note.transcript, 'voice');
+    await svc.capture(note.transcript.replace(/\s+/g, ' ').slice(0, 300), note.source === 'paste' ? 'share' : 'voice');
   },
 
   async removeVoice(id: string): Promise<void> {

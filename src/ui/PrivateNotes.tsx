@@ -86,6 +86,11 @@ export function QuickNote({ path: initialPath, onClose, onAll }: { path?: string
   closeRef.current = close;
   useEffect(() => pushBack(() => void closeRef.current()), []);
   useEffect(() => {
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && void closeRef.current();
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, []);
+  useEffect(() => {
     const t = setTimeout(() => void save(), 2500);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -254,7 +259,7 @@ export function PrivateNotesPage({ onClose, onOpen }: { onClose: () => void; onO
       ) : st.status === 'locked' ? (
         <Unlock />
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-2" onPointerDown={() => privateNotes.touch()} onKeyDown={() => privateNotes.touch()}>
           <div className="flex gap-2">
             <label className="relative flex-1">
               <Search {...ICON} size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-pencil" />

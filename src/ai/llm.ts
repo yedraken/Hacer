@@ -227,12 +227,12 @@ export async function chatText(system: string, user: string, s: AiSettings): Pro
  * S33 assistant and voice sorting: a conversation that must come back as JSON.
  * Throws the usual Ai* errors so the panel can say what went wrong; strict privacy blocks it.
  */
-export async function chatJson(system: string, messages: ChatMessage[], s: AiSettings): Promise<string> {
+export async function chatJson(system: string, messages: ChatMessage[], s: AiSettings, maxTokens = 1600): Promise<string> {
   const { settings } = await import('../app/settings');
   if (settings.get().strictPrivacy) throw new AiNotConfiguredError('strict privacy');
   const id = s.triageProvider;
   if (!id || !keyVault.has(id)) throw new AiNotConfiguredError('no provider');
-  const text = await chatMessages(id, s, system, messages, true, 1600, 60_000);
+  const text = await chatMessages(id, s, system, messages, true, maxTokens, 90_000);
   if (!text) throw new AiUnavailableError('empty reply');
   return text;
 }

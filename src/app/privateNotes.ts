@@ -56,20 +56,28 @@ function touch() {
   if (key) lockTimer = setTimeout(() => privateNotes.lock(), AUTO_LOCK_MS);
 }
 
+// Decrypted notes by path + ciphertext, so a sync of an unrelated file doesn't re-open every note.
+let cache = new Map<string, PrivateNote>();
+
 async function decryptAll(files: LocalFile[]) {
   if (!key) return;
   const k = key;
   const out: PrivateNote[] = [];
+  const next = new Map<string, PrivateNote>();
   let bad = 0;
   for (const f of files) {
     if (f.deleted || !isPrivateNotePath(f.path)) continue;
+    const id = f.path + '\u0000' + f.content;
     try {
-      out.push(await openNote(k, f.path, f.content));
+      const n = cache.get(id) ?? (await openNote(k, f.path, f.content));
+      next.set(id, n);
+      out.push(n);
     } catch {
       bad++;
     }
   }
-  if (key !== k) return;
+  if (key !== k) return; // locked meanwhile: keep nothing
+  cache = next;
   notes = out.sort((a, b) => b.updated - a.updated);
   unreadable = bad;
   emit();
@@ -212,6 +220,7 @@ export const privateNotes = {
   lock() {
     key = null;
     notes = [];
+    cache = new Map();
     if (lockTimer) clearTimeout(lockTimer);
     emit();
   },

@@ -7,6 +7,7 @@
 //   "Standup every weekday 9:30 remind me"      → recurrence weekdays, reminder at the time
 // Anything not recognised stays in the title.
 import { ymd } from './dates';
+import { parseRec } from './recurrence';
 import { ENERGY, MINUTES, type Energy, type Minutes } from './types';
 
 export { ymd };
@@ -204,6 +205,9 @@ function parseRepeat(s: string): { s: string; rec: string | null; timeHint: stri
     const picks = [pick(nth[1], nth[2]), ...(nth[3] ? [pick(nth[3], nth[4])] : [])];
     return { s: s.slice(0, nth.index) + ' ' + s.slice(nth.index + nth[0].length), rec: `monthly:${picks.join(',')}`, timeHint: null, firstDay: null };
   }
+  // Raw schema tokens, as written in the files: "monthly:1", "weekly:mon,thu", "every:3d", "yearly:02-15".
+  const raw = /\s((?:daily|weekdays|weekly|monthly|every|yearly)(?::[a-z0-9,-]+)?)(?=\s|$)/i.exec(s);
+  if (raw && raw[1].includes(':') && parseRec(raw[1].toLowerCase())) return { s: s.slice(0, raw.index) + ' ' + s.slice(raw.index + raw[0].length), rec: raw[1].toLowerCase(), timeHint: null, firstDay: null };
   const rules: [RegExp, (m: RegExpExecArray) => string][] = [
     [/\s(?:on\s+)?the\s+first\s+weekday\s+of\s+(?:the|each|every)\s+month\b/i, () => 'monthly:1wd'],
     [/\s(?:every|each)\s+(\d{1,2}|two|three|four|six)\s+months\b|\squarterly\b/i, (m) => `every:${({ two: 2, three: 3, four: 4, six: 6 } as Record<string, number>)[(m[1] ?? '').toLowerCase()] ?? (m[1] ? +m[1] : 3)}mo`],
@@ -213,22 +217,25 @@ function parseRepeat(s: string): { s: string; rec: string | null; timeHint: stri
     [/\s(?:on\s+)?((?:mon|tues|wednes|thurs|fri|satur|sun)days(?:\s*(?:,|and|&)\s*(?:mon|tues|wednes|thurs|fri|satur|sun)days)*)\b/i, (m) => `weekly:${m[1].toLowerCase().split(/\s*(?:,|and|&)\s*/).map((d) => d.slice(0, 3)).join(',')}`],
     [/\s(?:every|each)\s+other\s+day\b/i, () => 'every:2d'],
     [/\s(?:every|each)\s+other\s+week\b|\sfortnightly\b/i, () => 'every:2w'],
-    [/\s(?:every|each)\s+weekdays?\b|\son\s+weekdays\b|\sweekdays(?=\s*$|\s+at\b)/i, () => 'weekdays'],
+    [/\s(?:every|each)\s+weekdays?\b|\son\s+weekdays\b|\sweekdays(?=\s*$|\s+at\b|\s+\d)/i, () => 'weekdays'],
     [/\s(?:every|each)\s+(\d{1,2})\s+(days?|weeks?)\b/i, (m) => `every:${m[1]}${m[2][0].toLowerCase()}`],
     [/\s(?:on\s+)?the\s+(\d{1,2})(?:st|nd|rd|th)?\s+of\s+(?:each|every)\s+month\b/i, (m) => `monthly:${m[1]}`],
     [/\s(?:every|each)\s+month\s+on\s+the\s+(\d{1,2})(?:st|nd|rd|th)?\b|\smonthly\s+on\s+the\s+(\d{1,2})(?:st|nd|rd|th)?\b/i, (m) => `monthly:${m[1] ?? m[2]}`],
     [new RegExp(`\\s(?:every|each)\\s+(${DAY_WORD}(?:\\s*(?:,|and|&)\\s*${DAY_WORD})*)\\b`, 'i'), (m) => `weekly:${m[1].toLowerCase().split(/\s*(?:,|and|&)\s*/).map((d) => d.slice(0, 3)).join(',')}`],
     [/\s(?:every|each)\s+(morning|afternoon|evening|night)\b/i, () => 'daily'],
-    [/\s(?:every|each)\s+day\b|\sdaily(?=\s*$|\s+at\b)/i, () => 'daily'],
-    [/\s(?:every|each)\s+week\b|\sweekly(?=\s*$|\s+at\b|\s+on\b)/i, () => 'weekly'],
-    [/\s(?:every|each)\s+month\b|\smonthly(?=\s*$|\s+at\b)/i, () => 'monthly'],
+    [/\s(?:every|each)\s+day\b|\sdaily(?=\s*$|\s+at\b|\s+\d)/i, () => 'daily'],
+    [/\s(?:every|each)\s+week\b|\sweekly(?=\s*$|\s+at\b|\s+on\b|\s+\d)/i, () => 'weekly'],
+    [/\s(?:every|each)\s+month\b|\smonthly(?=\s*$|\s+at\b|\s+\d)/i, () => 'monthly'],
   ];
   for (const [re, rec] of rules) {
     const m = re.exec(s);
     if (!m) continue;
-    const part = /(morning|afternoon|evening|night)/i.exec(m[0])?.[1]?.toLowerCase() ?? null;
+    // "every Thursday evening": the part of the day right after the rule is its time.
+    const after = /^\s+(?:in\s+the\s+)?(morning|afternoon|evening|night)s?\b/i.exec(s.slice(m.index + m[0].length));
+    const end = m.index + m[0].length + (after ? after[0].length : 0);
+    const part = (after?.[1] ?? /(morning|afternoon|evening|night)/i.exec(m[0])?.[1])?.toLowerCase() ?? null;
     const hint = part ? PART_TIME[part === 'night' ? 'tonight' : part] : null;
-    return { s: s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length), rec: rec(m), timeHint: hint, firstDay: null };
+    return { s: s.slice(0, m.index) + ' ' + s.slice(end), rec: rec(m), timeHint: hint, firstDay: null };
   }
   return { s, rec: null, timeHint: null, firstDay: null };
 }
@@ -440,6 +447,8 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
       } else if (tm[1] && !tm[3]) {
         h = +tm[1];
         if (h >= 1 && h <= 7) h += 12; // "at 3" means the afternoon
+        // "dinner at 8", "drinks at 9": evening plans mean pm.
+        else if (h >= 8 && h <= 11 && /\b(dinner|supper|drinks?|party|pub|bar|movie|film|cinema|concert|gig|show|date night|tonight|evening|night)\b/i.test(s)) h += 12;
       }
       if (h !== null && h < 24 && min < 60) {
         time = hm(h, min);

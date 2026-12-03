@@ -11,6 +11,7 @@ import {
   newNotePath,
   openNote,
   parseAssistantReply,
+  parseQuickAdd,
   parseTaskFile,
   rewrapVault,
   sealNote,
@@ -80,5 +81,18 @@ describe('assistant (S33)', () => {
   it('long dictation goes to AI sorting, short commands do not', () => {
     expect(isLongDictation('call Ana tomorrow at 3')).toBe(false);
     expect(isLongDictation('ok so tomorrow I need to call the plumber about the boiler and also book the car in for its MOT and remind me to pay the council tax')).toBe(true);
+  });
+});
+
+describe('quick-add fixes (round 4)', () => {
+  const now = new Date('2026-12-03T23:10');
+  it('repeat phrases', () => {
+    expect(parseQuickAdd('bins every thursday evening', now)).toMatchObject({ title: 'bins', recurrence: 'weekly:thu', time: '18:00' });
+    expect(parseQuickAdd('standup weekdays 9:30', now)).toMatchObject({ title: 'standup', recurrence: 'weekdays', time: '09:30' });
+    expect(parseQuickAdd('pay rent monthly:1', now)).toMatchObject({ title: 'pay rent', recurrence: 'monthly:1' });
+  });
+  it('evening plans are pm', () => {
+    expect(parseQuickAdd('dinner at 8', now).time).toBe('20:00');
+    expect(parseQuickAdd('run at 8', now).time).toBe('08:00');
   });
 });

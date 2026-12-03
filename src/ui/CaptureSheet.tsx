@@ -11,6 +11,7 @@ import { dueLabel } from './TaskRow';
 import { useVoice } from './useVoice';
 import { pushBack } from './backStack';
 import { assistant, shouldSortVoice } from '../app/assistant';
+import { isLongDictation } from '../core';
 
 export function Preview({ text, pick, onPick }: { text: string; pick?: string | null; onPick?: (due: string) => void }) {
   const p = useMemo(() => (text.trim() ? parseQuickAdd(text) : null), [text]);
@@ -128,6 +129,20 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
           )}
         </form>
         <Preview text={text} pick={pick} onPick={setPick} />
+        {rt.service.hasAi() && (text.length > 160 || isLongDictation(text)) && (
+          <button
+            type="button"
+            data-testid="sort-long-text"
+            className="mt-2 flex min-h-10 w-full items-center justify-center gap-1.5 rounded-lg border border-ink/60 text-[14px] text-ink hover:bg-paper-2"
+            onClick={() => {
+              void assistant.addVoice(text, true, 'paste');
+              setText('');
+              onClose();
+            }}
+          >
+            ✨ That’s a lot. Sort it into tasks with AI
+          </button>
+        )}
         <div className="mt-2 flex flex-wrap gap-1">
           {!today && (
             <button type="button" className={chip(false)} onClick={() => add('today')}>

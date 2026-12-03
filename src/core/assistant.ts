@@ -108,14 +108,18 @@ Analyze the tasks, answer the user's questions, identify missing steps, and exec
 ${SCHEMA}`;
 }
 
-export function voiceSystemPrompt(tasks: MiniTask[], projects: string[], now = new Date()): string {
-  return `You sort a voice note into actions in the Hacer task app.
+export function voiceSystemPrompt(tasks: MiniTask[], projects: string[], now = new Date(), kind: 'voice' | 'paste' = 'voice'): string {
+  const what =
+    kind === 'paste'
+      ? 'The user message is text the user pasted: a meeting or call transcript, notes, or an email. Pick out what the user needs to do (their own action items, not other people\'s, unless they must chase them).'
+      : 'The user message is a raw speech-to-text transcript; it may ramble, repeat itself or contain recognition mistakes.';
+  return `You sort ${kind === 'paste' ? 'pasted text' : 'a voice note'} into actions in the Hacer task app.
 Current time: ${localStamp(now)}.
 Projects: ${JSON.stringify(projects.slice(0, 60))}.
 User's current active tasks: ${JSON.stringify(tasks)}.
-The user message is a raw speech-to-text transcript; it may ramble, repeat itself or contain recognition mistakes.
+${what}
 Split it into separate tasks, put dates and times on them, and file them in the right project. If the user mentions finishing, moving or adding steps to an existing task, update that task instead of creating a duplicate.
-Also return "summary": one or two sentences saying what the note was about. chat_reply can repeat the summary.
+Also return "summary": one or two sentences saying what it was about. chat_reply can repeat the summary.
 ${SCHEMA.replace('{"chat_reply": "<short answer for the user>",', '{"summary": "...", "chat_reply": "...",')}`;
 }
 
@@ -250,3 +254,6 @@ export function isLongDictation(text: string): boolean {
   const words = text.trim().split(/\s+/).filter(Boolean).length;
   return words >= 14 || (words >= 8 && /[.!?]\s+\S|\b(and also|also|then|another thing|oh and)\b/i.test(text));
 }
+
+/** Longest text sent for sorting (about 6k words); the rest is cut with a note. */
+export const MAX_SORT_CHARS = 40_000;
