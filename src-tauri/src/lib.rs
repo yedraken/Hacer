@@ -30,6 +30,96 @@ use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
 const DEFAULT_QUICK_ADD: &str = "Ctrl+Shift+Space";
 const DEFAULT_VOICE: &str = "Ctrl+Shift+V"; // spec §5; configurable in Settings
+const ONE_THING_KEY: &str = "Ctrl+Shift+1"; // A12.3 mini-window
+
+/** What the One Thing mini-window shows (set by the main window on every change). */
+#[derive(Default, Clone, serde::Serialize, Deserialize)]
+struct OneThing {
+    path: String,
+    title: String,
+    detail: String,
+}
+struct OneThingState(Mutex<OneThing>);
+
+fn toggle_one_thing(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("onething") else { return };
+    if w.is_visible().unwrap_or(false) {
+        let _ = w.hide();
+        return;
+    }
+    if let Ok(Some(m)) = w.primary_monitor() {
+        let scale = m.scale_factor();
+        let mw = m.size().width as f64 / scale;
+        let _ = w.set_position(tauri::LogicalPosition::new(mw - 340.0 - 24.0, 24.0));
+    }
+    let _ = w.show();
+}
+
+#[tauri::command]
+fn set_one_thing(app: AppHandle, path: String, title: String, detail: String) {
+    let one = OneThing { path, title, detail };
+    *app.state::<OneThingState>().0.lock().unwrap() = one.clone();
+    let _ = app.emit_to("onething", "one-thing", one);
+}
+
+#[tauri::command]
+fn get_one_thing(app: AppHandle) -> OneThing {
+    app.state::<OneThingState>().0.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn set_autostart(app: AppHandle, enabled: bool) -> Result<(), String> {
+    use tauri_plugin_autostart::ManagerExt;
+    let al = app.autolaunch();
+    let on = al.is_enabled().unwrap_or(false);
+    if enabled && !on {
+        al.enable().map_err(|e| e.to_string())?;
+    } else if !enabled && on {
+        al.disable().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Toast with buttons. Reminders use the "reminder" scenario, so they stay on screen until you act.
+#[cfg(windows)]
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn show_toast(app: AppHandle, id: String, title: String, body: String, kind: String, path: String, digest: String, looping: bool, hide: bool) -> Result<(), String> {
+    use tauri_winrt_notification::{LoopableSound, Scenario, Sound, Toast};
+    let _ = id;
+    let app_id = if cfg!(debug_assertions) { Toast::POWERSHELL_APP_ID.to_string() } else { app.config().identifier.clone() };
+    let mut t = Toast::new(&app_id).title(if hide { "Hacer reminder" } else { &title });
+    if !hide {
+        t = t.text1(&body);
+    }
+    if kind == "reminder" {
+        t = t.scenario(Scenario::Reminder).add_button("Done", "done").add_button("Snooze 10 min", "snooze").add_button("Snooze 1 h", "snooze60").add_button("Tomorrow", "tomorrow");
+        if looping {
+            t = t.sound(Some(Sound::Loop(LoopableSound::Alarm)));
+        }
+    } else if digest == "evening" {
+        t = t.add_button("Push undone to tomorrow", "pushUndone").add_button("Open", "open");
+    } else {
+        t = t.add_button("Open", "open");
+    }
+    let handle = app.clone();
+    t = t.on_activated(move |action| {
+        let action = action.unwrap_or_else(|| "open".into());
+        if action == "open" {
+            show_main(&handle);
+        }
+        let _ = handle.emit_to("main", "toast-action", serde_json::json!({ "action": action, "path": path, "digest": digest }));
+        Ok(())
+    });
+    t.show().map_err(|e| e.to_string())
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+fn show_toast(_app: AppHandle, _id: String, _title: String, _body: String, _kind: String, _path: String, _digest: String, _looping: bool, _hide: bool) -> Result<(), String> {
+    Err("toasts with buttons are Windows-only".into())
+}
 
 struct Hotkeys {
     quick_add: Mutex<Option<Shortcut>>,
@@ -96,6 +186,7 @@ fn build_tray_menu(app: &AppHandle, items: &[TrayItem]) -> tauri::Result<Menu<Wr
     menu.append(&PredefinedMenuItem::separator(app)?)?;
     menu.append(&MenuItem::with_id(app, "open", "Open", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "quick", "Quick add", true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "onething", "The One Thing (Ctrl+Shift+1)", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "voice", "Voice add (hold the mic)", true, None::<&str>)?)?;
     menu.append(&MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?)?;
     menu.append(&PredefinedMenuItem::separator(app)?)?;
@@ -146,13 +237,17 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(|app, shortcut, event| {
                     let hk = app.state::<Hotkeys>();
                     let is_quick = hk.quick_add.lock().unwrap().as_ref() == Some(shortcut);
                     let is_voice = hk.voice.lock().unwrap().as_ref() == Some(shortcut);
-                    if is_quick && event.state() == ShortcutState::Pressed {
+                    let one: Option<Shortcut> = ONE_THING_KEY.parse().ok();
+                    if one.as_ref() == Some(shortcut) && event.state() == ShortcutState::Pressed {
+                        toggle_one_thing(app);
+                    } else if is_quick && event.state() == ShortcutState::Pressed {
                         show_quick_add(app);
                     } else if is_voice {
                         // The main webview runs the Web Speech API (or asks Rust to record) while held.
@@ -175,12 +270,17 @@ pub fn run() {
                 .build(),
         )
         .manage(voice::Recorder::default())
+        .manage(OneThingState(Mutex::new(OneThing { path: String::new(), title: "Nothing for now".into(), detail: String::new() })))
         .manage(wake::Wake::default())
         .manage(Hotkeys { quick_add: Mutex::new(None), voice: Mutex::new(None), failures: Mutex::new(vec![]), voice_down: Mutex::new(None) })
         .invoke_handler(tauri::generate_handler![
             set_tray_quick_wins,
             set_hotkeys,
             take_hotkey_failures,
+            set_one_thing,
+            get_one_thing,
+            set_autostart,
+            show_toast,
             secrets::secret_get,
             secrets::secret_set,
             secrets::secret_delete,
@@ -210,6 +310,7 @@ pub fn run() {
                     match id {
                         "open" | "voice" => show_main(app),
                         "quick" => show_quick_add(app),
+                        "onething" => toggle_one_thing(app),
                         "settings" => {
                             show_main(app);
                             let _ = app.emit_to("main", "open-settings", ());
@@ -226,6 +327,15 @@ pub fn run() {
                 .build(app)?;
 
             // Default hotkeys; saved overrides are pushed from the webview via set_hotkeys.
+            // Started with Windows: stay in the tray (digests and reminders run from here).
+            if std::env::args().any(|a| a == "--minimized") {
+                if let Some(w) = handle.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
+            if let Ok(s) = ONE_THING_KEY.parse::<Shortcut>() {
+                let _ = handle.global_shortcut().register(s);
+            }
             let hk = handle.state::<Hotkeys>();
             for (which, slot, text) in [("quickAdd", &hk.quick_add, DEFAULT_QUICK_ADD), ("voice", &hk.voice, DEFAULT_VOICE)] {
                 if register(&handle, slot, text).is_err() {

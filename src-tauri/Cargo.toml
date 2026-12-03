@@ -15,6 +15,7 @@ tauri = { version = "2", features = ["tray-icon"] }
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"
 tauri-plugin-opener = "2"
+tauri-plugin-autostart = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Mic capture fallback + catchphrase listener (offline Vosk model).
@@ -35,3 +36,7 @@ codegen-units = 1
 lto = true
 opt-level = "s"
 strip = true
+
+# Toasts with buttons (Done / Snooze / Tomorrow) and the reminder scenario (A11, A20).
+[target.'cfg(windows)'.dependencies]
+tauri-winrt-notification = "0.7"

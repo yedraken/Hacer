@@ -47,6 +47,19 @@
         "visible": false,
         "focus": false,
         "transparent": true
+      },
+      {
+        "label": "onething",
+        "title": "The One Thing",
+        "url": "index.html#/onething",
+        "width": 340,
+        "height": 96,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "resizable": false,
+        "skipTaskbar": true,
+        "visible": false,
+        "focus": false
       }
     ],
     "security": {

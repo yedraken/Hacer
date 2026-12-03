@@ -489,7 +489,6 @@ export function CalendarSection({ rt }: { rt: Runtime }) {
   const feed = s.calendarFeed;
   const setFeed = (patch: Partial<typeof feed>) => void settings.update({ calendarFeed: { ...feed, ...patch } });
   const encrypted = enc === 'unlocked' || enc === 'locked';
-  const appName = platform === 'capacitor' ? 'your calendar app (Samsung Calendar, Google Calendar…)' : 'Google Calendar';
 
   return (
     <div className={section} data-testid="calendar-settings">

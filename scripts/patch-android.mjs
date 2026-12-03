@@ -85,6 +85,10 @@ if (!strings.includes('shortcut_voice_short')) {
   );
   writeFileSync(stringsPath, strings);
 }
+if (!strings.includes('one_thing_description')) {
+  strings = strings.replace('</resources>', '    <string name="one_thing_description">Your one next task, with a Done button</string>\n</resources>');
+  writeFileSync(stringsPath, strings);
+}
 if (!strings.includes('widget_description')) {
   strings = strings.replace('</resources>', '    <string name="widget_description">Your next tasks, and a + to add one</string>\n</resources>');
   writeFileSync(stringsPath, strings);
@@ -98,6 +102,9 @@ const addOnce = (marker, insertBefore, text) => {
 };
 
 addOnce('android.permission.RECORD_AUDIO', '<application', '<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    <queries>\n        <intent><action android:name="android.speech.RecognitionService" /></intent>\n    </queries>\n\n    ');
+
+// Reminders, digests, calendar writes, Wi-Fi contexts (A11, A12.1, A20, §4.1).
+addOnce('android.permission.WRITE_CALENDAR', '<application', '<uses-permission android:name="android.permission.READ_CALENDAR" />\n    <uses-permission android:name="android.permission.WRITE_CALENDAR" />\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <queries>\n        <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="mailto" /></intent>\n    </queries>\n\n    ');
 
 // Android 11+ package visibility: let "Add to calendar" find the calendar app.
 addOnce('android.intent.action.INSERT', '<application', '<queries>\n        <intent>\n            <action android:name="android.intent.action.INSERT" />\n            <data android:mimeType="vnd.android.cursor.dir/event" />\n        </intent>\n    </queries>\n\n    ');
@@ -157,6 +164,29 @@ addOnce(
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/triage_widget_info" />
+        </receiver>
+    `,
+);
+
+addOnce(
+  'ReminderReceiver',
+  '</application>',
+  `    <receiver android:name=".ReminderReceiver" android:exported="false" />
+        <receiver android:name=".ActionReceiver" android:exported="false" />
+        <receiver android:name=".DigestReceiver" android:exported="false" />
+        <receiver android:name=".BootReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+        <receiver android:name=".OneThingWidgetReceiver" android:exported="true" android:label="The One Thing">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/one_thing_widget_info" />
         </receiver>
     `,
 );

@@ -66,6 +66,8 @@ object WidgetData {
     private const val PREFS = "smarttriage_widget"
     private const val KEY = "snapshot"
 
+    fun raw(context: Context): String? = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
+
     fun save(context: Context, json: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json).apply()
     }
@@ -92,6 +94,7 @@ object WidgetData {
 
     suspend fun refresh(context: Context) {
         TriageWidget().updateAll(context)
+        OneThingWidget().updateAll(context)
     }
 }
 
