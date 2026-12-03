@@ -1,14 +1,14 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { canRememberKeys, keyVault } from '../ai/keyVault';
 import { testProvider } from '../ai/llm';
 import { PROVIDERS, PROVIDER_ORDER, detectProvider, isSafeBaseUrl, keyLooksValid, type ProviderId } from '../ai/providers';
 import { platform } from '../adapters/platform';
 import type { Runtime } from '../app/runtime';
-import { setSandbox } from '../app/sandbox';
 import { phraseProblem, settings, type AppSettings, type PaperStyle, type Theme } from '../app/settings';
 import { DROPBOX_APP_KEY } from '../config';
 import { DROPS, FOCUS_LIMITS } from '../core';
-import { sandbox } from '../storage/db';
+import { listCalendars } from '../app/calendarSync';
+import { Toggle, btn, ghost, input, note, section } from './kit';
 import { WrongPassphraseError, passphraseProblem } from '../sync/crypto';
 import { exportIcs, feedBlocked, stopCalendarFeed } from '../app/calendarFeed';
 import { tasksFromFiles } from '../app/taskService';
@@ -19,23 +19,9 @@ import { encryption } from '../sync/encryption';
 import { googleAuth, googleConfigured } from '../sync/googleAuth';
 import { useConfiguredProviders, useEncryption, useSettings, useSyncStatus } from './hooks';
 
-const h3 = 'font-hand text-[26px] leading-none text-ink';
-const note = 'text-[14px] leading-relaxed text-ink-soft';
-const input = 'min-h-12 w-full rounded-lg border border-rule bg-card px-3 text-[16px] text-ink placeholder:text-pencil focus:border-ink focus:outline-none';
-const btn = 'min-h-12 rounded-lg bg-ink px-4 text-[15px] font-medium text-paper disabled:opacity-40';
-const ghost = 'min-h-12 rounded-lg px-3 text-[15px] text-ink hover:bg-paper-2';
-const section = 'flex flex-col gap-3 border-t border-rule pt-5';
+const h3 = 'text-[17px] font-semibold leading-tight text-ink';
 
-function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
-  return (
-    <label className="flex min-h-12 cursor-pointer items-center justify-between gap-4 text-[16px] text-ink">
-      {label}
-      <input type="checkbox" role="switch" className="size-6 accent-[var(--ink)]" checked={on} onChange={(e) => onChange(e.target.checked)} />
-    </label>
-  );
-}
-
-function KeysSection() {
+export function KeysSection() {
   const s = useSettings();
   const configured = useConfiguredProviders();
   const [key, setKey] = useState('');
@@ -201,7 +187,7 @@ function KeysSection() {
   );
 }
 
-function VoiceSection() {
+export function VoiceSection() {
   const s = useSettings();
   const [phrase, setPhrase] = useState(s.wake.phrase);
   const problem = phraseProblem(phrase);
@@ -235,95 +221,78 @@ function VoiceSection() {
   );
 }
 
-export function SettingsPanel({ rt, onClose }: { rt: Runtime; onClose: () => void }) {
-  const ref = useRef<HTMLDialogElement>(null);
+export function AppearanceSection() {
   const s = useSettings();
-  const [hk, setHk] = useState(s.hotkeys);
-  const [hkMsg, setHkMsg] = useState('');
-
-  useEffect(() => {
-    ref.current?.showModal();
-  }, []);
-
   return (
-    <dialog ref={ref} onClose={onClose} data-testid="settings-panel" className="m-0 mt-auto h-[94dvh] w-full max-w-none rounded-t-2xl border border-rule bg-paper p-0 text-left text-ink shadow-2xl backdrop:bg-black/40 md:m-auto md:h-auto md:max-h-[90dvh] md:w-[min(44rem,94vw)] md:rounded-2xl">
-      <div className="flex h-full flex-col gap-5 overflow-y-auto p-5">
-        <div className="flex items-center justify-between">
-          <h2 className="font-hand text-[34px] font-bold leading-none">Settings</h2>
-          <button type="button" className={ghost} onClick={() => ref.current?.close()}>
-            Close
+    <div className={section}>
+      <h3 className={h3}>Paper</h3>
+      <div className="flex gap-1" role="radiogroup" aria-label="Theme">
+        {(['auto', 'light', 'night'] as Theme[]).map((t) => (
+          <button key={t} type="button" role="radio" aria-checked={s.theme === t} onClick={() => void settings.update({ theme: t })} className={`min-h-12 rounded-full px-4 text-[15px] ${s.theme === t ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
+            {t === 'auto' ? 'Follow system' : t === 'light' ? 'Day' : 'Night'}
           </button>
-        </div>
-
-        <div className={section}>
-          <h3 className={h3}>Paper</h3>
-          <div className="flex gap-1" role="radiogroup" aria-label="Theme">
-            {(['auto', 'light', 'night'] as Theme[]).map((t) => (
-              <button key={t} type="button" role="radio" aria-checked={s.theme === t} onClick={() => void settings.update({ theme: t })} className={`min-h-12 rounded-full px-4 text-[15px] ${s.theme === t ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
-                {t === 'auto' ? 'Automatic' : t === 'light' ? 'Day' : 'Night'}
-              </button>
-            ))}
-          </div>
-          <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Background">
-            {(['ruled', 'dotted', 'plain'] as PaperStyle[]).map((p) => (
-              <button key={p} type="button" role="radio" aria-checked={s.paper === p} data-testid={`paper-${p}`} onClick={() => void settings.update({ paper: p })} className={`min-h-12 rounded-full px-4 text-[15px] ${s.paper === p ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
-                {p === 'ruled' ? 'Lined notebook' : p === 'dotted' ? 'Dotted' : 'Plain, no lines'}
-              </button>
-            ))}
-          </div>
-          <Toggle on={s.showCreatedAgo} onChange={(v) => void settings.update({ showCreatedAgo: v })} label="Show how long ago tasks were added" />
-        </div>
-
-        <KeysSection />
-        <VoiceSection />
-
-        <FocusSection />
-        <CalendarSection rt={rt} />
-        <SyncSection rt={rt} />
-        {platform === 'capacitor' && (
-          <div className={section}>
-            <h3 className={h3}>Android</h3>
-            <Toggle on={s.quickCaptureNotification} onChange={(v) => void settings.update({ quickCaptureNotification: v })} label="Quick-capture notification" />
-            <p className={note}>Keeps a small notification with an “Add task” box you can type into without opening the app. The home-screen widget is in your launcher’s widget list.</p>
-          </div>
-        )}
-        {platform === 'tauri' && (
-          <div className={section}>
-            <h3 className={h3}>Hotkeys</h3>
-            <label className={note}>
-              Quick add (press)
-              <input className={`${input} mt-1`} value={hk.quickAdd} onChange={(e) => setHk({ ...hk, quickAdd: e.target.value })} />
-            </label>
-            <label className={note}>
-              Voice (hold)
-              <input className={`${input} mt-1`} value={hk.voice} onChange={(e) => setHk({ ...hk, voice: e.target.value })} />
-            </label>
-            <p className={note}>Ctrl+Shift+V is also “paste as plain text” in many apps; while this app runs it takes that shortcut.</p>
-            <button
-              type="button"
-              className={`${btn} self-start`}
-              onClick={async () => {
-                const { invoke } = await import('@tauri-apps/api/core');
-                try {
-                  await invoke('set_hotkeys', hk);
-                  await settings.update({ hotkeys: hk });
-                  setHkMsg('Hotkeys updated.');
-                } catch (e) {
-                  setHkMsg(`Couldn’t register: ${String(e)}`);
-                }
-              }}
-            >
-              Apply hotkeys
-            </button>
-            {hkMsg && <p className={note}>{hkMsg}</p>}
-          </div>
-        )}
+        ))}
       </div>
-    </dialog>
+      <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Background">
+        {(['ruled', 'dotted', 'plain'] as PaperStyle[]).map((p) => (
+          <button key={p} type="button" role="radio" aria-checked={s.paper === p} data-testid={`paper-${p}`} onClick={() => void settings.update({ paper: p })} className={`min-h-12 rounded-full px-4 text-[15px] ${s.paper === p ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
+            {p === 'ruled' ? 'Lined notebook' : p === 'dotted' ? 'Dotted' : 'Plain, no lines'}
+          </button>
+        ))}
+      </div>
+      <Toggle on={s.showCreatedAgo} onChange={(v) => void settings.update({ showCreatedAgo: v })} label="Show how long ago tasks were added" />
+    </div>
   );
 }
 
-function FocusSection() {
+export function PlatformSection() {
+  const s = useSettings();
+  const [hk, setHk] = useState(s.hotkeys);
+  const [hkMsg, setHkMsg] = useState('');
+  if (platform === 'capacitor')
+    return (
+      <div className={section}>
+        <h3 className={h3}>Android</h3>
+        <Toggle on={s.quickCaptureNotification} onChange={(v) => void settings.update({ quickCaptureNotification: v })} label="Quick-capture notification" />
+        <p className={note}>Keeps a small notification with an “Add task” box you can type into without opening the app. Widgets (task list and “The One Thing”) are in your launcher’s widget list.</p>
+      </div>
+    );
+  if (platform !== 'tauri') return <p className={note}>Install the Windows or Android app for hotkeys, widgets and reminders that ring when Hacer is closed.</p>;
+  return (
+    <div className={section}>
+      <h3 className={h3}>Windows</h3>
+      <Toggle on={s.autostart} onChange={(v) => void settings.update({ autostart: v })} label="Start with Windows (in the tray)" hint="Needed for digests and reminders when the window is closed. If you quit Hacer, they stop." />
+      <label className={note}>
+        Quick add (press)
+        <input className={`${input} mt-1`} value={hk.quickAdd} onChange={(e) => setHk({ ...hk, quickAdd: e.target.value })} />
+      </label>
+      <label className={note}>
+        Voice (hold)
+        <input className={`${input} mt-1`} value={hk.voice} onChange={(e) => setHk({ ...hk, voice: e.target.value })} />
+      </label>
+      <p className={note}>“The One Thing” mini-window: Ctrl+Shift+1, or from the tray.</p>
+      <button
+        type="button"
+        className={`${btn} self-start`}
+        onClick={async () => {
+          const { invoke } = await import('@tauri-apps/api/core');
+          try {
+            await invoke('set_hotkeys', hk);
+            await settings.update({ hotkeys: hk });
+            setHkMsg('Hotkeys updated.');
+          } catch (e) {
+            setHkMsg(`Couldn’t register: ${String(e)}`);
+          }
+        }}
+      >
+        Apply hotkeys
+      </button>
+      {hkMsg && <p className={note}>{hkMsg}</p>}
+    </div>
+  );
+}
+
+export function FocusSection() {
   const s = useSettings();
   return (
     <div className={section}>
@@ -336,18 +305,11 @@ function FocusSection() {
           </button>
         ))}
       </div>
-      <Toggle on={s.pomodoro} onChange={(v) => void settings.update({ pomodoro: v })} label="Pomodoro timer on Today (25 min)" />
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="button" data-testid="sandbox-toggle" className={ghost} onClick={() => setSandbox(!sandbox)}>
-          {sandbox ? 'Leave Sandbox (back to my tasks)' : 'Try Sandbox mode'}
-        </button>
-        <span className={note}>Sandbox loads made-up tasks and projects in a separate space that never syncs, so you can experiment safely.</span>
-      </div>
     </div>
   );
 }
 
-function SyncSection({ rt }: { rt: Runtime }) {
+export function SyncSection({ rt }: { rt: Runtime }) {
   const s = useSettings();
   const sync = useSyncStatus();
   const enc = useEncryption();
@@ -361,7 +323,7 @@ function SyncSection({ rt }: { rt: Runtime }) {
 
   const provider = s.syncProvider;
   const available = provider === 'dropbox' ? !!DROPBOX_APP_KEY : googleConfigured();
-  const folder = provider === 'dropbox' ? `/Apps/<your Dropbox app>/` : 'My Drive/Triage/';
+  const folder = provider === 'dropbox' ? `/Apps/<your Dropbox app>/` : 'My Drive/Hacer/';
 
   const switchTo = async (p: AppSettings['syncProvider']) => {
     if (p === provider) return;
@@ -434,11 +396,9 @@ function SyncSection({ rt }: { rt: Runtime }) {
   return (
     <div className={section}>
       <h3 className={h3}>Sync</h3>
-      {sandbox ? (
-        <p className={note}>Sync is off in Sandbox mode.</p>
-      ) : (
+      {(
         <>
-          <p className={note}>Each task is a Markdown file in {folder}, with a folder per project. Without sync, this device works on its own.</p>
+          <p className={note}>Each task is a Markdown file in {folder}: Inbox, a folder per project under Projects, plus Incubator and Templates. Without sync, this device works on its own.</p>
           <div className="flex gap-1" role="radiogroup" aria-label="Cloud drive" data-testid="sync-provider">
             {(['dropbox', 'gdrive'] as const).map((p) => (
               <button key={p} type="button" role="radio" aria-checked={provider === p} onClick={() => void switchTo(p)} className={`min-h-12 rounded-full px-4 text-[15px] ${provider === p ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
@@ -519,7 +479,7 @@ function SyncSection({ rt }: { rt: Runtime }) {
   );
 }
 
-function CalendarSection({ rt }: { rt: Runtime }) {
+export function CalendarSection({ rt }: { rt: Runtime }) {
   const s = useSettings();
   const enc = useEncryption();
   const [connected, setConnected] = useState(false);
@@ -534,14 +494,12 @@ function CalendarSection({ rt }: { rt: Runtime }) {
   return (
     <div className={section} data-testid="calendar-settings">
       <h3 className={h3}>Calendar</h3>
-      <p className={note}>
-        Say or type a time (“dentist tomorrow at 3pm”) and the task gets that time. When something looks like a meeting or appointment:
-      </p>
+      <p className={note}>When something looks like a meeting or appointment (“dentist tomorrow at 3pm”):</p>
       <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="When a task looks like an event" data-testid="calendar-mode">
         {(
           [
+            ['auto', 'Add automatically'],
             ['ask', 'Ask me'],
-            ['auto', 'Add it automatically'],
             ['off', 'Never'],
           ] as const
         ).map(([v, label]) => (
@@ -550,8 +508,17 @@ function CalendarSection({ rt }: { rt: Runtime }) {
           </button>
         ))}
       </div>
-      <p className={note}>“Add to calendar” opens {appName} with the event filled in. Events are also tagged “event”, so they appear in the export and feed below.</p>
-
+      <CalendarPicker />
+      <label className={note}>
+        Calendar alert
+        <select className={`${input} mt-1 w-auto`} value={s.calendarAlertMin ?? ''} onChange={(e) => void settings.update({ calendarAlertMin: e.target.value === '' ? null : Number(e.target.value) })}>
+          <option value="">None</option>
+          <option value="10">10 min before</option>
+          <option value="30">30 min before</option>
+          <option value="60">1 hour before</option>
+        </select>
+      </label>
+      <Toggle on={s.calendarShowBusy} onChange={(v) => void settings.update({ calendarShowBusy: v })} label="Show my calendar’s events" hint="Read-only grey blocks, so you can plan around meetings. Never saved in Hacer’s files." />
       <div className="flex flex-wrap items-center gap-2">
         <select aria-label="What to export" className={`${input} w-auto`} value={scope} onChange={(e) => setScope(e.target.value as 'events' | 'dated')}>
           <option value="dated">Everything with a date</option>
@@ -563,7 +530,7 @@ function CalendarSection({ rt }: { rt: Runtime }) {
       </div>
       <p className={note}>An .ics file opens in any calendar: Google Calendar (Settings → Import), Samsung Calendar, Outlook, Apple Calendar.</p>
 
-      {sandbox ? null : !connected ? (
+      {!connected ? (
         <p className={note}>Connect Dropbox or Google Drive (below) to get a live calendar feed that updates on its own.</p>
       ) : (
         <div className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="calendar-feed">
@@ -625,6 +592,53 @@ function CalendarSection({ rt }: { rt: Runtime }) {
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+function CalendarPicker() {
+  const s = useSettings();
+  const [list, setList] = useState<{ provider: 'android' | 'google' | 'link'; calendarId: string; name: string }[] | null>(null);
+  const [err, setErr] = useState('');
+  const load = async () => {
+    setErr('');
+    try {
+      if (platform !== 'capacitor' && !(await googleAuth.connected())) await googleAuth.signIn();
+      setList(await listCalendars());
+    } catch (e) {
+      setErr(String((e as Error).message ?? e));
+    }
+  };
+  const target = s.calendarTarget;
+  return (
+    <div className="flex flex-col gap-2" data-testid="calendar-target">
+      <p className={note}>
+        Which calendar: <b className="text-ink">{target ? target.name : platform === 'capacitor' ? 'not chosen (opens your calendar app)' : 'not chosen (opens Google Calendar prefilled)'}</b>
+      </p>
+      {list ? (
+        <select
+          className={input}
+          aria-label="Calendar"
+          value={target?.calendarId ?? ''}
+          onChange={(e) => {
+            const c = list.find((x) => x.calendarId === e.target.value) ?? null;
+            void settings.update({ calendarTarget: c });
+          }}
+        >
+          <option value="">Pick a calendar…</option>
+          {list.map((c) => (
+            <option key={c.calendarId} value={c.calendarId}>
+              {c.name}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <button type="button" className={`${ghost} self-start border border-rule`} onClick={() => void load()} disabled={platform !== 'capacitor' && !googleConfigured()}>
+          {platform === 'capacitor' ? 'Choose a calendar on this phone' : 'Connect Google Calendar'}
+        </button>
+      )}
+      {platform !== 'capacitor' && !googleConfigured() && <p className={note}>Google sign-in isn’t set up in this build, so events open prefilled in Google Calendar instead.</p>}
+      {err && <p className="text-[14px] text-pen-red">{err}</p>}
     </div>
   );
 }

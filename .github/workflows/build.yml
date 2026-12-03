@@ -1,10 +1,10 @@
 # Builds the app on GitHub's machines every time you push, and on demand
 # (Actions tab → "Build apps" → Run workflow).
 # Download the results from the run page under "Artifacts":
-#   triage-windows       → .msi and .exe installers (no catchphrase engine)
-#   triage-windows-wake  → same, with the offline catchphrase engine (experimental)
-#   triage-android       → app-debug.apk (install on your phone; allow "unknown apps")
-#   triage-web           → the PWA, ready to host
+#   hacer-windows       → .msi and .exe installers (no catchphrase engine)
+#   hacer-windows-wake  → same, with the offline catchphrase engine (experimental)
+#   hacer-android       → app-debug.apk (install on your phone; allow "unknown apps")
+#   hacer-web           → the PWA, ready to host
 #
 # Optional repository secrets (Settings → Secrets and variables → Actions):
 #   VITE_DROPBOX_APP_KEY, VITE_WEB_ORIGIN, VITE_GOOGLE_CLIENT_ID_WEB,
@@ -45,7 +45,7 @@ jobs:
       - run: npm run build
       - uses: actions/upload-artifact@v4
         with:
-          name: triage-web
+          name: hacer-web
           path: dist
 
   windows:
@@ -67,7 +67,7 @@ jobs:
         run: npx tauri build
       - uses: actions/upload-artifact@v4
         with:
-          name: triage-windows
+          name: hacer-windows
           path: |
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/nsis/*.exe
@@ -110,7 +110,7 @@ jobs:
           npx tauri build --features wake --config wake.conf.json
       - uses: actions/upload-artifact@v4
         with:
-          name: triage-windows-wake
+          name: hacer-windows-wake
           path: |
             src-tauri/target/release/bundle/msi/*.msi
             src-tauri/target/release/bundle/nsis/*.exe
@@ -143,5 +143,5 @@ jobs:
         run: ./gradlew assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: triage-android
+          name: hacer-android
           path: android/app/build/outputs/apk/debug/*.apk

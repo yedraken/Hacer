@@ -1,4 +1,4 @@
-// Google Drive v3 as the cloud folder. Everything lives under one "Triage" folder in My Drive
+// Google Drive v3 as the cloud folder. Everything lives under one "Hacer" folder in My Drive
 // (the spec's /MyApp), with sub-folders for projects and one Markdown file per task.
 // Drive is ID-based, so this adapter keeps a path ⇄ id map. Change tracking uses the Changes API.
 import { googleAuth } from '../sync/googleAuth';
@@ -7,7 +7,7 @@ import { ConflictError, NotFoundError, StorageAuthError, StorageOfflineError, ty
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER = 'application/vnd.google-apps.folder';
-const ROOT_NAME = 'Triage';
+const ROOT_NAME = 'Hacer';
 const FIELDS = 'id,name,mimeType,parents,version,modifiedTime,trashed';
 
 interface DFile {
@@ -77,8 +77,11 @@ export class GoogleDriveAdapter implements StorageAdapter {
   private async root(): Promise<string> {
     if (this.rootId) return this.rootId;
     const found = await this.json<{ files: DFile[] }>(
-      `${API}/files?` + new URLSearchParams({ q: `name='${ROOT_NAME}' and mimeType='${FOLDER}' and 'root' in parents and trashed=false and appProperties has { key='triageRoot' and value='1' }`, fields: 'files(id)', spaces: 'drive' }),
+      `${API}/files?` + new URLSearchParams({ q: `mimeType='${FOLDER}' and 'root' in parents and trashed=false and appProperties has { key='triageRoot' and value='1' }`, fields: 'files(id,name)', spaces: 'drive' }),
     );
+    // §9.1: the folder made as "Triage" is renamed in place (same id, nothing moves).
+    const old = found.files.find((f) => (f as DFile & { name?: string }).name !== ROOT_NAME);
+    if (old && found.files.length === 1) await this.json(`${API}/files/${old.id}?fields=id`, { ...json({ name: ROOT_NAME }), method: 'PATCH' }).catch(() => {});
     this.rootId = found.files[0]?.id ?? (await this.json<DFile>(`${API}/files?fields=id`, json({ name: ROOT_NAME, mimeType: FOLDER, parents: ['root'], appProperties: { triageRoot: '1' } }))).id;
     this.remember('', this.rootId, true);
     return this.rootId;

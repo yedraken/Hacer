@@ -1,4 +1,4 @@
-package app.smarttriage
+package app.hacer
 
 import android.content.Context
 import android.content.Intent
@@ -123,7 +123,7 @@ private fun Header(context: Context, title: String) {
         Text(title, style = TextStyle(color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold), modifier = GlanceModifier.defaultWeight())
         // "+" opens the app's quick-add modal.
         Box(
-            GlanceModifier.size(40.dp).cornerRadius(20.dp).background(Ink).clickable(open(context, "smarttriage://capture?mode=text")),
+            GlanceModifier.size(40.dp).cornerRadius(20.dp).background(Ink).clickable(open(context, "hacer://capture?mode=text")),
             contentAlignment = Alignment.Center,
         ) { Text("+", style = TextStyle(color = Paper, fontSize = 22.sp, fontWeight = FontWeight.Bold)) }
     }
@@ -132,7 +132,7 @@ private fun Header(context: Context, title: String) {
 @Composable
 private fun TaskLine(context: Context, item: WItem) {
     Row(
-        GlanceModifier.fillMaxWidth().height(40.dp).clickable(open(context, "smarttriage://open")),
+        GlanceModifier.fillMaxWidth().height(40.dp).clickable(open(context, "hacer://open")),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(GlanceModifier.size(14.dp).cornerRadius(3.dp).background(if (item.quick) Highlight else Rule)) {}
@@ -163,7 +163,7 @@ private fun TabletLayout(context: Context, snap: WSnap) {
             Spacer(GlanceModifier.height(6.dp))
             LazyColumn {
                 items(snap.projects) { p ->
-                    Row(GlanceModifier.fillMaxWidth().height(40.dp).clickable(open(context, "smarttriage://open")), verticalAlignment = Alignment.CenterVertically) {
+                    Row(GlanceModifier.fillMaxWidth().height(40.dp).clickable(open(context, "hacer://open")), verticalAlignment = Alignment.CenterVertically) {
                         Text((if (p.sequential) "→ " else "") + p.name, maxLines = 1, style = TextStyle(color = Ink, fontSize = 14.sp), modifier = GlanceModifier.defaultWeight())
                         Text("${p.open}", style = TextStyle(color = Pencil, fontSize = 13.sp))
                     }

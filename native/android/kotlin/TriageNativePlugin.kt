@@ -1,4 +1,4 @@
-package app.smarttriage
+package app.hacer
 
 import android.Manifest
 import android.content.Intent

@@ -1,8 +1,8 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'app.smarttriage',
-  appName: 'Smart Triage',
+  appId: 'app.hacer',
+  appName: 'Hacer',
   webDir: 'dist',
   android: { allowMixedContent: false },
 };

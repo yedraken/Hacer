@@ -161,7 +161,7 @@ export class TaskService {
   async capture(raw: string, source: Source, opts: { project?: string; snackbar?: boolean; today?: boolean } = {}): Promise<CaptureResult | null> {
     if (!raw.trim()) return null;
     const c: Capture = { id: newId(), raw: raw.trim(), source, project: opts.project ?? INBOX, createdAt: Date.now() };
-    if (opts.today) c.raw = /\b(today|tonight|tomorrow|mon|tue|wed|thu|fri|sat|sun)/i.test(c.raw) ? c.raw : `${c.raw} today`;
+    if (opts.today && !parseQuickAdd(c.raw).due_date && !parseQuickAdd(c.raw).someday) c.raw = `${c.raw} today`;
     await this.db.captures.put(c);
     const snack = opts.snackbar ?? true;
     const key = `cap-${c.id}`;

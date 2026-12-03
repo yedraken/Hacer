@@ -138,36 +138,10 @@ body {
   }
 }
 
-/* react-big-calendar: bundled stylesheet re-coloured to the notebook. */
-.rbc-calendar {
-  font-family: var(--font-sans);
-  color: var(--ink);
-}
-.rbc-month-view,
-.rbc-time-view,
-.rbc-agenda-view,
-.rbc-header,
-.rbc-month-row + .rbc-month-row,
-.rbc-day-bg + .rbc-day-bg,
-.rbc-header + .rbc-header {
-  border-color: var(--rule) !important;
-}
-.rbc-off-range-bg {
-  background: var(--paper-2) !important;
-}
-.rbc-today {
-  background: color-mix(in srgb, var(--hl) 22%, transparent) !important;
-}
-.rbc-toolbar button {
-  color: var(--ink) !important;
-  border-color: var(--rule) !important;
-  min-height: 48px;
-}
-.rbc-toolbar button.rbc-active {
-  background: var(--paper-2) !important;
-  box-shadow: none !important;
-}
-.rbc-event {
-  border-radius: 6px !important;
-  padding: 2px 6px !important;
+/* A17 Zen mode: every colour goes grey except the primary button (bg-ink). */
+.zen {
+  --hl: #d4d4d4;
+  --hl-ink: #2b2b2b;
+  --pen-red: var(--pencil);
+  --margin: var(--rule);
 }

@@ -15,8 +15,8 @@ export default defineConfig({
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg'],
         manifest: {
-          name: 'Triage',
-          short_name: 'Triage',
+          name: 'Hacer',
+          short_name: 'Hacer',
           description: 'Tasks sorted by how long they take. Quick wins first.',
           theme_color: '#fbfaf6',
           background_color: '#fbfaf6',

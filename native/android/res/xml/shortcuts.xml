@@ -9,6 +9,6 @@
         android:shortcutLongLabel="@string/shortcut_voice_long">
         <intent
             android:action="android.intent.action.VIEW"
-            android:data="smarttriage://capture?mode=voice" />
+            android:data="hacer://capture?mode=voice" />
     </shortcut>
 </shortcuts>

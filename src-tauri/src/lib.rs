@@ -198,7 +198,7 @@ pub fn run() {
             let menu = build_tray_menu(&handle, &[])?;
             TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().cloned().expect("app icon"))
-                .tooltip("Smart Triage")
+                .tooltip("Hacer")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| {
@@ -247,5 +247,5 @@ pub fn run() {
             _ => {}
         })
         .run(tauri::generate_context!())
-        .expect("error while running Smart Triage");
+        .expect("error while running Hacer");
 }

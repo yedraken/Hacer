@@ -1,0 +1,143 @@
+// Capture (§6.2): the round + button opens this sheet; it follows the keyboard so nothing is hidden.
+// The live preview shows what was understood, including guesses ("tomorrow (from ‘tmmr’)").
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { platform } from '../adapters/platform';
+import { describeRec, guessLabel, normalizeSpoken, parseQuickAdd } from '../core';
+import { useApp } from './ctx';
+import { Mic, Plus, ICON } from './icons';
+import { chip } from './kit';
+import { MicButton, formatElapsed } from './MicButton';
+import { dueLabel } from './TaskRow';
+import { useVoice } from './useVoice';
+import { pushBack } from './backStack';
+
+export function Preview({ text }: { text: string }) {
+  const p = useMemo(() => (text.trim() ? parseQuickAdd(text) : null), [text]);
+  if (!p) return null;
+  const bits: string[] = [];
+  if (p.due_date) bits.push(`${dueLabel(p.due_date)?.text}${p.time ? ` ${p.approxTime ? 'about ' : ''}${p.time}` : ''}`);
+  else if (p.time) bits.push(`today ${p.time}`);
+  if (p.duration) bits.push(`${p.duration} min`);
+  else if (p.minutes) bits.push(`${p.minutes}m`);
+  if (p.recurrence) bits.push(describeRec(p.recurrence).toLowerCase());
+  if (p.reminder) bits.push(p.reminder === '0' ? 'remind at the time' : `remind ${p.reminder.slice(1)} before`);
+  if (p.project) bits.push(`in ${p.project}`);
+  if (p.someday) bits.push('someday');
+  if (p.starred) bits.push('★ important');
+  if (p.energy) bits.push(`${p.energy} energy`);
+  if (p.urgency) bits.push(`urgency ${p.urgency}`);
+  bits.push(...p.tags.map((t) => (t.startsWith('@') ? t : `#${t}`)));
+  if (!bits.length && !p.guesses.length) return null;
+  return (
+    <p data-testid="parse-preview" className="flex flex-wrap gap-x-3 gap-y-1 px-1 pt-2 text-[14px] text-ink-soft">
+      <span className="font-medium text-ink">“{p.title}”</span>
+      {bits.map((b) => (
+        <span key={b}>{b}</span>
+      ))}
+      {p.guesses.map((g) => (
+        <span key={g.from} className="hl px-1">
+          {guessLabel(g)}
+        </span>
+      ))}
+    </p>
+  );
+}
+
+export function CaptureSheet({ onClose, project, today, startVoice }: { onClose: () => void; project?: string; today?: boolean; startVoice?: boolean }) {
+  const { rt } = useApp();
+  const [text, setText] = useState('');
+  const [bottom, setBottom] = useState(0);
+  const ref = useRef<HTMLInputElement>(null);
+  const voice = useVoice((t) => {
+    void rt.service.capture(normalizeSpoken(t), 'voice', { project, today });
+    onClose();
+  });
+  useEffect(() => pushBack(onClose), [onClose]);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const on = () => setBottom(Math.max(0, window.innerHeight - vv.height - vv.offsetTop));
+    vv.addEventListener('resize', on);
+    vv.addEventListener('scroll', on);
+    on();
+    return () => {
+      vv.removeEventListener('resize', on);
+      vv.removeEventListener('scroll', on);
+    };
+  }, []);
+  useEffect(() => {
+    if (startVoice) voice.press();
+    else ref.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const add = (token: string) => {
+    setText((t) => `${t.trim()} ${token}`.trim() + ' ');
+    ref.current?.focus();
+  };
+  const submit = () => {
+    if (!text.trim()) return;
+    void rt.service.capture(text, 'typed', { project, today });
+    setText('');
+    onClose();
+  };
+  const busy = voice.state !== 'idle';
+
+  return (
+    <div className="fixed inset-0 z-40" role="dialog" aria-modal="true" aria-label="New task">
+      <button type="button" aria-label="Close" className="absolute inset-0 bg-black/30" onClick={onClose} />
+      <div className="absolute inset-x-0 rounded-t-2xl border-t border-rule bg-paper p-3 shadow-2xl md:inset-x-auto md:left-1/2 md:w-[36rem] md:-translate-x-1/2" style={{ bottom, paddingBottom: bottom ? 12 : 'max(12px, env(safe-area-inset-bottom))' }}>
+        <form
+          className="flex min-h-12 items-center gap-1 rounded-xl border-2 border-ink/80 bg-card pl-3 pr-0.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            submit();
+          }}
+        >
+          <input
+            ref={ref}
+            data-testid="new-task"
+            aria-label="New task"
+            autoComplete="off"
+            enterKeyHint="done"
+            className="min-h-12 min-w-0 flex-1 bg-transparent text-[16px] text-ink placeholder:text-pencil focus:outline-none"
+            placeholder={voice.state === 'transcribing' ? 'Writing it down…' : voice.state === 'listening' ? voice.interim || `Listening… ${formatElapsed(voice.elapsed)}` : today ? 'Add to Today…' : 'Meeting tomorrow at 4pm #work'}
+            value={busy ? '' : text}
+            onChange={(e) => setText(e.target.value)}
+          />
+          {text.trim() ? (
+            <button type="submit" aria-label="Add" className="grid size-11 place-items-center rounded-lg bg-ink text-paper">
+              <Plus {...ICON} />
+            </button>
+          ) : (
+            <MicButton state={voice.state} elapsed={voice.elapsed} onPress={voice.press} onRelease={(s) => void voice.release(s)} />
+          )}
+        </form>
+        <Preview text={text} />
+        <div className="mt-2 flex flex-wrap gap-1">
+          {!today && (
+            <button type="button" className={chip(false)} onClick={() => add('today')}>
+              Today
+            </button>
+          )}
+          <button type="button" className={chip(false)} onClick={() => add('tomorrow')}>
+            Tomorrow
+          </button>
+          <button type="button" className={chip(false)} onClick={() => add('remind me')}>
+            Remind me
+          </button>
+          <button type="button" className={chip(false)} onClick={() => add('*')}>
+            ★
+          </button>
+          <button type="button" className={chip(false)} onClick={() => add('+someday')}>
+            Someday
+          </button>
+          {platform !== 'web' && !text && (
+            <span className="ml-auto flex items-center gap-1 text-[12px] text-pencil">
+              <Mic {...ICON} size={13} /> hold to talk
+            </span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

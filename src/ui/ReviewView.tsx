@@ -1,0 +1,232 @@
+// Review (§8.1): this week at a glance, a guided weekly review, Someday picks (A18), the activity feed
+// and Recently deleted (§7.1).
+import { useEffect, useMemo, useState } from 'react';
+import { describeEvent, decayStage, lastTouched, todayStr, tomorrowStr, weekStats, type Task } from '../core';
+import { localDb } from '../storage/db';
+import { incubatorFromFiles } from '../app/taskService';
+import { useApp } from './ctx';
+import { Empty, SectionTitle, Sheet, btn, chip, ghost, input, note } from './kit';
+import { TaskList } from './TaskList';
+
+export function ReviewView() {
+  const { tasks, logs } = useApp();
+  const stats = useMemo(() => weekStats(tasks, logs), [tasks, logs]);
+  const [guided, setGuided] = useState(false);
+  const [bin, setBin] = useState(false);
+  const max = Math.max(1, ...stats.days.map((d) => d.done));
+  return (
+    <div data-testid="review">
+      <SectionTitle>This week</SectionTitle>
+      <div className="flex h-32 items-end gap-2" role="img" aria-label={`Tasks completed each day: ${stats.days.map((d) => d.done).join(', ')}`}>
+        {stats.days.map((d) => (
+          <div key={d.date} className="flex flex-1 flex-col items-center gap-1">
+            <div className="flex w-full flex-col justify-end" style={{ height: 96 }}>
+              <div className="w-full rounded-t bg-ink/80" style={{ height: `${((d.done - d.quick) / max) * 96}px` }} />
+              <div className="hl w-full" style={{ height: `${(d.quick / max) * 96}px` }} />
+            </div>
+            <span className="text-[11px] text-pencil">{new Date(`${d.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'narrow' })}</span>
+          </div>
+        ))}
+      </div>
+      <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
+        <div>
+          <dd className="text-[24px] font-semibold text-ink">{stats.done}</dd>
+          <dt className={note}>done</dt>
+        </div>
+        <div>
+          <dd className="text-[24px] font-semibold text-ink">{Math.round(stats.minutes / 6) / 10} h</dd>
+          <dt className={note}>cleared</dt>
+        </div>
+        <div>
+          <dd className="text-[24px] font-semibold text-ink">{stats.streak}</dd>
+          <dt className={note}>day streak</dt>
+        </div>
+      </dl>
+      {stats.accuracy && <p className={`${note} mt-2`}>Your {stats.accuracy.estimate}-minute tasks take you about {stats.accuracy.actual} (from the Focus timer).</p>}
+      <button type="button" className={`${btn} mt-4 w-full`} onClick={() => setGuided(true)} data-testid="start-review">
+        Start weekly review · about 5 min
+      </button>
+      <Someday />
+      <Activity />
+      <button type="button" className={`${ghost} mt-4 w-full border border-rule`} onClick={() => setBin(true)} data-testid="open-bin">
+        Recently deleted
+      </button>
+      {guided && <Guided onClose={() => setGuided(false)} />}
+      {bin && <Bin onClose={() => setBin(false)} />}
+    </div>
+  );
+}
+
+function Someday() {
+  const { rt, files } = useApp();
+  const [picks, setPicks] = useState<string[]>([]);
+  useEffect(() => void localDb.kv.get<string[]>('incubatorPicks').then((p) => setPicks(p ?? [])), [files]);
+  const items = incubatorFromFiles(files).filter((t) => picks.includes(t.path));
+  if (!items.length) return null;
+  const drop = (p: string) => {
+    const next = picks.filter((x) => x !== p);
+    setPicks(next);
+    void localDb.kv.set('incubatorPicks', next);
+  };
+  return (
+    <div data-testid="resurrection">
+      <SectionTitle>Someday · ready to become active?</SectionTitle>
+      {items.map((t) => (
+        <div key={t.path} className="flex min-h-14 items-center gap-1 border-b border-rule">
+          <span className="min-w-0 flex-1 truncate text-[16px]">{t.title}</span>
+          <button type="button" className="min-h-11 rounded-md bg-ink px-3 text-[14px] text-paper" onClick={() => void rt.service.activate(t.path).then(() => drop(t.path))}>
+            Activate
+          </button>
+          <button type="button" className="min-h-11 px-2 text-[14px]" onClick={() => drop(t.path)}>
+            Keep
+          </button>
+          <button type="button" className="min-h-11 px-2 text-[14px] text-pen-red" onClick={() => void rt.service.remove(t.path, true, 'Let go').then(() => drop(t.path))}>
+            Let go
+          </button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function Activity() {
+  const { tasks, logs, openTask } = useApp();
+  const week = Date.now() - 7 * 86_400_000;
+  const byId = new Map(tasks.map((t) => [t.id, t] as const));
+  const items = [...logs.entries()]
+    .flatMap(([id, ev]) => ev.filter((e) => e.t >= week && e.type !== 'focus').map((e) => ({ id, e })))
+    .sort((a, b) => b.e.t - a.e.t)
+    .slice(0, 40);
+  if (!items.length) return null;
+  return (
+    <div data-testid="activity">
+      <SectionTitle>What changed this week</SectionTitle>
+      <ul>
+        {items.map(({ id, e }, i) => {
+          const t = byId.get(id);
+          return (
+            <li key={i}>
+              <button type="button" disabled={!t} className="flex min-h-12 w-full items-center gap-2 border-b border-rule text-left text-[14px]" onClick={() => t && openTask(t)}>
+                <span className="w-14 shrink-0 text-pencil">{new Date(e.t).toLocaleDateString(undefined, { weekday: 'short' })}</span>
+                <span className="min-w-0 flex-1 truncate text-ink">{t?.title ?? 'A deleted task'}</span>
+                <span className="shrink-0 text-pencil">{describeEvent(e)}</span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </div>
+  );
+}
+
+function Guided({ onClose }: { onClose: () => void }) {
+  const { rt, tasks, logs, metas, locked } = useApp();
+  const [step, setStep] = useState(0);
+  const today = todayStr();
+  const open = tasks.filter((t) => t.status !== 'done');
+  const inbox = open.filter((t) => t.project === 'Inbox' && !t.due_date);
+  const overdue = open.filter((t) => t.due_date && t.due_date < today);
+  const stale = open.filter((t) => decayStage(t, lastTouched(logs.get(t.id) ?? []), new Date(), { locked: locked.has(t.path) }) >= 21);
+  const projects = [...new Set(open.map((t) => t.project))].filter((p) => p !== 'Inbox');
+  const allDone = Object.keys(metas).filter((p) => metas[p].flow === 'sequential' && tasks.some((t) => t.project === p) && !open.some((t) => t.project === p));
+  const nextWeek = open.filter((t) => t.due_date && t.due_date > today && t.due_date <= new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10));
+  const waiting = open.filter((t) => t.tags.includes('waiting'));
+  const steps: { title: string; body: React.ReactNode }[] = [
+    { title: `Empty the Inbox (${inbox.length})`, body: inbox.length ? <TaskList tasks={inbox} listKey={null} /> : <Empty>Inbox is empty.</Empty> },
+    {
+      title: `Overdue (${overdue.length})`,
+      body: overdue.length ? (
+        <>
+          <div className="mb-2 flex flex-wrap gap-1">
+            <button type="button" className={chip(false)} onClick={() => overdue.forEach((t) => void rt.service.update(t.path, { due_date: tomorrowStr() }, { skipTodayCheck: true }))}>
+              All to tomorrow
+            </button>
+            <button type="button" className={chip(false)} onClick={() => overdue.forEach((t) => void rt.service.update(t.path, { due_date: null }, { skipTodayCheck: true }))}>
+              All to backlog
+            </button>
+          </div>
+          <TaskList tasks={overdue} listKey={null} />
+        </>
+      ) : (
+        <Empty>Nothing overdue.</Empty>
+      ),
+    },
+    { title: `Still want these? (${stale.length})`, body: stale.length ? <TaskList tasks={stale} listKey={null} /> : <Empty>Nothing has gone stale.</Empty> },
+    {
+      title: 'Each project: is there a next step?',
+      body: (
+        <ul>
+          {projects.map((p) => (
+            <li key={p} className="flex min-h-12 items-center justify-between border-b border-rule text-[15px]">
+              {p}
+              <span className="text-pencil">{open.filter((t) => t.project === p).length} open</span>
+            </li>
+          ))}
+          {allDone.map((p) => (
+            <li key={p} className="flex min-h-12 items-center justify-between border-b border-rule text-[15px]">
+              {p} · all steps done
+              <button type="button" className="min-h-10 px-2 text-[14px] underline" onClick={() => void rt.service.archiveProject(p)}>
+                Mark project complete
+              </button>
+            </li>
+          ))}
+          {!projects.length && !allDone.length && <Empty>No projects.</Empty>}
+        </ul>
+      ),
+    },
+    { title: `Waiting for: any replies? (${waiting.length})`, body: waiting.length ? <TaskList tasks={waiting} listKey={null} /> : <Empty>Nothing delegated.</Empty> },
+    { title: 'Next week: what needs prep?', body: nextWeek.length ? <TaskList tasks={nextWeek as Task[]} listKey={null} /> : <Empty>A quiet week ahead.</Empty> },
+  ];
+  const cur = steps[step];
+  return (
+    <Sheet title={`Weekly review · ${step + 1} of ${steps.length}`} onClose={onClose} onBack={step ? () => setStep(step - 1) : undefined} testId="weekly-review">
+      <h3 className="mb-2 text-[18px] font-semibold">{cur.title}</h3>
+      {cur.body}
+      <button type="button" className={`${btn} mt-4 w-full`} onClick={() => (step < steps.length - 1 ? setStep(step + 1) : onClose())}>
+        {step < steps.length - 1 ? 'Next' : 'Finish'}
+      </button>
+    </Sheet>
+  );
+}
+
+function Bin({ onClose }: { onClose: () => void }) {
+  const { rt, files } = useApp();
+  const [items, setItems] = useState<Awaited<ReturnType<typeof rt.service.binEntries>>>([]);
+  const [q, setQ] = useState('');
+  useEffect(() => void rt.service.binEntries().then(setItems), [rt, files]);
+  const shown = items.filter((i) => i.title.toLowerCase().includes(q.toLowerCase()));
+  const ago = (at: number) => {
+    const d = Math.floor((Date.now() - at) / 86_400_000);
+    return d === 0 ? 'today' : d === 1 ? 'yesterday' : `${d} days ago`;
+  };
+  return (
+    <Sheet title="Recently deleted" onClose={onClose} testId="bin">
+      <input className={input} placeholder="Search" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search the bin" />
+      {shown.length ? (
+        <ul className="mt-2">
+          {shown.map((i) => (
+            <li key={i.path} className="flex min-h-14 items-center gap-1 border-b border-rule">
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[16px]">{i.title}</span>
+                <span className="block text-[13px] text-pencil">deleted {ago(i.at)}</span>
+              </span>
+              <button type="button" className="min-h-11 px-2 text-[14px] font-medium" onClick={() => void rt.service.restore(i.path)}>
+                Restore
+              </button>
+              <button type="button" className="min-h-11 px-2 text-[14px] text-pen-red" onClick={() => void rt.service.deleteForever([i.path])}>
+                Delete forever
+              </button>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Empty>The bin is empty.</Empty>
+      )}
+      {items.length > 0 && (
+        <button type="button" className={`${ghost} mt-3 text-pen-red`} onClick={() => confirm(`Delete ${items.length} item(s) forever? This can't be undone.`) && void rt.service.deleteForever(items.map((i) => i.path))}>
+          Empty bin
+        </button>
+      )}
+    </Sheet>
+  );
+}

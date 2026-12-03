@@ -13,8 +13,8 @@ pub struct OAuthResult {
     state: String,
 }
 
-const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Smart Triage</title>\
-<body style=\"font-family:system-ui;padding:3rem\"><h1>Signed in</h1><p>You can close this tab and return to Smart Triage.</p></body>";
+const DONE_PAGE: &str = "<!doctype html><meta charset=utf-8><title>Hacer</title>\
+<body style=\"font-family:system-ui;padding:3rem\"><h1>Signed in</h1><p>You can close this tab and return to Hacer.</p></body>";
 
 #[tauri::command]
 pub async fn oauth_loopback(app: tauri::AppHandle, url: String, port: u16) -> Result<OAuthResult, String> {

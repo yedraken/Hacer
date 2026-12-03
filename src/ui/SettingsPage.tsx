@@ -1,0 +1,307 @@
+// Settings (§6.3): a short list of groups, each its own page; a search box; ← back and ✕ always visible.
+// On desktop the groups are a sidebar with the page beside it.
+import { useState } from 'react';
+import { platform } from '../adapters/platform';
+import type { Runtime } from '../app/runtime';
+import { settings, type Digest, type SortingMode } from '../app/settings';
+import { useApp } from './ctx';
+import { ChevronRight, ICON, Search } from './icons';
+import { Segmented, Sheet, Toggle, btn, ghost, input, note, section } from './kit';
+import { useMediaQuery, useSettings } from './hooks';
+import { AppearanceSection, CalendarSection, FocusSection, KeysSection, PlatformSection, SyncSection, VoiceSection } from './SettingsPanel';
+
+const h3 = 'text-[17px] font-semibold leading-tight text-ink';
+const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S'];
+
+function SortingSection() {
+  const s = useSettings();
+  return (
+    <div className={section}>
+      <h3 className={h3}>Sorting</h3>
+      <p className={note}>How new tasks get their minutes, category and urgency.</p>
+      <Segmented<SortingMode>
+        label="Sorting mode"
+        value={s.sorting}
+        onChange={(v) => void settings.update({ sorting: v })}
+        options={[
+          ['offline-first', 'Offline first, AI refines'],
+          ['offline-only', 'Offline only'],
+          ['ai-first', 'AI first'],
+        ]}
+      />
+      <p className={note}>
+        {s.sorting === 'offline-only'
+          ? 'Nothing you type is ever sent anywhere. Hacer guesses on the device and learns from your corrections.'
+          : s.sorting === 'ai-first'
+            ? 'New tasks wait for your AI provider before they become files (the original behaviour).'
+            : 'Every capture becomes a task within a second. If you have an AI key, it refines the guess later, unless you’ve already changed it.'}
+      </p>
+    </div>
+  );
+}
+
+function TodaySection() {
+  const s = useSettings();
+  const setDigest = (id: string, patch: Partial<Digest>) => void settings.update({ digests: s.digests.map((d) => (d.id === id ? { ...d, ...patch } : d)) });
+  return (
+    <>
+      <FocusSection />
+      <div className={section}>
+        <h3 className={h3}>Digests</h3>
+        <p className={note}>{platform === 'web' ? 'In a browser, digests only arrive while a tab is open.' : platform === 'tauri' ? 'Delivered while Hacer runs in the tray.' : 'Delivered even when Hacer is closed.'}</p>
+        {s.digests.map((d) => (
+          <div key={d.id} className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3">
+            <Toggle on={d.enabled} onChange={(v) => setDigest(d.id, { enabled: v })} label={d.name} />
+            {d.enabled && (
+              <div className="flex flex-wrap items-center gap-2">
+                <input type="time" aria-label={`${d.name} time`} className={`${input} w-auto`} value={d.time} onChange={(e) => setDigest(d.id, { time: e.target.value })} />
+                <span className="flex gap-0.5">
+                  {DAYS.map((label, i) => (
+                    <button key={i} type="button" aria-pressed={d.days.includes(i)} aria-label={['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][i]} className={`grid size-10 place-items-center rounded-full text-[13px] ${d.days.includes(i) ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`} onClick={() => setDigest(d.id, { days: d.days.includes(i) ? d.days.filter((x) => x !== i) : [...d.days, i].sort() })}>
+                      {label}
+                    </button>
+                  ))}
+                </span>
+              </div>
+            )}
+          </div>
+        ))}
+        <label className={note}>
+          Evening roll-over
+          <input type="time" className={`${input} mt-1 w-auto`} value={s.rolloverTime} onChange={(e) => void settings.update({ rolloverTime: e.target.value })} />
+        </label>
+        <Toggle on={s.keepMyOrder} onChange={(v) => void settings.update({ keepMyOrder: v })} label="Keep my Today order the next day" />
+        <label className={note}>
+          Someday picks (3 ideas from the Incubator)
+          <span className="mt-1 flex gap-2">
+            <select className={`${input} w-auto`} value={s.incubatorDay} onChange={(e) => void settings.update({ incubatorDay: Number(e.target.value) })}>
+              {['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].map((d, i) => (
+                <option key={d} value={i}>
+                  {d}
+                </option>
+              ))}
+            </select>
+            <input type="time" className={`${input} w-auto`} value={s.incubatorTime} onChange={(e) => void settings.update({ incubatorTime: e.target.value })} />
+          </span>
+        </label>
+        <Toggle on={s.importantIncludesUrgent} onChange={(v) => void settings.update({ importantIncludesUrgent: v })} label="Important also shows urgency 4–5" />
+      </div>
+    </>
+  );
+}
+
+function RemindersSection() {
+  const s = useSettings();
+  const r = s.reminders;
+  const set = (patch: Partial<typeof r>) => void settings.update({ reminders: { ...r, ...patch } });
+  return (
+    <div className={section}>
+      <h3 className={h3}>Reminders</h3>
+      <label className={note}>
+        For tasks with a time
+        <select className={`${input} mt-1 w-auto`} value={r.defaultBefore ?? 'off'} onChange={(e) => set({ defaultBefore: e.target.value === 'off' ? null : Number(e.target.value) })}>
+          <option value="off">Off</option>
+          <option value="0">At the time</option>
+          <option value="5">5 min before</option>
+          <option value="10">10 min before</option>
+          <option value="30">30 min before</option>
+        </select>
+      </label>
+      <label className={note}>
+        Reminders on this device
+        <select className={`${input} mt-1 w-auto`} value={r.scope} onChange={(e) => set({ scope: e.target.value as typeof r.scope })}>
+          <option value="all">All</option>
+          <option value="mine">Only ones set on this device</option>
+          <option value="off">Off</option>
+        </select>
+      </label>
+      {platform === 'capacitor' && <Toggle on={r.insistent} onChange={(v) => set({ insistent: v })} label="Keep buzzing until I respond" />}
+      {platform === 'tauri' && <Toggle on={r.loopingSound} onChange={(v) => set({ loopingSound: v })} label="Looping alarm sound" />}
+      <Toggle on={r.hideOnLockScreen} onChange={(v) => set({ hideOnLockScreen: v })} label="Hide task names on the lock screen" />
+      {platform === 'capacitor' && (
+        <button type="button" className={`${ghost} self-start border border-rule`} onClick={async () => (await import('../adapters/nativePlugin')).TriageNative.openExactAlarmSettings()}>
+          “Alarms & reminders” permission (rings on time)
+        </button>
+      )}
+      <p className={note}>Do Not Disturb is respected.</p>
+    </div>
+  );
+}
+
+function ContextsSection() {
+  const s = useSettings();
+  const [ssid, setSsid] = useState<string | null>(null);
+  return (
+    <div className={section}>
+      <h3 className={h3}>Contexts</h3>
+      <p className={note}>Pick one on Today to hide projects or tags that don’t fit where you are. Hidden tasks are always one tap away.</p>
+      {s.contexts.map((c, i) => (
+        <div key={i} className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3">
+          <input className={input} aria-label="Context name" value={c.name} onChange={(e) => void settings.update({ contexts: s.contexts.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} />
+          <label className={note}>
+            Hide projects (comma-separated)
+            <input className={`${input} mt-1`} value={c.mutedProjects.join(', ')} onChange={(e) => void settings.update({ contexts: s.contexts.map((x, j) => (j === i ? { ...x, mutedProjects: e.target.value.split(',').map((v) => v.trim()).filter(Boolean) } : x)) })} />
+          </label>
+          <label className={note}>
+            Hide tags
+            <input className={`${input} mt-1`} value={c.mutedTags.join(', ')} onChange={(e) => void settings.update({ contexts: s.contexts.map((x, j) => (j === i ? { ...x, mutedTags: e.target.value.split(',').map((v) => v.trim().replace(/^#/, '')).filter(Boolean) } : x)) })} />
+          </label>
+        </div>
+      ))}
+      <button type="button" className={`${ghost} self-start`} onClick={() => void settings.update({ contexts: [...s.contexts, { name: 'New context', mutedProjects: [], mutedTags: [] }] })}>
+        Add a context
+      </button>
+      {platform === 'capacitor' && (
+        <>
+          <p className={note}>Switch automatically on a Wi-Fi network (needs location permission while the app is open).</p>
+          <button
+            type="button"
+            className={`${ghost} self-start border border-rule`}
+            onClick={async () => {
+              const { TriageNative } = await import('../adapters/nativePlugin');
+              setSsid((await TriageNative.wifiName().catch(() => ({ ssid: null }))).ssid);
+            }}
+          >
+            Use the current Wi-Fi
+          </button>
+          {ssid && (
+            <select className={`${input} w-auto`} aria-label={`Context for ${ssid}`} value={s.wifiContexts[ssid] ?? ''} onChange={(e) => void settings.update({ wifiContexts: { ...s.wifiContexts, [ssid]: e.target.value } })}>
+              <option value="">{ssid}: no context</option>
+              {s.contexts.map((c) => (
+                <option key={c.name} value={c.name}>
+                  {ssid} → {c.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </>
+      )}
+      <h3 className={`${h3} mt-2`}>Energy</h3>
+      <p className={note}>In your slump hours, low-energy and quick tasks come first and hard ones wait for the morning.</p>
+      {(['peak', 'slump'] as const).map((k) => (
+        <div key={k} className="flex items-center gap-2">
+          <span className="w-16 text-[15px] capitalize">{k}</span>
+          <input type="time" aria-label={`${k} from`} className={`${input} w-auto`} value={s.energyHours[k][0]} onChange={(e) => void settings.update({ energyHours: { ...s.energyHours, [k]: [e.target.value, s.energyHours[k][1]] } })} />
+          –
+          <input type="time" aria-label={`${k} until`} className={`${input} w-auto`} value={s.energyHours[k][1]} onChange={(e) => void settings.update({ energyHours: { ...s.energyHours, [k]: [s.energyHours[k][0], e.target.value] } })} />
+        </div>
+      ))}
+      <h3 className={`${h3} mt-2`}>Zen mode</h3>
+      <Segmented
+        label="Zen mode"
+        value={s.zen.mode}
+        onChange={(v) => void settings.update({ zen: { ...s.zen, mode: v } })}
+        options={[
+          ['auto', 'Automatic'],
+          ['ask', 'Ask first'],
+          ['off', 'Off'],
+        ]}
+      />
+      <label className={note}>
+        Turns on above this many overdue + unsorted tasks
+        <input type="number" min={5} max={200} className={`${input} mt-1 w-24`} value={s.zen.threshold} onChange={(e) => void settings.update({ zen: { ...s.zen, threshold: Number(e.target.value) || 30 } })} />
+      </label>
+    </div>
+  );
+}
+
+function DataSection() {
+  const s = useSettings();
+  const { rt } = useApp();
+  return (
+    <div className={section}>
+      <h3 className={h3}>Data</h3>
+      <label className={note}>
+        Keep deleted tasks for
+        <select className={`${input} mt-1 w-auto`} value={s.trashDays} onChange={(e) => void settings.update({ trashDays: Number(e.target.value) as 7 | 30 | 90 | 0 })}>
+          <option value={7}>7 days</option>
+          <option value={30}>30 days</option>
+          <option value={90}>90 days</option>
+          <option value={0}>Forever</option>
+        </select>
+      </label>
+      <button type="button" className={`${ghost} self-start border border-rule`} onClick={() => void settings.update({ tourDone: false }).then(() => window.dispatchEvent(new CustomEvent('start-tour')))}>
+        Show the tour again
+      </button>
+      <button
+        type="button"
+        className={`${ghost} self-start border border-rule`}
+        onClick={async () => {
+          const n = await rt.service.capture('Example: Move house +Example_Move_house #example', 'typed', { snackbar: false });
+          await n?.done;
+          for (const t of ['Book a removal van', 'Change address with the bank', 'Pack the kitchen', 'Give notice to the landlord']) await (await rt.service.capture(`${t} +Example_Move_house #example`, 'typed', { snackbar: false }))?.done;
+        }}
+      >
+        Add an example project
+      </button>
+      <button type="button" className={`${ghost} self-start border border-rule`} onClick={async () => (await rt.service.allTasks()).filter((t) => t.tags.includes('example')).forEach((t) => void rt.service.remove(t.path, false))}>
+        Remove examples
+      </button>
+    </div>
+  );
+}
+
+function AboutSection() {
+  return (
+    <div className={section}>
+      <h3 className={h3}>Hacer</h3>
+      <p className={note}>Your tasks are Markdown files in your own Dropbox or Google Drive. There’s no Hacer server: nothing you write passes through us. API keys stay on this device and go only to the provider they belong to.</p>
+    </div>
+  );
+}
+
+type Group = { id: string; title: string; words: string; render: (rt: Runtime) => React.ReactNode };
+const GROUPS: Group[] = [
+  { id: 'appearance', title: 'Appearance', words: 'theme dark night light paper lines dotted plain created ago', render: () => <AppearanceSection /> },
+  { id: 'ai', title: 'Sorting & AI', words: 'ai key keys provider groq openai anthropic offline sorting triage', render: () => (<><SortingSection /><KeysSection /></>) },
+  { id: 'calendar', title: 'Calendar', words: 'calendar google samsung events ics feed export alert busy', render: (rt) => <CalendarSection rt={rt} /> },
+  { id: 'today', title: 'Today & digest', words: 'today focus limit digest morning evening weekly review rollover someday incubator important', render: () => <TodaySection /> },
+  { id: 'reminders', title: 'Reminders', words: 'reminder buzz alarm notification vibrate lock screen', render: () => <RemindersSection /> },
+  { id: 'contexts', title: 'Contexts, energy & Zen', words: 'context home work wifi energy peak slump zen mute', render: () => <ContextsSection /> },
+  { id: 'voice', title: 'Voice', words: 'voice mic catchphrase wake speech', render: () => <VoiceSection /> },
+  { id: 'sync', title: 'Sync & encryption', words: 'sync dropbox google drive encryption passphrase cloud', render: (rt) => <SyncSection rt={rt} /> },
+  { id: 'device', title: platform === 'capacitor' ? 'Android extras' : platform === 'tauri' ? 'Windows' : 'Apps', words: 'android widget notification windows hotkey tray autostart', render: () => <PlatformSection /> },
+  { id: 'data', title: 'Data', words: 'bin trash deleted tour example', render: () => <DataSection /> },
+  { id: 'about', title: 'About', words: 'about privacy', render: () => <AboutSection /> },
+];
+
+export function SettingsPage({ rt, onClose }: { rt: Runtime; onClose: () => void }) {
+  const wide = useMediaQuery('(min-width: 768px)');
+  const [group, setGroup] = useState<string | null>(wide ? 'appearance' : null);
+  const [q, setQ] = useState('');
+  const shown = GROUPS.filter((g) => !q || `${g.title} ${g.words}`.toLowerCase().includes(q.toLowerCase()));
+  const current = GROUPS.find((g) => g.id === group);
+  const list = (
+    <nav aria-label="Settings groups">
+      <label className="relative mb-2 block">
+        <Search {...ICON} size={16} className="absolute left-3 top-4 text-pencil" />
+        <input className={`${input} pl-9`} placeholder="Search settings" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search settings" data-testid="settings-search" />
+      </label>
+      <ul>
+        {shown.map((g) => (
+          <li key={g.id}>
+            <button type="button" className={`flex min-h-12 w-full items-center justify-between rounded-md px-2 text-left text-[16px] ${group === g.id && wide ? 'bg-paper-2 font-medium' : ''}`} onClick={() => setGroup(g.id)}>
+              {g.title}
+              {!wide && <ChevronRight {...ICON} size={18} className="text-pencil" />}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </nav>
+  );
+  if (wide)
+    return (
+      <Sheet title="Settings" onClose={onClose} testId="settings-panel" wide>
+        <div className="grid grid-cols-[14rem_1fr] gap-6">
+          {list}
+          <div className="flex flex-col gap-5">{current?.render(rt)}</div>
+        </div>
+      </Sheet>
+    );
+  return (
+    <Sheet title={current ? current.title : 'Settings'} onClose={onClose} onBack={current ? () => setGroup(null) : undefined} testId="settings-panel">
+      {current ? <div className="flex flex-col gap-5">{current.render(rt)}</div> : list}
+      {void btn}
+    </Sheet>
+  );
+}

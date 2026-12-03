@@ -1,4 +1,4 @@
-package app.smarttriage
+package app.hacer
 
 import android.app.Notification
 import android.app.NotificationChannel
@@ -39,7 +39,7 @@ class QuickCaptureService : Service() {
         const val CHANNEL = "quick_capture"
         const val KEY_TEXT = "task_text"
         const val EXTRA_LAST = "last"
-        const val ACTION_ADD = "app.smarttriage.QUICK_ADD"
+        const val ACTION_ADD = "app.hacer.QUICK_ADD"
 
         fun start(context: Context) {
             val i = Intent(context, QuickCaptureService::class.java)
@@ -72,7 +72,7 @@ class QuickCaptureService : Service() {
                 Icon.createWithResource(context, R.drawable.ic_tile_mic), "Speak",
                 PendingIntent.getActivity(
                     context, 2,
-                    Intent(Intent.ACTION_VIEW, Uri.parse("smarttriage://capture?mode=voice")).setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                    Intent(Intent.ACTION_VIEW, Uri.parse("hacer://capture?mode=voice")).setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
                 ),
             ).build()

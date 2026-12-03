@@ -13,9 +13,32 @@ export class VoiceOfflineError extends Error {
 }
 export class VoiceNoEngineError extends Error {
   constructor() {
-    super('Voice needs a speech-to-text key (Groq or OpenAI) in Settings');
+    super(
+      platform === 'tauri'
+        ? 'Voice typing isn’t built into the Windows app. Add a Groq or OpenAI key in Settings → Sorting & AI to turn speech into text.'
+        : 'This browser has no voice typing. Add a Groq or OpenAI key in Settings → Sorting & AI, or use Chrome or Edge.',
+    );
   }
 }
+
+// Some engines expose the Web Speech API but can't reach a speech service: the Windows app's WebView2,
+// Brave, Opera, Electron-style shells. They fail with "network" even when you're online. Once seen,
+// skip the engine on this device and use the next one (recorder + your speech-to-text provider).
+const BROKEN_KEY = 'hacer.webSpeechBroken';
+const webSpeechBroken = () => {
+  try {
+    return localStorage.getItem(BROKEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+};
+const markBroken = () => {
+  try {
+    localStorage.setItem(BROKEN_KEY, '1');
+  } catch {
+    /* ignore */
+  }
+};
 export class VoicePermissionError extends Error {
   constructor() {
     super('Microphone permission is off');
@@ -59,7 +82,7 @@ export const webSpeechEngine: SpeechEngine = {
   name: 'web-speech',
   start(onInterim) {
     const Ctor = speechRecognitionCtor();
-    if (!Ctor) return Promise.reject(new Error('SpeechRecognition unavailable'));
+    if (!Ctor || webSpeechBroken() || platform === 'tauri') return Promise.reject(new Error('SpeechRecognition unavailable'));
     if (!isOnline()) return Promise.reject(new VoiceOfflineError());
     const rec = new Ctor();
     rec.lang = navigator.language || 'en-GB';
@@ -89,7 +112,13 @@ export const webSpeechEngine: SpeechEngine = {
           rec.stop();
           await ended;
           if (failure === 'not-allowed' || failure === 'service-not-allowed') throw new VoicePermissionError();
-          if (failure === 'network') throw new VoiceOfflineError();
+          if (failure === 'network') {
+            if (isOnline()) {
+              markBroken(); // online but the engine can't reach its service: never use it here again
+              throw new VoiceNoEngineError();
+            }
+            throw new VoiceOfflineError();
+          }
           return (finalText + interim).trim();
         },
         cancel: () => rec.abort(),
@@ -100,6 +129,7 @@ export const webSpeechEngine: SpeechEngine = {
         resolve(session);
       };
       ended.then(() => {
+        if (failure === 'network' && isOnline()) markBroken();
         if (!settled) reject(failure === 'not-allowed' ? new VoicePermissionError() : new Error(`SpeechRecognition ${failure ?? 'ended'}`));
       });
       try {
@@ -107,6 +137,16 @@ export const webSpeechEngine: SpeechEngine = {
       } catch (e) {
         reject(e);
       }
+      // A broken engine reports "network" straight after starting; give it a moment so we can fall back.
+      rec.onerror = (e) => {
+        failure = e.error;
+        if (!settled && e.error === 'network') {
+          settled = true;
+          if (isOnline()) markBroken();
+          rec.abort();
+          reject(new Error('web speech unreachable'));
+        }
+      };
       // Engines that never fire onstart: assume started after a moment.
       setTimeout(() => {
         if (!settled && !failure) {
@@ -232,6 +272,15 @@ function firstThatStarts(engines: SpeechEngine[]): SpeechEngine {
 export function chooseEngine(p: Platform = platform): SpeechEngine {
   if (p === 'capacitor') return firstThatStarts([androidEngine, recorderEngine]);
   return firstThatStarts([webSpeechEngine, recorderEngine]);
+}
+
+/** Lets Settings offer "try the browser's voice typing again". */
+export function resetWebSpeech(): void {
+  try {
+    localStorage.removeItem(BROKEN_KEY);
+  } catch {
+    /* ignore */
+  }
 }
 
 export function voiceErrorMessage(e: unknown): string {

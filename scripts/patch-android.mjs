@@ -17,7 +17,7 @@ const origin = (env.match(/^VITE_WEB_ORIGIN=(.+)$/m)?.[1] ?? '').trim();
 const host = origin ? new URL(origin).host : null;
 
 // 1. Java sources (tile, catchphrase service + plugin, MainActivity that registers it) and resources.
-const javaDir = join(app, 'java', 'app', 'smarttriage');
+const javaDir = join(app, 'java', 'app', 'hacer');
 mkdirSync(javaDir, { recursive: true });
 cpSync(join(root, 'native/android/java'), javaDir, { recursive: true });
 cpSync(join(root, 'native/android/kotlin'), javaDir, { recursive: true }); // Kotlin + Java share a source set
@@ -119,8 +119,11 @@ const filters = [
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="hacer" android:host="capture" />
+                <data android:scheme="hacer" android:host="focus" />
+                <data android:scheme="hacer" android:host="task" />
                 <data android:scheme="smarttriage" android:host="capture" />
-                <data android:scheme="smarttriage" android:host="open" />
+                <data android:scheme="hacer" android:host="open" />
             </intent-filter>`,
   host
     ? `        <!-- Dropbox sign-in return (App Link; needs assetlinks.json on ${host}) -->
@@ -149,7 +152,7 @@ addOnce(
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Persistent quick-capture notification with an inline text field" />
         </service>
         <receiver android:name=".QuickCaptureReceiver" android:exported="false" />
-        <receiver android:name=".TriageWidgetReceiver" android:exported="true" android:label="Triage">
+        <receiver android:name=".TriageWidgetReceiver" android:exported="true" android:label="Hacer">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>

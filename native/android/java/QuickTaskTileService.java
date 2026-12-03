@@ -1,4 +1,4 @@
-package app.smarttriage;
+package app.hacer;
 
 import android.app.PendingIntent;
 import android.content.Intent;
@@ -9,7 +9,7 @@ import android.service.quicksettings.TileService;
 
 /**
  * Quick Settings tile "Add task" (spec §5): one tap opens voice capture via the
- * smarttriage://capture deep link; the web layer listens and stops after a pause.
+ * hacer://capture deep link; the web layer listens and stops after a pause.
  */
 public class QuickTaskTileService extends TileService {
 
@@ -33,7 +33,7 @@ public class QuickTaskTileService extends TileService {
 
     @SuppressWarnings("deprecation")
     private void launch() {
-        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("smarttriage://capture?mode=voice"))
+        Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse("hacer://capture?mode=voice"))
                 .setPackage(getPackageName())
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         if (Build.VERSION.SDK_INT >= 34) {

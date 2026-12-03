@@ -16,7 +16,7 @@ export function Snackbar() {
   );
   if (!ev) return null;
   return (
-    <div className="pointer-events-none fixed inset-x-0 bottom-28 z-40 flex justify-center px-4 md:bottom-6">
+    <div className="pointer-events-none fixed inset-x-0 bottom-40 z-40 flex justify-center px-4 md:bottom-6">
       <div role="status" aria-live="polite" data-testid="snackbar" className="pointer-events-auto flex min-h-12 w-fit max-w-full items-center md:max-w-md gap-3 rounded-lg bg-ink px-4 text-[15px] text-paper shadow-lg">
         <span className="min-w-0 flex-1 truncate py-2">{ev.message}</span>
         {ev.action && (

@@ -1,147 +1,139 @@
-// Focus view (spec §8): Today's tasks within the focus limit, quick wins to pull in, optional Pomodoro.
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { systemNotify } from '../adapters/notify';
-import { showSnackbar } from '../app/events';
-import type { TaskService } from '../app/taskService';
-import { isOnToday, listView, todayTasks, type Task } from '../core';
-import { ICON, Pause, Play, Plus, RotateCcw } from './icons';
-import { TaskRow } from './TaskRow';
+// Today (§5): filled for you within your focus limit. Fixed events first, then what's due, then
+// suggestions (dashed until kept). Context muting, calendar whitespace (A12.1) and energy routing (A13)
+// hide things only with a visible bar saying so.
+import { useEffect, useMemo, useState } from 'react';
+import { externalBusy, readBusy } from '../app/calendarSync';
+import { composeDigest } from '../app/digest';
+import { settings } from '../app/settings';
+import { fitsWindow, freeWindow, isMuted, planToday, routeByEnergy, todayStr, type CalendarBusy, type Task } from '../core';
+import { Cards } from './Cards';
+import { useApp } from './ctx';
+import { FocusTimer } from './FocusMode';
+import { Target, ICON, Sun } from './icons';
+import { Empty, SectionTitle, chip } from './kit';
+import { TaskList } from './TaskList';
 
-const FOCUS_MS = 25 * 60_000;
-const BREAK_MS = 5 * 60_000;
-
-function chime() {
-  try {
-    const ctx = new AudioContext();
-    const o = ctx.createOscillator();
-    const g = ctx.createGain();
-    o.frequency.value = 660;
-    g.gain.setValueAtTime(0.0001, ctx.currentTime);
-    g.gain.exponentialRampToValueAtTime(0.2, ctx.currentTime + 0.02);
-    g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + 1.2);
-    o.connect(g).connect(ctx.destination);
-    o.start();
-    o.stop(ctx.currentTime + 1.3);
-  } catch {
-    /* audio blocked */
-  }
-}
-
-export function Pomodoro() {
-  const [mode, setMode] = useState<'focus' | 'break'>('focus');
-  const [endsAt, setEndsAt] = useState<number | null>(null);
-  const [left, setLeft] = useState(FOCUS_MS);
-  const [, setTick] = useState(0);
-  const notified = useRef(false);
-
+export function useBusy(day = new Date()): CalendarBusy[] {
+  const { tasks } = useApp();
+  const [busy, setBusy] = useState<CalendarBusy[]>([]);
+  const key = todayStr(day);
   useEffect(() => {
-    if (!endsAt) return;
-    const t = setInterval(() => {
-      const remaining = endsAt - Date.now();
-      setTick((n) => n + 1);
-      if (remaining <= 0 && !notified.current) {
-        notified.current = true;
-        setEndsAt(null);
-        setLeft(0);
-        chime();
-        const msg = mode === 'focus' ? 'Pomodoro done. Take a 5-minute break.' : 'Break over. Ready for the next one?';
-        showSnackbar({ key: 'pomodoro', message: msg });
-        void systemNotify(msg);
-      }
-    }, 500);
-    return () => clearInterval(t);
-  }, [endsAt, mode]);
-
-  const remaining = endsAt ? Math.max(0, endsAt - Date.now()) : left;
-  const total = mode === 'focus' ? FOCUS_MS : BREAK_MS;
-  const mm = String(Math.floor(remaining / 60_000)).padStart(2, '0');
-  const ss = String(Math.floor((remaining % 60_000) / 1000)).padStart(2, '0');
-  const running = !!endsAt;
-
-  const start = () => {
-    notified.current = false;
-    const base = remaining > 0 ? remaining : total;
-    setEndsAt(Date.now() + base);
-  };
-  const pause = () => {
-    setLeft(remaining);
-    setEndsAt(null);
-  };
-  const switchTo = (m: 'focus' | 'break') => {
-    setMode(m);
-    setEndsAt(null);
-    setLeft(m === 'focus' ? FOCUS_MS : BREAK_MS);
-  };
-
-  return (
-    <section data-testid="pomodoro" className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border-2 border-ink bg-card px-4 py-3">
-      <div className="relative grid size-20 shrink-0 place-items-center">
-        <svg viewBox="0 0 40 40" className="absolute inset-0 -rotate-90" aria-hidden>
-          <circle cx="20" cy="20" r="17" fill="none" stroke="var(--rule)" strokeWidth="3" />
-          <circle cx="20" cy="20" r="17" fill="none" stroke={mode === 'focus' ? 'var(--pen-red)' : 'var(--hl)'} strokeWidth="3" strokeLinecap="round" strokeDasharray={`${(1 - remaining / total) * 106.8} 106.8`} />
-        </svg>
-        <span className="font-sans text-[17px] font-semibold tabular-nums text-ink" data-testid="pomodoro-time" aria-live="off">
-          {mm}:{ss}
-        </span>
-      </div>
-      <div className="min-w-0 flex-1">
-        <p className="font-hand text-[24px] leading-none text-ink">{mode === 'focus' ? 'Focus' : 'Break'}</p>
-        <p className="text-[13px] text-pencil">{mode === 'focus' ? '25 minutes on your quick wins, one at a time.' : '5 minutes away from the screen.'}</p>
-      </div>
-      <div className="flex items-center">
-        <button type="button" data-testid="pomodoro-toggle" aria-label={running ? 'Pause' : 'Start'} onClick={running ? pause : start} className="grid size-12 place-items-center rounded-full bg-ink text-paper">
-          {running ? <Pause {...ICON} /> : <Play {...ICON} />}
-        </button>
-        <button type="button" aria-label="Reset" onClick={() => switchTo(mode)} className="grid size-12 place-items-center rounded-full text-ink-soft hover:bg-paper-2">
-          <RotateCcw {...ICON} size={18} />
-        </button>
-        <button type="button" onClick={() => switchTo(mode === 'focus' ? 'break' : 'focus')} className="min-h-12 rounded-full px-3 text-[14px] text-ink-soft hover:bg-paper-2">
-          {mode === 'focus' ? 'Break' : 'Focus'}
-        </button>
-      </div>
-    </section>
-  );
+    let live = true;
+    const load = () => void readBusy(new Date(day.getFullYear(), day.getMonth(), day.getDate()), new Date(day.getFullYear(), day.getMonth(), day.getDate(), 23, 59)).then((b) => live && setBusy(b));
+    load();
+    const t = setInterval(load, 5 * 60_000);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return useMemo(() => externalBusy(busy, tasks), [busy, tasks]);
 }
 
-export function TodayView({ tasks, locked, service, focusLimit, pomodoro, onOpen }: { tasks: Task[]; locked: Set<string>; service: TaskService; focusLimit: number; pomodoro: boolean; onOpen: (t: Task) => void }) {
-  const today = useMemo(() => todayTasks(tasks), [tasks]);
-  const suggestions = useMemo(() => listView(tasks).quick.filter((t) => !isOnToday(t) && !locked.has(t.path)).slice(0, 5), [tasks, locked]);
-  const full = today.length >= focusLimit;
+export function activeContext() {
+  const s = settings.get();
+  if (!s.activeContext || (s.contextUntil && s.contextUntil < Date.now())) return null;
+  return s.contexts.find((c) => c.name === s.activeContext) ?? null;
+}
+
+export function TodayView() {
+  const { rt, s, tasks, locked, logs } = useApp();
+  const busy = useBusy();
+  const [skipped, setSkipped] = useState<Set<string>>(new Set());
+  const [showMuted, setShowMuted] = useState(false);
+  const [showSaved, setShowSaved] = useState(false);
+  const [focus, setFocus] = useState<Task | null>(null);
+  const [now, setNow] = useState(new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  useEffect(() => void rt.service.skippedToday().then(setSkipped), [rt, tasks]);
+
+  const plan = useMemo(() => planToday({ tasks, locked, limit: s.focusLimit, now, busy, skipped }), [tasks, locked, s.focusLimit, now, busy, skipped]);
+  const ctx = activeContext();
+  const win = freeWindow(busy, now);
+  const pool = [...plan.due, ...plan.suggested];
+  const muted = pool.filter((t) => isMuted(t, ctx));
+  const afterMute = showMuted ? pool : pool.filter((t) => !muted.includes(t));
+  const fits = afterMute.filter((t) => fitsWindow(t, win?.minutes ?? null));
+  const { shown, saved } = routeByEnergy(fits, now, s.energyHours);
+  const list = showSaved ? [...shown, ...saved] : shown;
+  const suggestions = new Set(now.getHours() < 11 ? plan.suggested.map((t) => t.path) : []);
+  const digest = now.getHours() < 12 ? composeDigest('morning', tasks, logs, busy, now, locked) : null;
+  const top = shown.find((t) => t.estimated_minutes <= 5) ?? shown[0];
+  const total = list.reduce((sum, t) => sum + t.estimated_minutes, 0);
 
   return (
-    <div data-testid="today-view">
-      {pomodoro && <Pomodoro />}
-      <section>
-        <h2 className="flex h-12 items-end gap-2 pb-1 pl-1 font-hand text-[26px] leading-none text-ink">
-          Today <span className={`font-sans text-[13px] ${full ? 'font-semibold text-pen-red' : 'text-pencil'}`} data-testid="today-count">{today.length} / {focusLimit}</span>
-        </h2>
-        {today.length === 0 ? (
-          <p className="flex h-12 items-center pl-1 text-[15px] text-pencil">Pick up to {focusLimit} things for today. Quick wins are a good start.</p>
-        ) : (
-          <ul>
-            {today.map((t) => (
-              <TaskRow key={t.path} task={t} locked={locked.has(t.path)} onOpen={() => onOpen(t)} onComplete={() => void service.setStatus(t.path, 'done')} onDelete={() => void service.remove(t.path)} />
-            ))}
-          </ul>
-        )}
-        {full && <p className="px-1 pt-1 text-[13px] text-pencil">Today is full. New tasks go to the backlog until you finish one.</p>}
-      </section>
-      {suggestions.length > 0 && (
-        <section className="mt-6">
-          <h2 className="flex h-12 items-end pb-1 pl-1 font-hand text-[22px] leading-none text-ink-soft">Quick wins you could add</h2>
-          <ul>
-            {suggestions.map((t) => (
-              <li key={t.path} className="flex min-h-12 items-center gap-2 pl-1">
-                <span className="min-w-0 flex-1 truncate text-[15px] text-ink">{t.title}</span>
-                <span className="hl px-2 font-hand text-[19px] font-bold">{t.estimated_minutes}m</span>
-                <button type="button" aria-label={`Add ${t.title} to Today`} disabled={full} onClick={() => void service.addToToday(t.path)} className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2 disabled:opacity-30">
-                  <Plus {...ICON} />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </section>
+    <div data-testid="today">
+      <div className="mb-2 flex flex-wrap items-center gap-1">
+        {s.contexts.map((c) => (
+          <button key={c.name} type="button" className={chip(ctx?.name === c.name)} onClick={() => void settings.update({ activeContext: ctx?.name === c.name ? null : c.name, contextUntil: ctx?.name === c.name ? null : Date.now() + 4 * 3_600_000 })}>
+            {c.name}
+          </button>
+        ))}
+      </div>
+      {ctx && muted.length > 0 && (
+        <p className="mb-2 flex min-h-10 items-center justify-between rounded-md bg-paper-2 px-3 text-[14px] text-ink-soft" data-testid="muting-bar">
+          {ctx.name} · {muted.length} task{muted.length === 1 ? '' : 's'} hidden
+          <button type="button" className="min-h-10 px-2 font-medium text-ink underline" onClick={() => setShowMuted(!showMuted)}>
+            {showMuted ? 'Hide' : 'Show'}
+          </button>
+        </p>
       )}
+      {win && win.minutes <= 60 && (
+        <p className="mb-2 rounded-md bg-paper-2 px-3 py-2 text-[14px] text-ink-soft" data-testid="whitespace-bar">
+          {win.minutes === 0 ? `In ${win.next.title ?? 'a meeting'} now` : `${win.minutes} min until ${win.next.title ?? 'your next event'}`} · showing tasks that fit
+        </p>
+      )}
+      {digest && (
+        <button type="button" className="mb-2 flex w-full items-start gap-3 rounded-lg border border-rule bg-card p-3 text-left" onClick={() => window.dispatchEvent(new CustomEvent('open-focus'))} data-testid="digest-card">
+          <Sun {...ICON} className="mt-0.5 shrink-0 text-ink" />
+          <span>
+            <span className="block text-[15px] font-semibold text-ink">{digest.title}</span>
+            <span className="block text-[14px] text-ink-soft">{digest.body}</span>
+            <span className="mt-1 block text-[13px] font-medium text-ink underline">Open your briefing</span>
+          </span>
+        </button>
+      )}
+      <Cards />
+      {plan.fixed.length > 0 && (
+        <>
+          <SectionTitle>Fixed</SectionTitle>
+          <TaskList tasks={plan.fixed} listKey={null} testId="today-fixed" />
+        </>
+      )}
+      <SectionTitle
+        right={
+          top && (
+            <button type="button" className="flex min-h-10 items-center gap-1 rounded-full bg-ink px-3 text-[14px] font-medium text-paper" onClick={() => setFocus(top)} data-testid="focus-start">
+              <Target {...ICON} size={16} /> Focus
+            </button>
+          )
+        }
+      >
+        Today · {list.length}/{s.focusLimit} · {Math.round(total / 6) / 10} h
+      </SectionTitle>
+      {list.length ? (
+        <TaskList
+          tasks={list}
+          listKey={s.keepMyOrder ? 'today' : `today-${todayStr()}`}
+          testId="today-list"
+          suggestions={suggestions}
+          onKeep={(t) => void rt.service.addToToday(t.path)}
+          onSkip={(t) => void rt.service.skipToday(t.path).then(() => rt.service.skippedToday().then(setSkipped))}
+        />
+      ) : (
+        <Empty>Nothing planned. Add something below, or pull one from the Inbox.</Empty>
+      )}
+      {saved.length > 0 && (
+        <button type="button" className="mt-2 min-h-12 w-full rounded-md text-left text-[14px] text-ink-soft hover:bg-paper-2" onClick={() => setShowSaved(!showSaved)} data-testid="saved-for-morning">
+          {showSaved ? '▾' : '▸'} Saved for tomorrow morning ({saved.length})
+        </button>
+      )}
+      {focus && <FocusTimer task={focus} onClose={() => setFocus(null)} />}
+      <p className="sr-only">{todayStr()}</p>
     </div>
   );
 }

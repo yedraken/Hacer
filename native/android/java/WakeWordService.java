@@ -1,4 +1,4 @@
-package app.smarttriage;
+package app.hacer;
 
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -156,7 +156,7 @@ public class WakeWordService extends Service implements RecognitionListener {
     }
 
     private PendingIntent openApp() {
-        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("smarttriage://open")).setPackage(getPackageName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse("hacer://open")).setPackage(getPackageName()).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         return PendingIntent.getActivity(this, 1, i, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
     }
 
@@ -167,7 +167,7 @@ public class WakeWordService extends Service implements RecognitionListener {
         }
         return new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(R.drawable.ic_tile_mic)
-                .setContentTitle("Triage")
+                .setContentTitle("Hacer")
                 .setContentText(text)
                 .setOngoing(true)
                 .setContentIntent(openApp())

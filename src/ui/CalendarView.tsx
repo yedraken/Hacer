@@ -1,167 +1,292 @@
-// Calendar (spec §4): tasks with a due_date.
-// Phone: a clean month grid with dots and the chosen day's list below (the pattern people know from
-// their phone's calendar app). Wider screens: react-big-calendar month / week / agenda.
-import { format, getDay, parse, startOfWeek } from 'date-fns';
-import { enGB } from 'date-fns/locale';
-import { useMemo, useState } from 'react';
-import { Calendar, dateFnsLocalizer, Views, type View } from 'react-big-calendar';
-import 'react-big-calendar/lib/css/react-big-calendar.css';
-import { eventSpan, isDeepWork, isQuickWin, timeOf, withDueDates, ymd, type Task } from '../core';
+// Calendar (§4.3): Day · Week · Month · Agenda in one component. Timed tasks are blocks sized by their
+// minutes; drag a block (press and hold on touch) to move it; your real calendar's events show in grey.
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { externalBusy, readBusy } from '../app/calendarSync';
+import { addDays, at, hhmm, ymd, type CalendarBusy, type Task } from '../core';
+import { useApp } from './ctx';
+import { ChevronLeft, ChevronRight, ICON } from './icons';
+import { Empty, Segmented } from './kit';
 import { useMediaQuery } from './hooks';
 
-const localizer = dateFnsLocalizer({ format, parse, startOfWeek: (d: Date) => startOfWeek(d, { weekStartsOn: 1 }), getDay, locales: { 'en-GB': enGB } });
+type Mode = 'day' | 'week' | 'month' | 'agenda';
+const HOUR_PX = 48;
+const START_H = 6;
+const END_H = 23;
 
-interface Ev {
-  title: string;
-  start: Date;
-  end: Date;
-  allDay: boolean;
-  task: Task;
+const startOfWeek = (d: Date) => addDays(d, -((d.getDay() + 6) % 7));
+
+function useRangeBusy(from: Date, to: Date): CalendarBusy[] {
+  const { tasks } = useApp();
+  const [busy, setBusy] = useState<CalendarBusy[]>([]);
+  const key = `${ymd(from)}-${ymd(to)}`;
+  useEffect(() => {
+    let live = true;
+    void readBusy(from, to).then((b) => live && setBusy(b));
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return useMemo(() => externalBusy(busy, tasks), [busy, tasks]);
 }
 
-const WEEKDAYS = ['M', 'T', 'W', 'T', 'F', 'S', 'S'];
+export function CalendarView() {
+  const { tasks } = useApp();
+  const wide = useMediaQuery('(min-width: 600px)');
+  const [mode, setMode] = useState<Mode>('week');
+  const [anchor, setAnchor] = useState(new Date());
+  const [sevenOnPhone, setSeven] = useState(false);
+  const dated = tasks.filter((t) => t.due_date);
 
-function PhoneMonth({ tasks, onOpen }: { tasks: Task[]; onOpen: (t: Task) => void }) {
-  const today = ymd(new Date());
-  const [month, setMonth] = useState(() => {
-    const d = new Date();
-    return new Date(d.getFullYear(), d.getMonth(), 1);
-  });
-  const [day, setDay] = useState(today);
-  const byDay = useMemo(() => {
-    const m = new Map<string, Task[]>();
-    for (const t of withDueDates(tasks)) m.set(t.due_date!, [...(m.get(t.due_date!) ?? []), t]);
-    return m;
-  }, [tasks]);
-  const offset = (month.getDay() + 6) % 7;
-  const days = Array.from({ length: 42 }, (_, i) => new Date(month.getFullYear(), month.getMonth(), 1 - offset + i));
-  const trimmed = days.slice(0, days[35].getMonth() !== month.getMonth() ? 35 : 42);
-  const list = (byDay.get(day) ?? []).slice().sort((a, b) => Number(a.status === 'done') - Number(b.status === 'done'));
-  const nav = (n: number) => setMonth(new Date(month.getFullYear(), month.getMonth() + n, 1));
+  const days = useMemo(() => {
+    if (mode === 'day') return [anchor];
+    if (mode === 'week') {
+      if (!wide && !sevenOnPhone) return [0, 1, 2].map((i) => addDays(anchor, i));
+      const s = startOfWeek(anchor);
+      return [0, 1, 2, 3, 4, 5, 6].map((i) => addDays(s, i));
+    }
+    return [];
+  }, [mode, anchor, wide, sevenOnPhone]);
+
+  const step = mode === 'day' ? 1 : mode === 'week' ? days.length : mode === 'month' ? 30 : 14;
+  const shift = (dir: number) => {
+    if (mode === 'month') setAnchor(new Date(anchor.getFullYear(), anchor.getMonth() + dir, 1));
+    else setAnchor(addDays(anchor, dir * step));
+  };
+  const label =
+    mode === 'month'
+      ? anchor.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })
+      : mode === 'day'
+        ? anchor.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })
+        : `${days[0]?.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) ?? ''} – ${days[days.length - 1]?.toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) ?? ''}`;
 
   return (
-    <div data-testid="calendar" className="rounded-2xl border border-rule bg-card font-sans">
-      <div className="flex items-center gap-1 px-2 pt-2">
-        <span className="ml-2 mr-auto text-[17px] font-semibold text-ink">{month.toLocaleDateString(undefined, { month: 'long', year: 'numeric' })}</span>
-        <button type="button" aria-label="Previous month" className="grid size-12 place-items-center rounded-full text-ink-soft hover:bg-paper-2" onClick={() => nav(-1)}>
-          ‹
+    <div data-testid="calendar">
+      <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <Segmented
+          label="Calendar view"
+          value={mode}
+          onChange={setMode}
+          options={[
+            ['day', 'Day'],
+            ['week', 'Week'],
+            ['month', 'Month'],
+            ['agenda', 'Agenda'],
+          ]}
+        />
+        {mode === 'week' && !wide && (
+          <button type="button" className="min-h-10 px-2 text-[13px] text-ink-soft underline" onClick={() => setSeven(!sevenOnPhone)}>
+            {sevenOnPhone ? '3 days' : '7 days'}
+          </button>
+        )}
+      </div>
+      <div className="mb-2 flex items-center gap-1">
+        <button type="button" aria-label="Previous" className="grid size-12 place-items-center rounded-full hover:bg-paper-2" onClick={() => shift(-1)}>
+          <ChevronLeft {...ICON} />
         </button>
-        <button
-          type="button"
-          className="min-h-12 rounded-full px-3 text-[14px] text-ink-soft hover:bg-paper-2"
-          onClick={() => {
-            const d = new Date();
-            setMonth(new Date(d.getFullYear(), d.getMonth(), 1));
-            setDay(today);
-          }}
-        >
+        <button type="button" className="min-h-10 rounded-full px-3 text-[14px] text-ink hover:bg-paper-2" onClick={() => setAnchor(new Date())}>
           Today
         </button>
-        <button type="button" aria-label="Next month" className="grid size-12 place-items-center rounded-full text-ink-soft hover:bg-paper-2" onClick={() => nav(1)}>
-          ›
+        <button type="button" aria-label="Next" className="grid size-12 place-items-center rounded-full hover:bg-paper-2" onClick={() => shift(1)}>
+          <ChevronRight {...ICON} />
         </button>
+        <span className="ml-1 text-[15px] font-medium text-ink">{label}</span>
       </div>
-      <div className="grid grid-cols-7 px-1 pb-1 text-center text-[12px] font-medium text-pencil">
-        {WEEKDAYS.map((w, i) => (
-          <span key={i} className="py-1">
-            {w}
-          </span>
+      {mode === 'month' ? (
+        <Month anchor={anchor} tasks={dated} onDay={(d) => (setAnchor(d), setMode('day'))} />
+      ) : mode === 'agenda' ? (
+        <Agenda from={anchor} tasks={dated} />
+      ) : (
+        <Grid days={days} tasks={dated} onSwipe={shift} />
+      )}
+    </div>
+  );
+}
+
+function Grid({ days, tasks, onSwipe }: { days: Date[]; tasks: Task[]; onSwipe: (dir: number) => void }) {
+  const { rt, openTask } = useApp();
+  const busy = useRangeBusy(days[0], addDays(days[days.length - 1], 1));
+  const ref = useRef<HTMLDivElement>(null);
+  const [drag, setDrag] = useState<{ path: string; dy: number; dcol: number } | null>(null);
+  const press = useRef<{ x: number; y: number; t: number; path: string | null; timer: ReturnType<typeof setTimeout> | null; armed: boolean } | null>(null);
+  const now = new Date();
+  useEffect(() => {
+    ref.current?.scrollTo({ top: Math.max(0, (now.getHours() - START_H - 1) * HOUR_PX) });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const colW = () => (ref.current ? (ref.current.clientWidth - 44) / days.length : 100);
+
+  const drop = async (t: Task, dy: number, dcol: number) => {
+    const mins = Math.round((dy / HOUR_PX) * 60 / 15) * 15;
+    const start = at(t.due_date!, t.due_time ?? '09:00');
+    const next = new Date(addDays(start, dcol).getTime() + mins * 60_000);
+    await rt.service.update(t.path, { due_date: ymd(next), due_time: hhmm(next) }, { skipTodayCheck: true });
+  };
+
+  return (
+    <div>
+      <div className="grid border-b border-rule pl-11" style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0,1fr))` }}>
+        {days.map((d) => (
+          <div key={ymd(d)} className={`py-1 text-center text-[13px] ${ymd(d) === ymd(now) ? 'font-bold text-ink' : 'text-ink-soft'}`}>
+            {d.toLocaleDateString(undefined, { weekday: 'short' })} {d.getDate()}
+            <div className="flex flex-col gap-0.5 px-0.5">
+              {tasks
+                .filter((t) => t.due_date === ymd(d) && !t.due_time)
+                .slice(0, 3)
+                .map((t) => (
+                  <button key={t.path} type="button" className="truncate rounded bg-paper-2 px-1 text-left text-[12px] text-ink" onClick={() => openTask(t)}>
+                    {t.title}
+                  </button>
+                ))}
+            </div>
+          </div>
         ))}
       </div>
-      <div className="grid grid-cols-7 px-1 pb-2" role="grid">
-        {trimmed.map((d) => {
-          const key = ymd(d);
-          const inMonth = d.getMonth() === month.getMonth();
-          const items = byDay.get(key) ?? [];
-          const open = items.filter((t) => t.status !== 'done');
-          const selected = key === day;
-          return (
-            <button
-              key={key}
-              type="button"
-              role="gridcell"
-              aria-selected={selected}
-              aria-label={`${d.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}, ${items.length} tasks`}
-              onClick={() => setDay(key)}
-              className="flex h-12 flex-col items-center justify-center gap-0.5"
-            >
-              <span
-                className={`grid size-8 place-items-center rounded-full text-[15px] tabular-nums ${
-                  selected ? 'bg-ink font-semibold text-paper' : key === today ? 'font-semibold text-pen-red' : inMonth ? 'text-ink' : 'text-pencil/60'
-                }`}
-              >
-                {d.getDate()}
-              </span>
-              <span className="flex h-1.5 gap-0.5">
-                {open.slice(0, 3).map((t) => (
-                  <span key={t.path} className={`size-1.5 rounded-full ${isQuickWin(t) ? 'bg-hl' : isDeepWork(t) ? 'bg-pencil' : 'bg-ink-soft'}`} />
-                ))}
-              </span>
-            </button>
-          );
-        })}
-      </div>
-      <div className="border-t border-rule px-3 pb-2">
-        <p className="pt-3 text-[13px] font-medium text-pencil">{new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</p>
-        {list.length === 0 ? (
-          <p className="flex h-12 items-center text-[15px] text-pencil">Nothing due.</p>
-        ) : (
-          <ul>
-            {list.map((t) => (
-              <li key={t.path}>
-                <button type="button" data-testid="cal-event" onClick={() => onOpen(t)} className="flex min-h-12 w-full items-center gap-3 text-left">
-                  <span className={`h-8 w-1 shrink-0 rounded-full ${isQuickWin(t) ? 'bg-hl' : isDeepWork(t) ? 'bg-pencil' : 'bg-ink-soft'}`} />
-                  <span className={`min-w-0 flex-1 truncate text-[15px] ${t.status === 'done' ? 'text-pencil line-through' : 'text-ink'}`}>{t.title}</span>
-                  <span className="shrink-0 text-[13px] tabular-nums text-pencil">{timeOf(t) ? `${timeOf(t)} · ` : ''}{t.estimated_minutes} min</span>
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
+      <div
+        ref={ref}
+        className="relative h-[60dvh] overflow-y-auto"
+        onPointerDown={(e) => {
+          const el = (e.target as HTMLElement).closest('[data-block]') as HTMLElement | null;
+          press.current = { x: e.clientX, y: e.clientY, t: Date.now(), path: el?.dataset.block ?? null, armed: false, timer: null };
+          if (el) {
+            const delay = e.pointerType === 'mouse' ? 0 : 350;
+            press.current.timer = setTimeout(() => {
+              if (press.current) {
+                press.current.armed = true;
+                if (navigator.vibrate) navigator.vibrate(10);
+                setDrag({ path: el.dataset.block!, dy: 0, dcol: 0 });
+              }
+            }, delay);
+          }
+        }}
+        onPointerMove={(e) => {
+          const p = press.current;
+          if (!p) return;
+          if (!p.armed && p.timer && (Math.abs(e.clientX - p.x) > 8 || Math.abs(e.clientY - p.y) > 8)) {
+            clearTimeout(p.timer);
+            p.timer = null;
+          }
+          if (p.armed) setDrag({ path: p.path!, dy: e.clientY - p.y, dcol: Math.round((e.clientX - p.x) / colW()) });
+        }}
+        onPointerUp={(e) => {
+          const p = press.current;
+          press.current = null;
+          if (p?.timer) clearTimeout(p.timer);
+          if (p?.armed && drag) {
+            const t = tasks.find((x) => x.path === drag.path);
+            if (t && (Math.abs(drag.dy) > 6 || drag.dcol)) void drop(t, drag.dy, drag.dcol);
+            setDrag(null);
+            return;
+          }
+          if (p && !p.path && Math.abs(e.clientX - p.x) > 70 && Math.abs(e.clientY - p.y) < 40) onSwipe(e.clientX < p.x ? 1 : -1);
+        }}
+        style={{ touchAction: drag ? 'none' : 'pan-y' }}
+      >
+        <div className="relative" style={{ height: (END_H - START_H + 1) * HOUR_PX }}>
+          {Array.from({ length: END_H - START_H + 1 }, (_, i) => (
+            <div key={i} className="absolute inset-x-0 border-t border-rule" style={{ top: i * HOUR_PX }}>
+              <span className="absolute -top-2 left-0 w-10 bg-paper pr-1 text-right text-[11px] tabular-nums text-pencil">{String(START_H + i).padStart(2, '0')}:00</span>
+            </div>
+          ))}
+          <div className="absolute inset-y-0 left-11 right-0 grid" style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0,1fr))` }}>
+            {days.map((d) => {
+              const key = ymd(d);
+              const top = (dt: Date) => ((dt.getHours() + dt.getMinutes() / 60 - START_H) * HOUR_PX);
+              return (
+                <div key={key} className="relative border-l border-rule">
+                  {busy
+                    .filter((b) => ymd(b.start) === key)
+                    .map((b, i) => (
+                      <div key={i} className="absolute inset-x-0.5 overflow-hidden rounded bg-pencil/20 px-1 text-[11px] text-ink-soft" style={{ top: top(b.start), height: Math.max(18, ((b.end.getTime() - b.start.getTime()) / 3_600_000) * HOUR_PX) }}>
+                        {b.title}
+                      </div>
+                    ))}
+                  {tasks
+                    .filter((t) => t.due_date === key && t.due_time)
+                    .map((t) => {
+                      const s = at(t.due_date!, t.due_time);
+                      const dragging = drag?.path === t.path;
+                      return (
+                        <button
+                          key={t.path}
+                          type="button"
+                          data-block={t.path}
+                          className={`absolute inset-x-0.5 overflow-hidden rounded border-l-4 px-1 text-left text-[12px] leading-tight ${t.status === 'done' ? 'border-pencil bg-paper-2 text-pencil line-through' : 'border-ink bg-card text-ink shadow-sm'} ${dragging ? 'z-10 opacity-80 ring-2 ring-ink' : ''}`}
+                          style={{ top: top(s), height: Math.max(20, (t.estimated_minutes / 60) * HOUR_PX), transform: dragging ? `translate(calc(${drag!.dcol} * 100%), ${drag!.dy}px)` : undefined }}
+                          onClick={() => !drag && openTask(t)}
+                        >
+                          <b>{t.due_time}</b> {t.title}
+                        </button>
+                      );
+                    })}
+                  {key === ymd(now) && now.getHours() >= START_H && <div aria-hidden className="absolute inset-x-0 border-t-2 border-pen-red" style={{ top: top(now) }} />}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </div>
   );
 }
 
-export function CalendarView({ tasks, onOpen }: { tasks: Task[]; onOpen: (t: Task) => void }) {
-  const phone = !useMediaQuery('(min-width: 768px)');
-  const [view, setView] = useState<View>(Views.MONTH);
-  const [date, setDate] = useState(new Date());
-  const events = useMemo<Ev[]>(
-    () =>
-      withDueDates(tasks).map((t) => {
-        const span = eventSpan(t)!;
-        return { title: `${t.title} · ${t.estimated_minutes}m`, start: span.start, end: span.allDay ? span.start : span.end, allDay: span.allDay, task: t };
-      }),
-    [tasks],
-  );
-  if (phone) return <PhoneMonth tasks={tasks} onOpen={onOpen} />;
+function Month({ anchor, tasks, onDay }: { anchor: Date; tasks: Task[]; onDay: (d: Date) => void }) {
+  const first = new Date(anchor.getFullYear(), anchor.getMonth(), 1);
+  const start = startOfWeek(first);
+  const cells = Array.from({ length: 42 }, (_, i) => addDays(start, i));
+  const today = ymd(new Date());
   return (
-    <div className="h-[70vh] min-h-[520px] rounded-2xl border border-rule bg-card p-2 font-sans" data-testid="calendar">
-      <Calendar<Ev>
-        localizer={localizer}
-        culture="en-GB"
-        events={events}
-        view={view}
-        onView={setView}
-        date={date}
-        onNavigate={setDate}
-        views={[Views.MONTH, Views.WEEK, Views.AGENDA]}
-        popup
-        onSelectEvent={(e) => onOpen(e.task)}
-        eventPropGetter={(e) => {
-          const t = e.task;
-          const done = t.status === 'done';
-          return {
-            style: {
-              background: isQuickWin(t) && !done ? 'var(--hl)' : 'var(--paper-2)',
-              color: isQuickWin(t) && !done ? 'var(--hl-ink)' : isDeepWork(t) ? 'var(--pencil)' : 'var(--ink)',
-              border: '1px solid var(--rule)',
-              textDecoration: done ? 'line-through' : undefined,
-            },
-          };
-        }}
-      />
+    <div className="grid grid-cols-7 gap-px rounded-lg border border-rule bg-rule" data-testid="month">
+      {['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((d) => (
+        <div key={d} className="bg-paper py-1 text-center text-[12px] text-pencil">
+          {d}
+        </div>
+      ))}
+      {cells.map((d) => {
+        const list = tasks.filter((t) => t.due_date === ymd(d));
+        const out = d.getMonth() !== anchor.getMonth();
+        return (
+          <button key={ymd(d)} type="button" onClick={() => onDay(d)} className={`flex min-h-16 flex-col items-start gap-0.5 bg-paper p-1 text-left ${out ? 'opacity-40' : ''}`}>
+            <span className={`text-[13px] ${ymd(d) === today ? 'rounded-full bg-ink px-1.5 font-bold text-paper' : 'text-ink'}`}>{d.getDate()}</span>
+            {list.slice(0, 2).map((t) => (
+              <span key={t.path} className={`w-full truncate text-[11px] ${t.status === 'done' ? 'text-pencil line-through' : 'text-ink-soft'}`}>
+                {t.title}
+              </span>
+            ))}
+            {list.length > 2 && <span className="text-[11px] text-pencil">+{list.length - 2}</span>}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function Agenda({ from, tasks }: { from: Date; tasks: Task[] }) {
+  const { openTask } = useApp();
+  const start = ymd(from);
+  const end = ymd(addDays(from, 30));
+  const busy = useRangeBusy(from, addDays(from, 30));
+  const days = new Map<string, { time: string; title: string; task?: Task }[]>();
+  for (const t of tasks) if (t.due_date! >= start && t.due_date! <= end && t.status !== 'done') days.set(t.due_date!, [...(days.get(t.due_date!) ?? []), { time: t.due_time ?? '', title: t.title, task: t }]);
+  for (const b of busy) days.set(ymd(b.start), [...(days.get(ymd(b.start)) ?? []), { time: hhmm(b.start), title: b.title ?? 'Busy' }]);
+  const keys = [...days.keys()].sort();
+  if (!keys.length) return <Empty>Nothing coming up in the next 30 days.</Empty>;
+  return (
+    <div data-testid="agenda">
+      {keys.map((k) => (
+        <div key={k} className="mb-2">
+          <h3 className="sticky top-0 bg-paper py-1 text-[13px] font-semibold uppercase tracking-wide text-pencil">{new Date(`${k}T00:00:00`).toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'short' })}</h3>
+          {days
+            .get(k)!
+            .sort((a, b) => (a.time || '99') < (b.time || '99') ? -1 : 1)
+            .map((e, i) => (
+              <button key={i} type="button" disabled={!e.task} className={`flex min-h-12 w-full items-center gap-3 border-b border-rule text-left text-[15px] ${e.task ? 'text-ink' : 'text-pencil'}`} onClick={() => e.task && openTask(e.task)}>
+                <span className="w-12 shrink-0 tabular-nums text-pencil">{e.time || 'all day'}</span>
+                <span className="truncate">{e.title}</span>
+              </button>
+            ))}
+        </div>
+      ))}
     </div>
   );
 }
