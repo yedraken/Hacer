@@ -33,7 +33,6 @@ import { useApp } from './ctx';
 import { ICON, Plus, X } from './icons';
 import { Empty, SectionTitle, Sheet, Toggle, btn, chip, ghost, input, note, section } from './kit';
 import { pushBack } from './backStack';
-import { TaskList } from './TaskList';
 
 const h3 = 'text-[17px] font-semibold leading-tight text-ink';
 
