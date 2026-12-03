@@ -254,3 +254,24 @@ describe('more edge cases', () => {
     expect(normalizeSpoken('buy two apples')).toBe('buy two apples');
   });
 });
+
+describe('ambiguous dates get a quick check', () => {
+  it('plan food for tomorrow → today, with tomorrow offered', () => {
+    const r = p('plan food for tomorrow');
+    expect(r.due_date).toBe('2026-12-03');
+    expect(r.title).toBe('plan food for tomorrow');
+    expect(r.ambiguous!.map((o) => o.due)).toEqual(['2026-12-03', '2026-12-04']);
+  });
+  it('report for Friday → Friday, with today offered', () => {
+    const r = p('report for Friday');
+    expect(r.due_date).toBe('2026-12-04');
+    expect(r.ambiguous!.map((o) => o.label)).toEqual(['Tomorrow', 'Today']);
+  });
+  it('clear dates are not ambiguous', () => {
+    expect(p('dentist friday 10am').ambiguous).toBe(null);
+    expect(p('buy milk tomorrow').ambiguous).toBe(null);
+  });
+  it('a time that already passed offers today too', () => {
+    expect(p('call Sam at 9am').ambiguous!.map((o) => o.label)).toEqual(['Tomorrow', 'Today']);
+  });
+});

@@ -11,9 +11,19 @@ import { dueLabel } from './TaskRow';
 import { useVoice } from './useVoice';
 import { pushBack } from './backStack';
 
-export function Preview({ text }: { text: string }) {
+export function Preview({ text, pick, onPick }: { text: string; pick?: string | null; onPick?: (due: string) => void }) {
   const p = useMemo(() => (text.trim() ? parseQuickAdd(text) : null), [text]);
   if (!p) return null;
+  const when = p.ambiguous && onPick ? (
+    <span className="flex w-full flex-wrap items-center gap-1 pt-1" data-testid="when-chips">
+      <span className="text-[13px] text-pencil">When?</span>
+      {p.ambiguous.map((o, i) => (
+        <button key={o.due} type="button" className={chip(pick ? pick === o.due : i === 0)} onClick={() => onPick(o.due)}>
+          {o.label}
+        </button>
+      ))}
+    </span>
+  ) : null;
   const bits: string[] = [];
   if (p.due_date) bits.push(`${dueLabel(p.due_date)?.text}${p.time ? ` ${p.approxTime ? 'about ' : ''}${p.time}` : ''}`);
   else if (p.time) bits.push(`today ${p.time}`);
@@ -27,7 +37,7 @@ export function Preview({ text }: { text: string }) {
   if (p.energy) bits.push(`${p.energy} energy`);
   if (p.urgency) bits.push(`urgency ${p.urgency}`);
   bits.push(...p.tags.map((t) => (t.startsWith('@') ? t : `#${t}`)));
-  if (!bits.length && !p.guesses.length) return null;
+  if (!bits.length && !p.guesses.length && !when) return null;
   return (
     <p data-testid="parse-preview" className="flex flex-wrap gap-x-3 gap-y-1 px-1 pt-2 text-[14px] text-ink-soft">
       <span className="font-medium text-ink">“{p.title}”</span>
@@ -39,6 +49,7 @@ export function Preview({ text }: { text: string }) {
           {guessLabel(g)}
         </span>
       ))}
+      {when}
     </p>
   );
 }
@@ -46,6 +57,7 @@ export function Preview({ text }: { text: string }) {
 export function CaptureSheet({ onClose, project, today, startVoice }: { onClose: () => void; project?: string; today?: boolean; startVoice?: boolean }) {
   const { rt } = useApp();
   const [text, setText] = useState('');
+  const [pick, setPick] = useState<string | null>(null);
   const [bottom, setBottom] = useState(0);
   const ref = useRef<HTMLInputElement>(null);
   const voice = useVoice((t) => {
@@ -76,7 +88,8 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
   };
   const submit = () => {
     if (!text.trim()) return;
-    void rt.service.capture(text, 'typed', { project, today });
+    const amb = parseQuickAdd(text).ambiguous;
+    void rt.service.capture(text, 'typed', { project, today, ...(amb ? { due: pick ?? amb[0].due } : {}) });
     setText('');
     onClose();
   };
@@ -102,7 +115,7 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
             className="min-h-12 min-w-0 flex-1 bg-transparent text-[16px] text-ink placeholder:text-pencil focus:outline-none"
             placeholder={voice.state === 'transcribing' ? 'Writing it down…' : voice.state === 'listening' ? voice.interim || `Listening… ${formatElapsed(voice.elapsed)}` : today ? 'Add to Today…' : 'Meeting tomorrow at 4pm #work'}
             value={busy ? '' : text}
-            onChange={(e) => setText(e.target.value)}
+            onChange={(e) => (setText(e.target.value), setPick(null))}
           />
           {text.trim() ? (
             <button type="submit" aria-label="Add" className="grid size-11 place-items-center rounded-lg bg-ink text-paper">
@@ -112,7 +125,7 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
             <MicButton state={voice.state} elapsed={voice.elapsed} onPress={voice.press} onRelease={(s) => void voice.release(s)} />
           )}
         </form>
-        <Preview text={text} />
+        <Preview text={text} pick={pick} onPick={setPick} />
         <div className="mt-2 flex flex-wrap gap-1">
           {!today && (
             <button type="button" className={chip(false)} onClick={() => add('today')}>

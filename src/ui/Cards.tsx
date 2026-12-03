@@ -86,6 +86,26 @@ export function Cards({ only }: { only?: Card['kind'][] }) {
               </div>
             </div>
           );
+        if (c.kind === 'when')
+          return (
+            <div key={c.id} className={wrap} data-testid="when-card">
+              <p className="text-[15px] text-ink">
+                When will you do <b>{c.title}</b>?
+              </p>
+              <div className="flex flex-wrap gap-1">
+                {c.options.map((o, i) => (
+                  <button
+                    key={o.due}
+                    type="button"
+                    className={`${act} ${i === 0 ? 'bg-ink text-paper' : 'text-ink hover:bg-paper-2'}`}
+                    onClick={() => void (i === 0 ? cardStore.remove(c.id) : svc.update(c.path, { due_date: o.due }, { skipTodayCheck: true }).then(() => cardStore.remove(c.id)))}
+                  >
+                    {i === 0 ? `✓ ${o.label}` : o.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          );
         if (c.kind === 'delegated')
           return (
             <form

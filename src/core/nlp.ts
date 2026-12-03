@@ -42,11 +42,17 @@ export interface Parsed {
    * not to the task. It stays in the title, the task is due today, and it isn't an event.
    */
   subjectDate: string | null;
+  /** When it could reasonably mean another day, the choices (first = what was picked). */
+  ambiguous: { label: string; due: string }[] | null;
 }
 
 // Verbs whose "about …" part is the subject of a message, not when to do it.
 const TALK = /^\s*(?:remind me to\s+|i need to\s+|need to\s+)?(?:message|msg|text|txt|email|e-mail|mail|call|ring|phone|ping|dm|whatsapp|tell|ask|remind|reply to|respond to|write to|contact|chase|follow up with|check with|speak to|talk to|let)\b/i;
 const SUBJECT = /\s(?:about|regarding|re:?|concerning|that|to say|saying)\s/i;
+// "Plan food for tomorrow": doing it today, for tomorrow. Prep verbs default to today; others
+// ("report for Friday") to the date. Either way the user is asked to confirm.
+const FOR_DATE = /\sfor\s+(?:the\s+)?((?:this\s+|next\s+)?(?:today|tonight|tomorrow|weekend|week|(?:mon|tues|wednes|thurs|fri|satur|sun)day(?:\s+night)?|mon|tue|wed|thu|fri|sat|sun))\b(?!['’])/i;
+const PREP = /^\s*(?:remind me to\s+|need to\s+)?(?:plan|prep|prepare|pack|make|cook|bake|buy|get|pick up|order|iron|wash|lay out|charge|print|sort|organi[sz]e|tidy|clean|set up|write up|practise|practice|revise|study|shop)\b/i;
 // "Book a table for Friday 7pm": the booking is today; Friday is when the booking is for.
 const ARRANGE = /^\s*(?:remind me to\s+|need to\s+)?(?:book|reserve|order|buy tickets?|get tickets?|rsvp|confirm|cancel|reschedule|rearrange|arrange|organi[sz]e|schedule|sort out)\b/i;
 const FOR = /\s(?:for|about|regarding)\s/i;
@@ -292,12 +298,27 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     const m = (talk ? SUBJECT : FOR).exec(s);
     if (m) {
       subject = s.slice(m.index);
-      const sp = parseQuickAdd(subject.replace(/^\s*(?:about|regarding|re:?|concerning|that|to say|saying)\s/i, ' '), now, locale);
+      const sp = parseQuickAdd(subject.replace(/^\s*(?:about|regarding|re:?|concerning|that|to say|saying|for)\s/i, ' '), now, locale);
       // "Call Dave about the invoice today": a bare today/tomorrow at the end is when to call.
       const whenToAct = /\b(today|tonight|tomorrow|this evening|asap)\s*[.!]?\s*$/i.test(subject) && !/\b(?:on|is|are|was|happening|starts?|at)\s+(today|tonight|tomorrow)\b/i.test(subject);
       subjectDate = whenToAct ? null : sp.due_date;
       if (!whenToAct && (subjectDate || sp.time)) s = s.slice(0, m.index) + ' \u0001 ';
       else subject = null;
+    }
+  }
+
+  let ambiguous: { label: string; due: string }[] | null = null;
+  let forDefault: 'today' | 'date' | null = null;
+  if (!subject) {
+    const f = FOR_DATE.exec(s);
+    if (f) {
+      const sp = parseQuickAdd(f[1], now, locale);
+      if (sp.due_date) {
+        subjectDate = sp.due_date;
+        subject = f[0];
+        forDefault = PREP.test(input) ? 'today' : 'date';
+        s = s.slice(0, f.index) + ' \u0001 ' + s.slice(f.index + f[0].length);
+      }
     }
   }
 
@@ -461,13 +482,18 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
   if (time && !due && !recurrence) {
     const [h, m] = time.split(':').map(Number);
     const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m);
-    due = ymd(at.getTime() < now.getTime() - 30 * 60_000 ? addDays(now, 1) : now);
+    const passed = at.getTime() < now.getTime() - 30 * 60_000;
+    due = ymd(passed ? addDays(now, 1) : now);
+    if (passed) ambiguous = [{ label: dayLabel(due, now), due }, { label: 'Today', due: ymd(now) }];
   }
   if (duration && !minutes) minutes = roundMinutes(duration);
   if (subject) {
     s = s.replace('\u0001', subject.trim());
     // The message itself is a quick job for now (or for whenever you said: "tomorrow").
-    if (!due) due = ymd(now);
+    const today = ymd(now);
+    if (!due) due = forDefault === 'date' && subjectDate ? subjectDate : today;
+    if (subjectDate && subjectDate !== due) ambiguous = [{ label: dayLabel(due, now), due }, { label: dayLabel(subjectDate, now), due: subjectDate }];
+    else if (subjectDate && due !== today) ambiguous = [{ label: dayLabel(due, now), due }, { label: 'Today', due: today }];
   }
   if (wantsReminder && !reminder) reminder = '0';
 
@@ -496,7 +522,18 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     someday,
     guesses,
     subjectDate,
+    ambiguous,
   };
+}
+
+/** "Today", "Tomorrow", "Fri 4 Dec" */
+export function dayLabel(d: string, now: Date = new Date()): string {
+  const [y, m, dd] = d.split('-').map(Number);
+  const date = new Date(y, m - 1, dd);
+  const diff = Math.round((date.getTime() - new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()) / 86_400_000);
+  if (diff === 0) return 'Today';
+  if (diff === 1) return 'Tomorrow';
+  return date.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
 }
 
 /** "tomorrow (from ‘tmmr’)" chips for the live preview. */

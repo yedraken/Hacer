@@ -18,6 +18,8 @@ export interface Capture {
   source: Source;
   project: string;
   createdAt: number;
+  /** The day you picked in the "when?" chips; overrides the parsed date. */
+  due?: string | null;
 }
 
 export interface FileStore {

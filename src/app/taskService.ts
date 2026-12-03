@@ -158,9 +158,9 @@ export class TaskService {
 
   // ---------- capture & triage ----------
 
-  async capture(raw: string, source: Source, opts: { project?: string; snackbar?: boolean; today?: boolean } = {}): Promise<CaptureResult | null> {
+  async capture(raw: string, source: Source, opts: { project?: string; snackbar?: boolean; today?: boolean; due?: string | null } = {}): Promise<CaptureResult | null> {
     if (!raw.trim()) return null;
-    const c: Capture = { id: newId(), raw: raw.trim(), source, project: opts.project ?? INBOX, createdAt: Date.now() };
+    const c: Capture = { id: newId(), raw: raw.trim(), source, project: opts.project ?? INBOX, createdAt: Date.now(), ...(opts.due !== undefined ? { due: opts.due } : {}) };
     if (opts.today && !parseQuickAdd(c.raw).due_date && !parseQuickAdd(c.raw).someday) c.raw = `${c.raw} today`;
     await this.db.captures.put(c);
     const snack = opts.snackbar ?? true;
@@ -286,7 +286,7 @@ export class TaskService {
     }
     const t = built.task;
     // A time with no date means today ("call Sam at 3pm"); a repeat with no date starts at its first day.
-    let due = parsed.due_date ?? (parsed.time ? todayStr() : null);
+    let due = c.due !== undefined ? c.due : (parsed.due_date ?? (parsed.time ? todayStr() : null));
     if (!due && parsed.recurrence) due = firstOn(parsed.recurrence, new Date());
     const event = !parsed.subjectDate && (looksLikeEvent(c.raw, { time: parsed.time, due_date: due }) || (offlineEvent && !!due && !!parsed.time));
     t.due_date = event || parsed.someday ? due : await this.fitToday(due, t.title);
@@ -307,6 +307,8 @@ export class TaskService {
     await this.appendToSequence(t.project, t.id);
     if (event && mode === 'auto') void this.addToCalendar(t.path, true);
     else if (event && mode === 'ask') await cardStore.add({ kind: 'event', id: `ev-${t.id}`, path: t.path, taskId: t.id, title: t.title, when: `${t.due_date}${t.due_time ? ` ${t.due_time}` : ''}` });
+    // "Plan food for tomorrow": could be today or tomorrow. Ask once, with the guess already applied.
+    if (parsed.ambiguous && c.due === undefined) await cardStore.add({ kind: 'when', id: `when-${t.id}`, path: t.path, taskId: t.id, title: t.title, options: parsed.ambiguous });
     if (!t.recurrence) {
       const rec = suggestRec(t.title, (await this.db.kv.get<Record<string, string | null>>('repeatAnswers')) ?? {});
       if (rec) await this.suggestRepeat(t, rec, 'words');

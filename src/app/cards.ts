@@ -6,7 +6,8 @@ export type Card =
   | { kind: 'event'; id: string; path: string; taskId: string; title: string; when: string; auto?: boolean; added?: string }
   | { kind: 'repeat'; id: string; path: string; taskId: string; title: string; rec: string; reason: 'words' | 'ai' | 'history' }
   | { kind: 'delegated'; id: string; path: string; taskId: string; title: string }
-  | { kind: 'rollover'; id: string; date: string; paths: string[] };
+  | { kind: 'rollover'; id: string; date: string; paths: string[] }
+  | { kind: 'when'; id: string; path: string; taskId: string; title: string; options: { label: string; due: string }[] };
 
 const KEY = 'cards';
 let cards: Card[] = [];
