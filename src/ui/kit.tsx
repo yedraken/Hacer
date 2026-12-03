@@ -40,7 +40,7 @@ export function Segmented<T extends string | number>({ value, options, onChange,
  * Full-screen page on phones, centred panel on desktop. A sticky top bar with ← back and ✕ is always
  * visible (§6.3); Android back and Esc close it.
  */
-export function Sheet({ title, onClose, onBack, children, testId, actions, wide }: { title: ReactNode; onClose: () => void; onBack?: () => void; children: ReactNode; testId?: string; actions?: ReactNode; wide?: boolean }) {
+export function Sheet({ title, onClose, onBack, children, testId, actions, wide, side }: { title: ReactNode; onClose: () => void; onBack?: () => void; children: ReactNode; testId?: string; actions?: ReactNode; wide?: boolean; side?: boolean }) {
   const ref = useRef<HTMLDialogElement>(null);
   const close = useRef(onClose);
   close.current = onBack ?? onClose;
@@ -56,7 +56,11 @@ export function Sheet({ title, onClose, onBack, children, testId, actions, wide 
         e.preventDefault();
         close.current();
       }}
-      className={`m-0 h-dvh max-h-none w-full max-w-none bg-paper p-0 text-left text-ink backdrop:bg-black/40 md:m-auto md:h-auto md:max-h-[90dvh] md:rounded-2xl md:border md:border-rule md:shadow-2xl ${wide ? 'md:w-[min(56rem,96vw)]' : 'md:w-[min(40rem,94vw)]'}`}
+      className={
+        side
+          ? 'm-0 h-dvh max-h-none w-full max-w-none bg-paper p-0 text-left text-ink backdrop:bg-black/25 md:ml-auto md:w-[min(34rem,92vw)] md:border-l md:border-rule md:shadow-2xl'
+          : `m-0 h-dvh max-h-none w-full max-w-none bg-paper p-0 text-left text-ink backdrop:bg-black/40 md:m-auto md:h-auto md:max-h-[90dvh] md:rounded-2xl md:border md:border-rule md:shadow-2xl ${wide ? 'md:w-[min(60rem,94vw)]' : 'md:w-[min(40rem,94vw)]'}`
+      }
     >
       <div className="flex h-full max-h-[inherit] flex-col">
         <header className="sticky top-0 z-10 flex min-h-14 items-center gap-1 border-b border-rule bg-paper/95 px-1 backdrop-blur" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
@@ -93,8 +97,17 @@ export function Ring({ value, size = 36, label }: { value: number; size?: number
   );
 }
 
-export function Empty({ children }: { children: ReactNode }) {
-  return <p className="flex min-h-24 items-center justify-center px-6 text-center font-hand text-[22px] text-pencil">{children}</p>;
+export function Empty({ children, action }: { children: ReactNode; action?: { label: string; onClick: () => void } }) {
+  return (
+    <div className="my-2 flex min-h-32 flex-col items-center justify-center gap-3 rounded-xl border border-dashed border-rule bg-card/50 px-6 py-8 text-center">
+      <p className="max-w-sm text-[15px] leading-relaxed text-ink-soft">{children}</p>
+      {action && (
+        <button type="button" className="min-h-11 rounded-lg bg-ink px-4 text-[14px] font-medium text-paper" onClick={action.onClick}>
+          {action.label}
+        </button>
+      )}
+    </div>
+  );
 }
 
 export function SectionTitle({ children, right }: { children: ReactNode; right?: ReactNode }) {

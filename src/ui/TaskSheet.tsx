@@ -126,6 +126,7 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
         </span>
       }
       onClose={close}
+      side
       testId="task-sheet"
       actions={
         <>

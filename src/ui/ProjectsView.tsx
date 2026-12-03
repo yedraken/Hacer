@@ -23,7 +23,7 @@ export function ProjectsView() {
         </button>
       </div>
       {projects.length ? (
-        <ul>
+        <ul className="grid gap-0 md:grid-cols-2 md:gap-3 xl:grid-cols-3">
           {projects.map((p) => {
             const mine = tasks.filter((t) => t.project === p);
             const open = mine.filter((t) => t.status !== 'done');
@@ -31,7 +31,7 @@ export function ProjectsView() {
             const mins = open.reduce((s, t) => s + t.estimated_minutes, 0);
             return (
               <li key={p}>
-                <button type="button" className="flex min-h-16 w-full items-center gap-3 border-b border-rule text-left" onClick={() => app.openProject(p)} data-testid="project-row">
+                <button type="button" className="flex min-h-16 w-full items-center gap-3 border-b border-rule text-left md:min-h-24 md:rounded-xl md:border md:bg-card md:p-4 md:shadow-sm md:hover:border-ink/40" onClick={() => app.openProject(p)} data-testid="project-row">
                   <Ring value={progress} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[16px] font-medium text-ink">{p}</span>
@@ -46,7 +46,7 @@ export function ProjectsView() {
           })}
         </ul>
       ) : (
-        <Empty>No projects yet. Add one, or type +Project when you capture.</Empty>
+        <Empty action={{ label: 'New project', onClick: () => setAdding(true) }}>No projects yet. Make one here, or add +ProjectName when you capture a task.</Empty>
       )}
       {adding && <NewProject onClose={() => setAdding(false)} />}
     </div>

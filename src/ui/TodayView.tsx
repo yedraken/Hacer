@@ -12,6 +12,8 @@ import { FocusTimer } from './FocusMode';
 import { Target, ICON, Sun } from './icons';
 import { Empty, SectionTitle, chip } from './kit';
 import { TaskList } from './TaskList';
+import { useMediaQuery } from './hooks';
+import { dueLabel } from './TaskRow';
 
 export function useBusy(day = new Date()): CalendarBusy[] {
   const { tasks } = useApp();
@@ -63,6 +65,11 @@ export function TodayView() {
   const suggestions = new Set(now.getHours() < 11 ? plan.suggested.map((t) => t.path) : []);
   const digest = now.getHours() < 12 ? composeDigest('morning', tasks, logs, busy, now, locked) : null;
   const top = shown.find((t) => t.estimated_minutes <= 5) ?? shown[0];
+  const xl = useMediaQuery('(min-width: 1280px)');
+  const soon = tasks
+    .filter((t) => t.status !== 'done' && t.due_date && t.due_date > todayStr(now))
+    .sort((a, b) => (a.due_date! + (a.due_time ?? '') < b.due_date! + (b.due_time ?? '') ? -1 : 1))
+    .slice(0, 6);
   const total = list.reduce((sum, t) => sum + t.estimated_minutes, 0);
 
   return (
@@ -87,7 +94,7 @@ export function TodayView() {
           {win.minutes === 0 ? `In ${win.next.title ?? 'a meeting'} now` : `${win.minutes} min until ${win.next.title ?? 'your next event'}`} · showing tasks that fit
         </p>
       )}
-      {digest && (
+      {digest && !xl && (
         <button type="button" className="mb-2 flex w-full items-start gap-3 rounded-lg border border-rule bg-card p-3 text-left" onClick={() => window.dispatchEvent(new CustomEvent('open-focus'))} data-testid="digest-card">
           <Sun {...ICON} className="mt-0.5 shrink-0 text-ink" />
           <span>
@@ -97,8 +104,10 @@ export function TodayView() {
           </span>
         </button>
       )}
+      <div className={xl ? 'grid grid-cols-[minmax(0,1fr)_20rem] items-start gap-10' : ''}>
+      <div className="min-w-0">
       <Cards />
-      {plan.fixed.length > 0 && (
+      {plan.fixed.length > 0 && !xl && (
         <>
           <SectionTitle>Fixed</SectionTitle>
           <TaskList tasks={plan.fixed} listKey={null} testId="today-fixed" />
@@ -125,13 +134,59 @@ export function TodayView() {
           onSkip={(t) => void rt.service.skipToday(t.path).then(() => rt.service.skippedToday().then(setSkipped))}
         />
       ) : (
-        <Empty>Nothing planned. Add something below, or pull one from the Inbox.</Empty>
+        <Empty action={{ label: 'Add a task', onClick: () => window.dispatchEvent(new CustomEvent('new-task')) }}>Nothing planned for today. Add something, or pull one in from the Inbox.</Empty>
       )}
       {saved.length > 0 && (
         <button type="button" className="mt-2 min-h-12 w-full rounded-md text-left text-[14px] text-ink-soft hover:bg-paper-2" onClick={() => setShowSaved(!showSaved)} data-testid="saved-for-morning">
           {showSaved ? '▾' : '▸'} Saved for tomorrow morning ({saved.length})
         </button>
       )}
+      </div>
+      {xl && (
+        <aside className="sticky top-24 flex flex-col gap-4">
+          {digest && (
+            <button type="button" className="flex items-start gap-3 rounded-xl border border-rule bg-card p-4 text-left shadow-sm" onClick={() => window.dispatchEvent(new CustomEvent('open-focus'))} data-testid="digest-card">
+              <Sun {...ICON} className="mt-0.5 shrink-0 text-ink" />
+              <span>
+                <span className="block text-[15px] font-semibold text-ink">{digest.title}</span>
+                <span className="block text-[14px] text-ink-soft">{digest.body}</span>
+                <span className="mt-1 block text-[13px] font-medium text-ink underline">Open your briefing</span>
+              </span>
+            </button>
+          )}
+          <div className="rounded-xl border border-rule bg-card p-4 shadow-sm">
+            <p className="mb-2 text-[13px] font-semibold uppercase tracking-wide text-pencil">Schedule today</p>
+            {plan.fixed.length || busy.length ? (
+              <ul className="flex flex-col gap-1.5">
+                {[...plan.fixed.map((t) => ({ time: t.due_time!, title: t.title, mine: true })), ...busy.map((b) => ({ time: `${String(b.start.getHours()).padStart(2, '0')}:${String(b.start.getMinutes()).padStart(2, '0')}`, title: b.title ?? 'Busy', mine: false }))]
+                  .sort((a, b) => (a.time < b.time ? -1 : 1))
+                  .map((e, i) => (
+                    <li key={i} className={`flex gap-3 text-[14px] ${e.mine ? 'text-ink' : 'text-pencil'}`}>
+                      <span className="w-11 shrink-0 tabular-nums">{e.time}</span>
+                      <span className="truncate">{e.title}</span>
+                    </li>
+                  ))}
+              </ul>
+            ) : (
+              <p className="text-[14px] text-pencil">No meetings. A good day for deep work.</p>
+            )}
+          </div>
+          {soon.length > 0 && (
+            <div className="rounded-xl border border-rule bg-card p-4 shadow-sm">
+              <p className="mb-2 text-[13px] font-semibold uppercase tracking-wide text-pencil">Coming up</p>
+              <ul className="flex flex-col gap-1.5">
+                {soon.map((t) => (
+                  <li key={t.path} className="flex gap-3 text-[14px] text-ink">
+                    <span className="w-20 shrink-0 text-pencil">{dueLabel(t.due_date)?.text}{t.due_time ? ` ${t.due_time}` : ''}</span>
+                    <span className="truncate">{t.title}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </aside>
+      )}
+      </div>
       {focus && <FocusTimer task={focus} onClose={() => setFocus(null)} />}
       <p className="sr-only">{todayStr()}</p>
     </div>

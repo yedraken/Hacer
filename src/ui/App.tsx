@@ -51,7 +51,7 @@ export function App() {
   const sync = useSyncStatus();
   const captures = useCaptures();
   const configured = useConfiguredProviders();
-  const wide = useMediaQuery('(min-width: 768px)');
+  const wide = useMediaQuery('(min-width: 900px)');
   const [tab, setTab] = useState<Tab>('today');
   const [task, setTask] = useState<Task | null>(null);
   const [project, setProject] = useState<string | null>(null);
@@ -102,6 +102,7 @@ export function App() {
         void rt.service.get(p).then((t) => t && setTask(t));
       }),
       on('start-tour', () => setTour(true)),
+      on('new-task', () => setAdding({})),
       on('keydown', (e) => {
         const k = e as KeyboardEvent;
         if (k.key === 'n' && !(k.target as HTMLElement).closest('input,textarea,select') && !k.metaKey && !k.ctrlKey) {
@@ -167,6 +168,13 @@ export function App() {
     openProject: setProject,
     openNote: setNote,
   };
+  const today = new Date();
+  const todayYmd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;
+  const counts: Partial<Record<Tab, number>> = {
+    today: tasks.filter((t) => t.status !== 'done' && t.due_date && t.due_date <= todayYmd).length,
+    inbox: tasks.filter((t) => t.status !== 'done' && t.project === 'Inbox' && !t.due_date).length + captures.length,
+  };
+  const projectNames = [...new Set(tasks.filter((t) => t.status !== 'done' && t.project !== 'Inbox').map((t) => t.project))].sort();
   const syncLabel = { off: 'Not syncing', syncing: 'Syncing', idle: 'Synced', offline: 'Offline', error: 'Sync problem', locked: 'Sync paused: enter your passphrase' }[sync];
   const title = TABS.find((x) => x[0] === tab)![1];
 
@@ -179,10 +187,11 @@ export function App() {
           aria-current={tab === id ? 'page' : undefined}
           data-testid={`tab-${id}`}
           onClick={() => setTab(id)}
-          className={wide ? `flex min-h-12 items-center gap-3 rounded-lg px-3 text-[15px] ${tab === id ? 'bg-paper-2 font-semibold text-ink' : 'text-ink-soft hover:bg-paper-2'}` : `flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${tab === id ? 'font-semibold text-ink' : 'text-pencil'}`}
+          className={wide ? `flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] ${tab === id ? 'bg-card font-semibold text-ink shadow-sm ring-1 ring-rule' : 'text-ink-soft hover:bg-card/70'}` : `flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${tab === id ? 'font-semibold text-ink' : 'text-pencil'}`}
         >
-          <Icon {...ICON} size={wide ? 20 : 22} />
+          <Icon {...ICON} size={wide ? 19 : 22} />
           {label}
+          {wide && !!counts[id] && <span className="ml-auto text-[13px] tabular-nums text-pencil">{counts[id]}</span>}
         </button>
       ))}
     </nav>
@@ -191,19 +200,56 @@ export function App() {
   return (
     <Ctx.Provider value={ctx}>
       <div className={`${PAPER[s.paper]} min-h-dvh text-ink`} data-paper={s.paper}>
-        <div className={wide ? 'mx-auto grid max-w-5xl grid-cols-[13rem_1fr] gap-6 px-4' : ''}>
-          {wide && (
-            <aside className="sticky top-0 flex h-dvh flex-col gap-4 py-4">
-              <p className="px-3 font-hand text-[34px] font-bold leading-none text-ink">Hacer</p>
-              <button type="button" className="flex min-h-12 items-center gap-2 rounded-lg bg-ink px-3 text-[15px] font-medium text-paper" onClick={() => setAdding({})} data-testid="add-task">
-                <Plus {...ICON} /> New task <span className="ml-auto text-[12px] opacity-70">N</span>
+        {wide ? (
+          <div className="grid min-h-dvh grid-cols-[16rem_minmax(0,1fr)]">
+            <aside className="sticky top-0 flex h-dvh flex-col gap-3 border-r border-rule bg-paper-2/70 px-3 py-4 backdrop-blur">
+              <p className="px-3 pb-1 font-hand text-[34px] font-bold leading-none text-ink">Hacer</p>
+              <button type="button" className="flex min-h-11 items-center gap-2 rounded-lg bg-ink px-3 text-[15px] font-medium text-paper shadow-sm" onClick={() => setAdding({})} data-testid="add-task">
+                <Plus {...ICON} size={18} /> New task <kbd className="ml-auto rounded border border-paper/30 px-1.5 text-[11px] opacity-80">N</kbd>
               </button>
               {nav}
+              {projectNames.length > 0 && (
+                <div className="mt-2 min-h-0 flex-1 overflow-y-auto">
+                  <p className="px-3 pb-1 text-[12px] font-semibold uppercase tracking-wide text-pencil">Projects</p>
+                  {projectNames.map((p) => (
+                    <button key={p} type="button" className="flex min-h-10 w-full items-center gap-2 rounded-lg px-3 text-left text-[14px] text-ink-soft hover:bg-card/70" onClick={() => setProject(p)}>
+                      <span className="size-2 shrink-0 rounded-full bg-pencil/60" />
+                      <span className="truncate">{p}</span>
+                      <span className="ml-auto text-[12px] tabular-nums text-pencil">{tasks.filter((t) => t.project === p && t.status !== 'done').length}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+              <div className="mt-auto flex items-center gap-1 border-t border-rule pt-3">
+                <button type="button" onClick={() => setShowSettings(true)} data-testid="open-settings" className="flex min-h-11 flex-1 items-center gap-2 rounded-lg px-3 text-[14px] text-ink-soft hover:bg-card/70">
+                  <Settings {...ICON} size={18} /> Settings
+                </button>
+                {s.wake.enabled && (
+                  <span className={`grid size-11 place-items-center ${hearing ? 'text-pen-red' : 'text-pencil'}`} title={`Listening for “${s.wake.phrase}”`}>
+                    <Ear {...ICON} size={18} />
+                  </span>
+                )}
+                <span className={`grid size-11 place-items-center ${sync === 'locked' || sync === 'error' ? 'text-pen-red' : 'text-pencil'}`} title={syncLabel} aria-label={syncLabel} data-testid="sync-status">
+                  {sync === 'syncing' ? <Loader2 {...ICON} size={18} className="animate-spin" /> : sync === 'idle' ? <Cloud {...ICON} size={18} /> : sync === 'locked' ? <Lock {...ICON} size={18} /> : <CloudOff {...ICON} size={18} />}
+                </span>
+              </div>
             </aside>
-          )}
+            <div className="min-w-0">
+              <header className="sticky top-0 z-20 border-b border-rule bg-paper/90 backdrop-blur">
+                <div className="mx-auto flex min-h-16 max-w-6xl items-end gap-3 px-10 pb-3 pt-5">
+                  <h1 className="text-[26px] font-semibold leading-none text-ink">{title}</h1>
+                  {tab === 'today' && <span className="pb-0.5 text-[15px] text-pencil">{today.toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</span>}
+                </div>
+              </header>
+              <main className="mx-auto max-w-6xl px-10 pb-16 pt-6">
+                {tab === 'today' ? <TodayView /> : tab === 'inbox' ? <InboxView /> : tab === 'calendar' ? <CalendarView /> : tab === 'projects' ? <ProjectsView /> : <ReviewView />}
+              </main>
+            </div>
+          </div>
+        ) : (
           <div className="min-w-0">
-            <header className="sticky top-0 z-20 flex min-h-14 items-center gap-1 border-b border-rule bg-paper/95 px-3 backdrop-blur md:px-0" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
-              <h1 className="min-w-0 flex-1 truncate text-[22px] font-semibold text-ink">{wide ? title : tab === 'today' ? <span className="font-hand text-[30px] font-bold">Hacer</span> : title}</h1>
+            <header className="sticky top-0 z-20 flex min-h-14 items-center gap-1 border-b border-rule bg-paper/95 px-3 backdrop-blur" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
+              <h1 className="min-w-0 flex-1 truncate text-[22px] font-semibold text-ink">{tab === 'today' ? <span className="font-hand text-[30px] font-bold">Hacer</span> : title}</h1>
               {s.wake.enabled && (
                 <span className={`grid size-12 place-items-center ${hearing ? 'text-pen-red' : 'text-pencil'}`} title={`Listening for “${s.wake.phrase}”`} aria-label={`Listening for “${s.wake.phrase}”`}>
                   <Ear {...ICON} />
@@ -218,11 +264,11 @@ export function App() {
                 <Settings {...ICON} />
               </button>
             </header>
-            <main className="px-3 pb-36 pt-3 md:px-0 md:pb-16">
+            <main className="px-3 pb-36 pt-3">
               {tab === 'today' ? <TodayView /> : tab === 'inbox' ? <InboxView /> : tab === 'calendar' ? <CalendarView /> : tab === 'projects' ? <ProjectsView /> : <ReviewView />}
             </main>
           </div>
-        </div>
+        )}
         {!wide && (
           <>
             <button

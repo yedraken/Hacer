@@ -156,7 +156,7 @@ export function rrule(rec: string, anchorYmd: string): string | null {
 // ---------- A21 layer 2: tasks that usually repeat ----------
 
 export const HABITS: [RegExp, string][] = [
-  [/\b(rent|mortgage|bills?|payroll|invoices?|council tax|subscriptions?|budget review)\b/i, 'monthly'],
+  [/\b(rent|mortgage|bills|council tax|budget review|monthly report)\b/i, 'monthly'],
   [/\b(bins?|rubbish|recycling|timesheets?|groceries|grocery shop|weekly review|meal prep|laundry|change (the )?(bed)?sheets|hoover|vacuum|mow)\b/i, 'weekly'],
   [/\b(meds|medication|tablets|vitamins|water (the )?plants|journal|stretch|walk the dog|feed the (cat|dog)|duolingo)\b/i, 'daily'],
   [/\b(standup|stand-up)\b/i, 'weekdays'],

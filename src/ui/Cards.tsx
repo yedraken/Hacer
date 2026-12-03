@@ -21,7 +21,10 @@ function when(s: string): string {
 }
 
 export function Cards({ only }: { only?: Card['kind'][] }) {
-  const cards = useCards().filter((c) => !only || only.includes(c.kind));
+  const all = useCards().filter((c) => !only || only.includes(c.kind));
+  // One repeat question at a time, so the list doesn't fill up with them.
+  const lastRepeat = [...all].reverse().find((c) => c.kind === 'repeat');
+  const cards = all.filter((c) => c.kind !== 'repeat' || c === lastRepeat);
   const { rt } = useApp();
   const svc = rt.service;
   const [who, setWho] = useState('');
