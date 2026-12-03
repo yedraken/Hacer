@@ -1,0 +1,107 @@
+// Mirror + encryption against an in-memory cloud (no network).
+import { describe, expect, it } from 'vitest';
+import { parseTaskFile, serializeTask } from '../src/core';
+import type { FileStore, KeyValue, LocalFile } from '../src/storage/repo';
+import { ConflictError, NotFoundError, type ListResult, type StorageAdapter } from '../src/storage/storageAdapter';
+import { decryptText, encryptText, isEncrypted, newConfig } from '../src/sync/crypto';
+import { Mirror, type Codec } from '../src/sync/mirror';
+
+class FakeCloud implements StorageAdapter {
+  name = 'fake';
+  files = new Map<string, { path: string; content: string; rev: number; t: number }>();
+  log: { seq: number; path: string; deleted: boolean }[] = [];
+  seq = 0;
+  async isConnected() { return true; }
+  async disconnect() {}
+  async createFolder() {}
+  async waitForChanges() { return { changes: false }; }
+  private bump(path: string, deleted: boolean) { this.log.push({ seq: ++this.seq, path, deleted }); }
+  async list(cursor: string | null): Promise<ListResult> {
+    const since = cursor ? Number(cursor) : 0;
+    const r: ListResult = { files: [], deleted: [], folders: [], cursor: String(this.seq), reset: !cursor };
+    if (!cursor) for (const f of this.files.values()) r.files.push({ path: f.path, rev: String(f.rev), serverModified: f.t });
+    else for (const e of this.log.filter((l) => l.seq > since)) {
+      const f = this.files.get(e.path.toLowerCase());
+      if (e.deleted || !f) r.deleted.push(e.path.toLowerCase());
+      else r.files.push({ path: f.path, rev: String(f.rev), serverModified: f.t });
+    }
+    return r;
+  }
+  async download(path: string) { const f = this.files.get(path.toLowerCase()); if (!f) throw new NotFoundError(path); return { content: f.content, rev: String(f.rev) }; }
+  async upload(path: string, content: string, rev: string | null) {
+    const f = this.files.get(path.toLowerCase());
+    if ((rev === null && f) || (rev !== null && (!f || String(f.rev) !== rev))) throw new ConflictError(path);
+    const n = { path, content, rev: (f?.rev ?? 0) + 1, t: Date.now() };
+    this.files.set(path.toLowerCase(), n); this.bump(path, false); return { rev: String(n.rev) };
+  }
+  async remove(path: string, rev?: string | null) {
+    const f = this.files.get(path.toLowerCase()); if (!f) throw new NotFoundError(path);
+    if (rev && String(f.rev) !== rev) throw new ConflictError(path);
+    this.files.delete(path.toLowerCase()); this.bump(path, true);
+  }
+}
+
+function device() {
+  const files = new Map<string, LocalFile>(); const kv = new Map<string, unknown>();
+  const store: FileStore = {
+    all: async () => [...files.values()], get: async (p) => files.get(p), put: async (f) => void files.set(f.path, f),
+    bulkPut: async (fs) => fs.forEach((f) => files.set(f.path, f)), remove: async (p) => void files.delete(p), subscribe: () => () => {},
+  };
+  const kvs: KeyValue = { get: async <T,>(k: string) => kv.get(k) as T, set: async (k, v) => void kv.set(k, v), del: async (k) => void kv.delete(k) };
+  return { files, store, kvs };
+}
+const task = (title: string, id = title) => serializeTask({ ...parseTaskFile(`/Inbox/${title}.md`, '', () => id), title, notes: '', subtasks: [] });
+const local = (path: string, content: string): LocalFile => ({ path, content, rev: null, dirty: true, deleted: false, mtime: Date.now() });
+
+describe('mirror', () => {
+  it('two devices converge; edits and deletes propagate; drops are claimed once', async () => {
+    const cloud = new FakeCloud();
+    const drops: string[] = [];
+    const A = device(), B = device();
+    const mk = (d: ReturnType<typeof device>) => new Mirror({ adapter: cloud, files: d.store, kv: d.kvs, useLongpoll: false, onDrop: async (t) => void drops.push(t) });
+    const ma = mk(A), mb = mk(B);
+    await A.store.put(local('/Inbox/Call Dave.md', task('Call Dave')));
+    await ma.start(); await mb.start();
+    expect([...B.files.keys()]).toEqual(['/Inbox/Call Dave.md']);
+    // B edits, A pulls
+    const f = B.files.get('/Inbox/Call Dave.md')!;
+    await B.store.put({ ...f, content: f.content.replace('status: "todo"', 'status: "done"'), dirty: true, mtime: Date.now() });
+    await mb.sync(); await ma.sync();
+    expect(A.files.get('/Inbox/Call Dave.md')!.content).toContain('status: "done"');
+    // A deletes, B pulls
+    const fa = A.files.get('/Inbox/Call Dave.md')!;
+    await A.store.put({ ...fa, deleted: true, dirty: false });
+    await ma.sync(); await mb.sync();
+    expect(B.files.size).toBe(0);
+    // Zapier drop: both devices sync, only one claims it
+    await cloud.upload('/Inbox_Drops/slack.txt', 'Reply to Sam in #general', null);
+    await Promise.all([ma.sync(), mb.sync()]);
+    expect(drops).toEqual(['Reply to Sam in #general']);
+    expect(cloud.files.has('/inbox_drops/slack.txt')).toBe(false);
+  });
+
+  it('same new file name on two devices keeps both', async () => {
+    const cloud = new FakeCloud();
+    const A = device(), B = device();
+    const opts = (d: ReturnType<typeof device>) => ({ adapter: cloud, files: d.store, kv: d.kvs, useLongpoll: false, onDrop: async () => {} });
+    await A.store.put(local('/Inbox/Buy milk.md', task('Buy milk', 'a1')));
+    await B.store.put(local('/Inbox/Buy milk.md', task('Buy milk', 'b1')));
+    const ma = new Mirror(opts(A)); await ma.start();
+    const mb = new Mirror(opts(B)); await mb.start();
+    expect([...cloud.files.keys()].sort()).toEqual(['/inbox/buy milk (2).md', '/inbox/buy milk.md']);
+  });
+
+  it('with encryption the cloud only holds ciphertext, and another device reads it', async () => {
+    const cloud = new FakeCloud();
+    const { key } = await newConfig('a long shared passphrase');
+    const codec: Codec = { encode: (s) => encryptText(key, s), decode: (s) => (isEncrypted(s) ? decryptText(key, s) : Promise.resolve(s)) };
+    const A = device(), B = device();
+    await A.store.put(local('/Inbox/abc123.md', task('Secret surprise party', 'abc123')));
+    await new Mirror({ adapter: cloud, files: A.store, kv: A.kvs, useLongpoll: false, onDrop: async () => {}, codec }).start();
+    const stored = [...cloud.files.values()][0].content;
+    expect(isEncrypted(stored)).toBe(true);
+    expect(stored).not.toContain('Secret');
+    await new Mirror({ adapter: cloud, files: B.store, kv: B.kvs, useLongpoll: false, onDrop: async () => {}, codec }).start();
+    expect(B.files.get('/Inbox/abc123.md')!.content).toContain('Secret surprise party');
+  });
+});

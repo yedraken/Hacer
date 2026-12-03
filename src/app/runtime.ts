@@ -1,0 +1,90 @@
+// Wires the local store, AI settings, task service and cloud mirror. One instance per window.
+import { keyVault } from '../ai/keyVault';
+import { platform } from '../adapters/platform';
+import { localDb, sandbox } from '../storage/db';
+import { seedSandbox } from './sandboxSeed';
+import { DropboxAdapter } from '../storage/dropbox';
+import { GoogleDriveAdapter } from '../storage/googleDrive';
+import type { StorageAdapter } from '../storage/storageAdapter';
+import { encryption } from '../sync/encryption';
+import { Mirror, type SyncStatus } from '../sync/mirror';
+import { startCalendarFeed } from './calendarFeed';
+import { settings } from './settings';
+import { TaskService } from './taskService';
+
+type Listener<T> = (v: T) => void;
+function signal<T>(initial: T) {
+  let v = initial;
+  const ls = new Set<Listener<T>>();
+  return {
+    get: () => v,
+    set: (n: T) => {
+      v = n;
+      ls.forEach((l) => l(n));
+    },
+    subscribe: (l: Listener<T>) => {
+      ls.add(l);
+      l(v);
+      return () => void ls.delete(l);
+    },
+  };
+}
+
+export const syncStatus = signal<SyncStatus>('off');
+export const remoteFolders = signal<string[]>([]);
+
+export interface Runtime {
+  service: TaskService;
+  mirror: Mirror;
+  /** The cloud drive picked in Settings (Dropbox or Google Drive). */
+  cloud: StorageAdapter;
+}
+
+let runtimePromise: Promise<Runtime> | null = null;
+
+/** `secondary` windows (Tauri quick-add) save captures but leave triage and sync to the main window. */
+export function getRuntime(opts: { secondary?: boolean } = {}): Promise<Runtime> {
+  if (!runtimePromise) runtimePromise = boot(!!opts.secondary);
+  return runtimePromise;
+}
+
+async function boot(secondary: boolean): Promise<Runtime> {
+  await Promise.all([settings.load(), keyVault.load()]);
+  const cloud: StorageAdapter = settings.get().syncProvider === 'gdrive' ? new GoogleDriveAdapter() : new DropboxAdapter();
+  let service: TaskService;
+  const mirror = new Mirror({
+    adapter: cloud,
+    codec: encryption,
+    prepare: () => encryption.prepare(cloud),
+    files: localDb.files,
+    kv: localDb.kv,
+    useLongpoll: platform !== 'capacitor',
+    onDrop: async (text) => void (await service.capture(text, 'drop', { snackbar: false })),
+    onStatus: syncStatus.set,
+    onFolders: remoteFolders.set,
+  });
+  service = new TaskService(localDb, () => settings.get(), () => mirror.markDirty(), !secondary, () => encryption.state === 'unlocked' || encryption.state === 'locked');
+  if (secondary) return { service, mirror, cloud };
+  // Sandbox: practice data in a separate database; the cloud drive is never touched.
+  if (sandbox) await seedSandbox(localDb);
+
+  // Spec §6: poll the drop folder on boot and on focus.
+  const onFocus = () => {
+    void mirror.sync();
+    void service.retryWaiting();
+  };
+  window.addEventListener('focus', onFocus);
+  window.addEventListener('online', onFocus);
+  document.addEventListener('visibilitychange', () => (document.visibilityState === 'visible' ? onFocus() : void mirror.sync()));
+  // New captures from other windows (quick-add popup) get triaged here.
+  localDb.captures.subscribe((cs) => cs.length && void service.retryWaiting());
+  keyVault.subscribe(() => void service.retryWaiting());
+  settings.subscribe(() => void service.retryWaiting()); // e.g. a provider was just chosen
+
+  if (!sandbox) void mirror.start();
+  const rt = { service, mirror, cloud };
+  startCalendarFeed(rt);
+  encryption.subscribe((st) => st === 'unlocked' && void mirror.sync()); // resume after unlocking
+  void service.retryWaiting();
+  return rt;
+}

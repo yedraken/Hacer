@@ -1,0 +1,138 @@
+// Calendar support: spotting events, the "Time:" line, iCalendar (.ics) output and Google Calendar links.
+// The task schema has no time field, so a time lives in the Markdown body as its first line:
+//   Time: 15:00
+import { tokenize } from './normalize';
+import type { Parsed } from './nlp';
+import type { Task } from './types';
+
+export const EVENT_TAG = 'event';
+
+const EVENT_WORDS = [
+  'meeting', 'meet', 'appointment', 'appt', 'interview', 'call', 'dentist', 'doctor', 'doctors', 'gp', 'hospital', 'vet',
+  'lunch', 'dinner', 'breakfast', 'drinks', 'coffee', 'party', 'wedding', 'birthday', 'funeral', 'flight', 'train', 'concert',
+  'gig', 'match', 'game', 'class', 'lesson', 'session', 'webinar', 'standup', 'stand-up', 'sync', '1:1', 'one-to-one', 'haircut',
+  'checkup', 'check-up', 'viewing', 'demo', 'presentation', 'conference', 'event',
+];
+const WITH_SOCIAL = /\b(lunch|dinner|coffee|drinks|catch ?up|meeting|call|chat)\s+with\b/i;
+
+/**
+ * Does this capture look like something that happens at a time (a meeting, an appointment)
+ * rather than a to-do? A time of day plus a date is a strong signal; event words help.
+ */
+export function looksLikeEvent(raw: string, parsed: Pick<Parsed, 'time' | 'due_date'>): boolean {
+  const words = new Set(tokenize(raw));
+  const eventWord = EVENT_WORDS.some((w) => words.has(w)) || WITH_SOCIAL.test(raw);
+  if (parsed.time && (parsed.due_date || eventWord)) return true;
+  return eventWord && !!parsed.due_date && /\b(meeting|appointment|appt|interview|dentist|doctor|wedding|flight|party|birthday|concert|webinar|conference)\b/i.test(raw);
+}
+
+const TIME_LINE = /^Time:\s*(\d{1,2}):(\d{2})\s*$/im;
+
+export function timeOf(t: Pick<Task, 'notes'>): string | null {
+  const m = TIME_LINE.exec(t.notes);
+  return m ? `${m[1].padStart(2, '0')}:${m[2]}` : null;
+}
+
+export function withTime(notes: string, time: string | null): string {
+  const rest = notes.replace(TIME_LINE, '').trim();
+  return time ? `Time: ${time}${rest ? `\n\n${rest}` : ''}` : rest;
+}
+
+export const isEvent = (t: Pick<Task, 'tags'>) => t.tags.includes(EVENT_TAG);
+
+/** Start/end as Date (local) for a dated task; all-day when it has no time. */
+export function eventSpan(t: Task): { start: Date; end: Date; allDay: boolean } | null {
+  if (!t.due_date) return null;
+  const [y, m, d] = t.due_date.split('-').map(Number);
+  const time = timeOf(t);
+  if (!time) return { start: new Date(y, m - 1, d), end: new Date(y, m - 1, d + 1), allDay: true };
+  const [hh, mm] = time.split(':').map(Number);
+  const start = new Date(y, m - 1, d, hh, mm);
+  return { start, end: new Date(start.getTime() + Math.max(15, t.estimated_minutes) * 60_000), allDay: false };
+}
+
+// ---------- iCalendar ----------
+
+const pad = (n: number) => String(n).padStart(2, '0');
+const utc = (d: Date) => `${d.getUTCFullYear()}${pad(d.getUTCMonth() + 1)}${pad(d.getUTCDate())}T${pad(d.getUTCHours())}${pad(d.getUTCMinutes())}${pad(d.getUTCSeconds())}Z`;
+const dateOnly = (d: Date) => `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`;
+
+function esc(s: string): string {
+  return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+}
+
+/** RFC 5545 line folding: max 75 octets per line, continuation lines start with a space. */
+function fold(line: string): string {
+  const bytes = new TextEncoder().encode(line);
+  if (bytes.length <= 75) return line;
+  const out: string[] = [];
+  let cur = '';
+  let len = 0;
+  for (const ch of line) {
+    const n = new TextEncoder().encode(ch).length;
+    if (len + n > (out.length ? 74 : 75)) {
+      out.push(cur);
+      cur = '';
+      len = 0;
+    }
+    cur += ch;
+    len += n;
+  }
+  out.push(cur);
+  return out.join('\r\n ');
+}
+
+function description(t: Task): string {
+  const notes = withTime(t.notes, null);
+  const steps = t.subtasks.map((s) => `${s.done ? '☑' : '☐'} ${s.text}`).join('\n');
+  return [notes, steps, `${t.estimated_minutes} min · ${t.category} · ${t.project}`].filter(Boolean).join('\n\n');
+}
+
+export interface IcsOptions {
+  /** Which tasks become calendar entries. */
+  scope: 'events' | 'dated';
+  calendarName?: string;
+  now?: Date;
+}
+
+export function buildIcs(tasks: Task[], opts: IcsOptions): string {
+  const now = opts.now ?? new Date();
+  const lines = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Triage//Tasks//EN',
+    'CALSCALE:GREGORIAN',
+    'METHOD:PUBLISH',
+    `X-WR-CALNAME:${esc(opts.calendarName ?? 'Triage')}`,
+    'X-PUBLISHED-TTL:PT1H',
+    'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
+  ];
+  for (const t of tasks) {
+    if (opts.scope === 'events' && !isEvent(t)) continue;
+    const span = eventSpan(t);
+    if (!span) continue;
+    lines.push(
+      'BEGIN:VEVENT',
+      `UID:${t.id}@triage`,
+      `DTSTAMP:${utc(now)}`,
+      span.allDay ? `DTSTART;VALUE=DATE:${dateOnly(span.start)}` : `DTSTART:${utc(span.start)}`,
+      span.allDay ? `DTEND;VALUE=DATE:${dateOnly(span.end)}` : `DTEND:${utc(span.end)}`,
+      `SUMMARY:${esc((t.status === 'done' ? '✓ ' : '') + t.title)}`,
+      `DESCRIPTION:${esc(description(t))}`,
+      `CATEGORIES:${esc([t.category, ...t.tags.filter((x) => x !== EVENT_TAG)].join(','))}`,
+      `STATUS:${t.status === 'done' ? 'CANCELLED' : 'CONFIRMED'}`,
+      t.status === 'done' ? 'TRANSP:TRANSPARENT' : 'TRANSP:OPAQUE',
+      'END:VEVENT',
+    );
+  }
+  lines.push('END:VCALENDAR');
+  return lines.map(fold).join('\r\n') + '\r\n';
+}
+
+/** Prefilled "new event" page in Google Calendar (web and Windows). */
+export function googleCalendarUrl(t: Task): string | null {
+  const span = eventSpan(t);
+  if (!span) return null;
+  const dates = span.allDay ? `${dateOnly(span.start)}/${dateOnly(span.end)}` : `${utc(span.start)}/${utc(span.end)}`;
+  return 'https://calendar.google.com/calendar/render?' + new URLSearchParams({ action: 'TEMPLATE', text: t.title, dates, details: description(t) });
+}

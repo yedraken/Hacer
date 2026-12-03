@@ -1,0 +1,173 @@
+@import 'tailwindcss';
+
+/* Night mode is a class on <html>, set from Settings (Auto follows the system). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+/*
+  Pen-and-paper system.
+  Paper: warm white with pale blue rules every 48px (one rule per task row) and a red margin.
+  Ink: blue-black for text, graphite pencil for quiet/deep-work items, red pen for warnings.
+  Accent: one highlighter colour, used only for Quick Wins (contrast principle).
+  Type: Inter for reading; a handwritten face (Caveat) only for headings and labels.
+*/
+@theme {
+  --font-sans: 'Inter Variable', 'Inter', ui-sans-serif, system-ui, sans-serif;
+  --font-hand: 'Caveat Variable', 'Caveat', 'Segoe Print', 'Bradley Hand', cursive;
+  --color-paper: var(--paper);
+  --color-paper-2: var(--paper-2);
+  --color-card: var(--card);
+  --color-ink: var(--ink);
+  --color-ink-soft: var(--ink-soft);
+  --color-pencil: var(--pencil);
+  --color-rule: var(--rule);
+  --color-margin: var(--margin);
+  --color-hl: var(--hl);
+  --color-hl-ink: var(--hl-ink);
+  --color-pen-red: var(--pen-red);
+}
+
+:root {
+  --paper: #fbfaf6;
+  --paper-2: #f2efe6;
+  --card: #fffefa;
+  --ink: #1b2a4a;
+  --ink-soft: #3b4866;
+  --pencil: #5f6673; /* 5.4:1 on paper */
+  --rule: #dbe5f2;
+  --margin: #eab0ab;
+  --hl: #b9f27c;
+  --hl-ink: #17330a;
+  --pen-red: #b4322a;
+  color-scheme: light;
+}
+
+.dark {
+  --paper: #111923;
+  --paper-2: #17212d;
+  --card: #152030;
+  --ink: #ece7da;
+  --ink-soft: #cfc9ba;
+  --pencil: #9ea6b2; /* 6.8:1 on night paper */
+  --rule: #1d2a39;
+  --margin: #5b2c33;
+  --hl: #7ee05a;
+  --hl-ink: #0b2104;
+  --pen-red: #ff8a7a;
+  color-scheme: dark;
+}
+
+html,
+body {
+  margin: 0;
+  background: var(--paper);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Ruled paper: a rule every 48px lines up with task rows. */
+.paper {
+  background-color: var(--paper);
+  background-image: repeating-linear-gradient(to bottom, transparent 0 47px, var(--rule) 47px 48px);
+  background-attachment: local;
+}
+@media (min-width: 768px) {
+  .paper-margin {
+    background-image:
+      linear-gradient(to right, transparent 0 55px, var(--margin) 55px 57px, transparent 57px),
+      repeating-linear-gradient(to bottom, transparent 0 47px, var(--rule) 47px 48px);
+  }
+}
+
+/* Other backgrounds (Settings → Paper): dotted grid, or plain with no lines at all. */
+.paper-dotted {
+  background-color: var(--paper);
+  background-image: radial-gradient(circle, var(--rule) 1.2px, transparent 1.4px);
+  background-size: 24px 24px;
+  background-attachment: local;
+}
+.paper-plain {
+  background: var(--paper);
+}
+
+/* Highlighter stroke: slightly uneven ends, like a real marker. */
+.hl {
+  background: linear-gradient(100deg, transparent 0.25em, var(--hl) 0.35em, var(--hl) calc(100% - 0.35em), transparent calc(100% - 0.2em));
+  color: var(--hl-ink);
+  border-radius: 0.45em 0.2em 0.5em 0.25em;
+}
+
+/* Pen strike-through drawn left to right when a task is completed. */
+.strike {
+  background-image: linear-gradient(var(--ink), var(--ink));
+  background-repeat: no-repeat;
+  background-position: 0 55%;
+  background-size: 0% 2px;
+  animation: strike 320ms ease-out forwards;
+}
+@keyframes strike {
+  to {
+    background-size: 100% 2px;
+  }
+}
+
+/* Hand-drawn underline for the active tab. */
+.pen-underline {
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 8' preserveAspectRatio='none'%3E%3Cpath d='M1 5 C 20 2, 40 7, 60 4 S 90 3, 99 5' stroke='%23e05a4f' stroke-width='2.2' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: 0 100%;
+  background-size: 100% 8px;
+}
+
+@keyframes mic-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.35;
+    transform: scale(1.12);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .strike {
+    animation: none;
+    background-size: 100% 2px;
+  }
+}
+
+/* react-big-calendar: bundled stylesheet re-coloured to the notebook. */
+.rbc-calendar {
+  font-family: var(--font-sans);
+  color: var(--ink);
+}
+.rbc-month-view,
+.rbc-time-view,
+.rbc-agenda-view,
+.rbc-header,
+.rbc-month-row + .rbc-month-row,
+.rbc-day-bg + .rbc-day-bg,
+.rbc-header + .rbc-header {
+  border-color: var(--rule) !important;
+}
+.rbc-off-range-bg {
+  background: var(--paper-2) !important;
+}
+.rbc-today {
+  background: color-mix(in srgb, var(--hl) 22%, transparent) !important;
+}
+.rbc-toolbar button {
+  color: var(--ink) !important;
+  border-color: var(--rule) !important;
+  min-height: 48px;
+}
+.rbc-toolbar button.rbc-active {
+  background: var(--paper-2) !important;
+  box-shadow: none !important;
+}
+.rbc-event {
+  border-radius: 6px !important;
+  padding: 2px 6px !important;
+}

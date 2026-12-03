@@ -1,0 +1,251 @@
+//! Windows shell (spec §5): tray, Ctrl+Shift+Space quick add, Ctrl+Shift+V hold-to-talk,
+//! catchphrase listener, close-to-tray, OS keystore secrets and Dropbox loopback sign-in.
+
+mod oauth;
+mod secrets;
+mod voice;
+#[cfg(feature = "wake")]
+mod wake;
+#[cfg(not(feature = "wake"))]
+mod wake {
+    //! Stub when built without the `wake` feature: the catchphrase is unavailable.
+    #[derive(Default)]
+    pub struct Wake;
+    #[tauri::command]
+    pub fn wake_start(_phrase: String, _background: bool) -> Result<(), String> {
+        Err("The catchphrase isn't included in this build of the app.".into())
+    }
+    #[tauri::command]
+    pub fn wake_stop() {}
+}
+
+use std::sync::Mutex;
+use std::time::Instant;
+
+use serde::Deserialize;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, WindowEvent, Wry};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
+
+const DEFAULT_QUICK_ADD: &str = "Ctrl+Shift+Space";
+const DEFAULT_VOICE: &str = "Ctrl+Shift+V"; // spec §5; configurable in Settings
+
+struct Hotkeys {
+    quick_add: Mutex<Option<Shortcut>>,
+    voice: Mutex<Option<Shortcut>>,
+    failures: Mutex<Vec<(String, String)>>, // (which, shortcut)
+    voice_down: Mutex<Option<Instant>>,
+}
+
+#[derive(Deserialize, Clone)]
+struct TrayItem {
+    path: String,
+    title: String,
+    minutes: u32,
+}
+
+fn show_main(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.unminimize();
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
+}
+
+fn show_quick_add(app: &AppHandle) {
+    let Some(w) = app.get_webview_window("quickadd") else { return };
+    // Centre on the monitor under the cursor (the "active" monitor).
+    if let Ok(pos) = app.cursor_position() {
+        if let Ok(Some(m)) = w.monitor_from_point(pos.x, pos.y) {
+            let scale = m.scale_factor();
+            let (mx, my) = (m.position().x as f64 / scale, m.position().y as f64 / scale);
+            let (mw, mh) = (m.size().width as f64 / scale, m.size().height as f64 / scale);
+            let _ = w.set_position(tauri::LogicalPosition::new(mx + (mw - 560.0) / 2.0, my + (mh - 64.0) / 2.0));
+        }
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+/// Small "Listening…" pill bottom-right of the primary monitor, near the tray.
+fn show_pill(app: &AppHandle, show: bool) {
+    let Some(w) = app.get_webview_window("listening") else { return };
+    if !show {
+        let _ = w.hide();
+        return;
+    }
+    if let Ok(Some(m)) = w.primary_monitor() {
+        let scale = m.scale_factor();
+        let (mw, mh) = (m.size().width as f64 / scale, m.size().height as f64 / scale);
+        let _ = w.set_position(tauri::LogicalPosition::new(mw - 168.0 - 16.0, mh - 44.0 - 64.0));
+    }
+    let _ = w.show();
+}
+
+fn build_tray_menu(app: &AppHandle, items: &[TrayItem]) -> tauri::Result<Menu<Wry>> {
+    let menu = Menu::new(app)?;
+    if items.is_empty() {
+        menu.append(&MenuItem::with_id(app, "none", "No quick wins right now", false, None::<&str>)?)?;
+    } else {
+        for it in items {
+            let label = format!("✓  {}  ({} min)", it.title, it.minutes);
+            menu.append(&MenuItem::with_id(app, format!("complete:{}", it.path), label, true, None::<&str>)?)?;
+        }
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&MenuItem::with_id(app, "open", "Open", true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "quick", "Quick add", true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "voice", "Voice add (hold the mic)", true, None::<&str>)?)?;
+    menu.append(&MenuItem::with_id(app, "settings", "Settings", true, None::<&str>)?)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    menu.append(&MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?)?;
+    Ok(menu)
+}
+
+#[tauri::command]
+fn set_tray_quick_wins(app: AppHandle, items: Vec<TrayItem>) -> Result<(), String> {
+    let menu = build_tray_menu(&app, &items).map_err(|e| e.to_string())?;
+    if let Some(tray) = app.tray_by_id("main") {
+        tray.set_menu(Some(menu)).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+fn register(app: &AppHandle, slot: &Mutex<Option<Shortcut>>, text: &str) -> Result<(), String> {
+    let new: Shortcut = text.parse().map_err(|_| format!("Couldn't read the shortcut \"{text}\""))?;
+    let gs = app.global_shortcut();
+    let mut current = slot.lock().unwrap();
+    if let Some(old) = current.take() {
+        let _ = gs.unregister(old);
+    }
+    match gs.register(new) {
+        Ok(()) => {
+            *current = Some(new);
+            Ok(())
+        }
+        Err(e) => Err(format!("{text} is used by another app ({e})")),
+    }
+}
+
+#[tauri::command]
+fn set_hotkeys(app: AppHandle, quick_add: String, voice: String) -> Result<(), String> {
+    let hk = app.state::<Hotkeys>();
+    register(&app, &hk.quick_add, &quick_add)?;
+    register(&app, &hk.voice, &voice)?;
+    Ok(())
+}
+
+/// Startup registration failures, collected so the webview can report them once it has loaded.
+#[tauri::command]
+fn take_hotkey_failures(app: AppHandle) -> Vec<(String, String)> {
+    std::mem::take(&mut *app.state::<Hotkeys>().failures.lock().unwrap())
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    let hk = app.state::<Hotkeys>();
+                    let is_quick = hk.quick_add.lock().unwrap().as_ref() == Some(shortcut);
+                    let is_voice = hk.voice.lock().unwrap().as_ref() == Some(shortcut);
+                    if is_quick && event.state() == ShortcutState::Pressed {
+                        show_quick_add(app);
+                    } else if is_voice {
+                        // The main webview runs the Web Speech API (or asks Rust to record) while held.
+                        let mut down = hk.voice_down.lock().unwrap();
+                        match event.state() {
+                            ShortcutState::Pressed if down.is_none() => {
+                                *down = Some(Instant::now());
+                                show_pill(app, true);
+                                let _ = app.emit_to("main", "voice-hold", serde_json::json!({ "state": "pressed", "heldMs": 0 }));
+                            }
+                            ShortcutState::Released => {
+                                let held = down.take().map(|t| t.elapsed().as_millis() as u64).unwrap_or(0);
+                                show_pill(app, false);
+                                let _ = app.emit_to("main", "voice-hold", serde_json::json!({ "state": "released", "heldMs": held }));
+                            }
+                            _ => {}
+                        }
+                    }
+                })
+                .build(),
+        )
+        .manage(voice::Recorder::default())
+        .manage(wake::Wake::default())
+        .manage(Hotkeys { quick_add: Mutex::new(None), voice: Mutex::new(None), failures: Mutex::new(vec![]), voice_down: Mutex::new(None) })
+        .invoke_handler(tauri::generate_handler![
+            set_tray_quick_wins,
+            set_hotkeys,
+            take_hotkey_failures,
+            secrets::secret_get,
+            secrets::secret_set,
+            secrets::secret_delete,
+            oauth::oauth_loopback,
+            voice::native_record_start,
+            voice::native_record_stop,
+            voice::native_record_cancel,
+            wake::wake_start,
+            wake::wake_stop
+        ])
+        .setup(|app| {
+            let handle = app.handle().clone();
+
+            // Tray (spec §7.1). The webview fills in the quick wins once it loads.
+            let menu = build_tray_menu(&handle, &[])?;
+            TrayIconBuilder::with_id("main")
+                .icon(app.default_window_icon().cloned().expect("app icon"))
+                .tooltip("Smart Triage")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| {
+                    let id = event.id().as_ref();
+                    if let Some(task_id) = id.strip_prefix("complete:") {
+                        let _ = app.emit_to("main", "tray-complete", serde_json::json!({ "path": task_id }));
+                        return;
+                    }
+                    match id {
+                        "open" | "voice" => show_main(app),
+                        "quick" => show_quick_add(app),
+                        "settings" => {
+                            show_main(app);
+                            let _ = app.emit_to("main", "open-settings", ());
+                        }
+                        "quit" => app.exit(0),
+                        _ => {}
+                    }
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+                        show_main(tray.app_handle());
+                    }
+                })
+                .build(app)?;
+
+            // Default hotkeys; saved overrides are pushed from the webview via set_hotkeys.
+            let hk = handle.state::<Hotkeys>();
+            for (which, slot, text) in [("quickAdd", &hk.quick_add, DEFAULT_QUICK_ADD), ("voice", &hk.voice, DEFAULT_VOICE)] {
+                if register(&handle, slot, text).is_err() {
+                    hk.failures.lock().unwrap().push((which.to_string(), text.to_string()));
+                }
+            }
+            Ok(())
+        })
+        .on_window_event(|window, event| match event {
+            // Closing the main window minimises to the tray (quit from the tray menu).
+            WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            // Quick add hides on focus loss without saving.
+            WindowEvent::Focused(false) if window.label() == "quickadd" => {
+                let _ = window.hide();
+            }
+            _ => {}
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running Smart Triage");
+}

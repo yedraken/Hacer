@@ -1,0 +1,630 @@
+import { useEffect, useRef, useState } from 'react';
+import { canRememberKeys, keyVault } from '../ai/keyVault';
+import { testProvider } from '../ai/llm';
+import { PROVIDERS, PROVIDER_ORDER, detectProvider, isSafeBaseUrl, keyLooksValid, type ProviderId } from '../ai/providers';
+import { platform } from '../adapters/platform';
+import type { Runtime } from '../app/runtime';
+import { setSandbox } from '../app/sandbox';
+import { phraseProblem, settings, type AppSettings, type PaperStyle, type Theme } from '../app/settings';
+import { DROPBOX_APP_KEY } from '../config';
+import { DROPS, FOCUS_LIMITS } from '../core';
+import { sandbox } from '../storage/db';
+import { WrongPassphraseError, passphraseProblem } from '../sync/crypto';
+import { exportIcs, feedBlocked, stopCalendarFeed } from '../app/calendarFeed';
+import { tasksFromFiles } from '../app/taskService';
+import { localDb } from '../storage/db';
+import { Copy, ICON } from './icons';
+import { connectDropbox } from '../sync/dropboxAuth';
+import { encryption } from '../sync/encryption';
+import { googleAuth, googleConfigured } from '../sync/googleAuth';
+import { useConfiguredProviders, useEncryption, useSettings, useSyncStatus } from './hooks';
+
+const h3 = 'font-hand text-[26px] leading-none text-ink';
+const note = 'text-[14px] leading-relaxed text-ink-soft';
+const input = 'min-h-12 w-full rounded-lg border border-rule bg-card px-3 text-[16px] text-ink placeholder:text-pencil focus:border-ink focus:outline-none';
+const btn = 'min-h-12 rounded-lg bg-ink px-4 text-[15px] font-medium text-paper disabled:opacity-40';
+const ghost = 'min-h-12 rounded-lg px-3 text-[15px] text-ink hover:bg-paper-2';
+const section = 'flex flex-col gap-3 border-t border-rule pt-5';
+
+function Toggle({ on, onChange, label }: { on: boolean; onChange: (v: boolean) => void; label: string }) {
+  return (
+    <label className="flex min-h-12 cursor-pointer items-center justify-between gap-4 text-[16px] text-ink">
+      {label}
+      <input type="checkbox" role="switch" className="size-6 accent-[var(--ink)]" checked={on} onChange={(e) => onChange(e.target.checked)} />
+    </label>
+  );
+}
+
+function KeysSection() {
+  const s = useSettings();
+  const configured = useConfiguredProviders();
+  const [key, setKey] = useState('');
+  const [provider, setProvider] = useState<ProviderId>('groq');
+  const [remember, setRemember] = useState(canRememberKeys);
+  const [msg, setMsg] = useState<Partial<Record<ProviderId | 'add', string>>>({});
+  const detected = key ? detectProvider(key) : null;
+  const chosen = detected ?? provider;
+  const formatOk = !key || keyLooksValid(chosen, key);
+
+  const ai = s.ai;
+  const setAi = (patch: Partial<typeof ai>) => void settings.update({ ai: { ...ai, ...patch } });
+
+  const add = async () => {
+    if (!key.trim()) return;
+    if (chosen === 'custom' && (!isSafeBaseUrl(ai.custom.baseUrl) || !ai.custom.model)) {
+      setMsg({ add: 'Enter an https base URL and a model for the custom provider first.' });
+      return;
+    }
+    await keyVault.set(chosen, key, remember);
+    setKey(''); // the field is cleared at once; the key is never shown again
+    const patch: Partial<typeof ai> = {};
+    if (!ai.triageProvider || !keyVault.has(ai.triageProvider)) patch.triageProvider = chosen;
+    if ((!ai.sttProvider || !keyVault.has(ai.sttProvider)) && PROVIDERS[chosen].sttModel) patch.sttProvider = chosen;
+    setAi(patch);
+    setMsg({ add: `${PROVIDERS[chosen].label} key added${canRememberKeys ? (remember ? ' and stored in this device’s secure keystore.' : ' for this session only.') : ' for this tab only.'}` });
+  };
+
+  const sttChoices = configured.filter((id) => (id === 'custom' ? !!ai.custom.sttModel : !!PROVIDERS[id].sttModel));
+
+  return (
+    <div className={section}>
+      <h3 className={h3}>AI keys</h3>
+      <p className={note}>
+        Keys stay on this device. They are sent only to the provider they belong to, never synced to Dropbox, never written into task files, never logged, and never shown again after you add them.{' '}
+        {canRememberKeys ? 'If you choose “Remember”, the key goes into the system keystore (Windows Credential Manager or Android Keystore).' : 'In a browser they are kept in memory only and are gone when you close the tab.'}
+      </p>
+
+      <form
+        className="flex flex-col gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void add();
+        }}
+        autoComplete="off"
+      >
+        <div className="flex gap-2">
+          <select aria-label="Provider" className={`${input} w-auto`} value={chosen} onChange={(e) => setProvider(e.target.value as ProviderId)} disabled={!!detected}>
+            {PROVIDER_ORDER.map((id) => (
+              <option key={id} value={id}>
+                {PROVIDERS[id].label}
+              </option>
+            ))}
+          </select>
+          <input
+            className={input}
+            type="password"
+            aria-label="API key"
+            data-testid="api-key"
+            name="no-autofill-key"
+            autoComplete="off"
+            autoCorrect="off"
+            autoCapitalize="off"
+            spellCheck={false}
+            data-1p-ignore
+            data-lpignore="true"
+            placeholder={PROVIDERS[chosen].keyHint}
+            value={key}
+            onChange={(e) => setKey(e.target.value.trim())}
+          />
+        </div>
+        {chosen === 'custom' && (
+          <div className="grid gap-2 md:grid-cols-3">
+            <input className={input} aria-label="Base URL" placeholder="https://api.example.com/v1" value={ai.custom.baseUrl} onChange={(e) => setAi({ custom: { ...ai.custom, baseUrl: e.target.value.trim() } })} />
+            <input className={input} aria-label="Model" placeholder="model name" value={ai.custom.model} onChange={(e) => setAi({ custom: { ...ai.custom, model: e.target.value.trim() } })} />
+            <input className={input} aria-label="Speech model (optional)" placeholder="speech model (optional)" value={ai.custom.sttModel} onChange={(e) => setAi({ custom: { ...ai.custom, sttModel: e.target.value.trim() } })} />
+          </div>
+        )}
+        {detected && <p className={note}>Looks like a {PROVIDERS[detected].label} key.</p>}
+        {!formatOk && <p className="text-[14px] text-pen-red">That doesn’t look like a {PROVIDERS[chosen].label} key ({PROVIDERS[chosen].keyHint}). Check you copied all of it.</p>}
+        <div className="flex flex-wrap items-center gap-3">
+          {canRememberKeys && <Toggle on={remember} onChange={setRemember} label="Remember on this device" />}
+          <button type="submit" className={btn} disabled={!key}>
+            Add key
+          </button>
+          {PROVIDERS[chosen].keysUrl && (
+            <a className="min-h-12 content-center text-[14px] text-ink-soft underline" href={PROVIDERS[chosen].keysUrl} target="_blank" rel="noreferrer noopener">
+              Get a {PROVIDERS[chosen].label} key
+            </a>
+          )}
+        </div>
+        {msg.add && <p className={note}>{msg.add}</p>}
+      </form>
+
+      {configured.length > 0 && (
+        <ul className="flex flex-col gap-2" data-testid="configured-keys">
+          {configured.map((id) => (
+            <li key={id} className="rounded-lg border border-rule bg-card p-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="flex-1 text-[16px] font-medium text-ink">{PROVIDERS[id].label}</span>
+                <span className="text-[13px] text-pencil">key added · hidden</span>
+                <button
+                  type="button"
+                  className={ghost}
+                  onClick={async () => {
+                    setMsg((m) => ({ ...m, [id]: 'Testing…' }));
+                    const r = await testProvider(id, settings.get().ai);
+                    setMsg((m) => ({ ...m, [id]: { ok: 'Works.', 'bad-key': 'Key rejected.', 'bad-reply': 'Reached it, but the model reply wasn’t usable. Try another model.', offline: 'Couldn’t reach it (offline, wrong URL or model).' }[r] }));
+                  }}
+                >
+                  Test
+                </button>
+                <button type="button" className={`${ghost} text-pen-red`} onClick={() => void keyVault.remove(id)}>
+                  Remove
+                </button>
+              </div>
+              {id !== 'custom' && (
+                <input
+                  className={`${input} mt-2`}
+                  aria-label={`${PROVIDERS[id].label} model`}
+                  placeholder={`Model (default ${PROVIDERS[id].defaultModel})`}
+                  value={ai.models[id] ?? ''}
+                  onChange={(e) => setAi({ models: { ...ai.models, [id]: e.target.value.trim() || undefined } })}
+                />
+              )}
+              {msg[id] && <p className={`${note} mt-1`}>{msg[id]}</p>}
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {configured.length > 0 && (
+        <div className="grid gap-3 md:grid-cols-2">
+          <label className={note}>
+            Use for sorting tasks
+            <select className={`${input} mt-1`} value={ai.triageProvider ?? ''} onChange={(e) => setAi({ triageProvider: (e.target.value || null) as ProviderId | null })}>
+              {configured.map((id) => (
+                <option key={id} value={id}>
+                  {PROVIDERS[id].label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className={note}>
+            Use for speech-to-text (when the device can’t)
+            <select className={`${input} mt-1`} value={ai.sttProvider ?? ''} onChange={(e) => setAi({ sttProvider: (e.target.value || null) as ProviderId | null })}>
+              <option value="">None</option>
+              {sttChoices.map((id) => (
+                <option key={id} value={id}>
+                  {PROVIDERS[id].label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+      )}
+      {configured.length > 1 && (
+        <button type="button" className={`${ghost} self-start text-pen-red`} onClick={() => void keyVault.clearAll()}>
+          Remove all keys
+        </button>
+      )}
+    </div>
+  );
+}
+
+function VoiceSection() {
+  const s = useSettings();
+  const [phrase, setPhrase] = useState(s.wake.phrase);
+  const problem = phraseProblem(phrase);
+  const set = (patch: Partial<typeof s.wake>) => void settings.update({ wake: { ...s.wake, ...patch } });
+  return (
+    <div className={section}>
+      <h3 className={h3}>Voice & catchphrase</h3>
+      <p className={note}>Hold the mic (or Space on an empty line) and talk. Or turn on a catchphrase and just say it, followed by your task: “{s.wake.phrase}, create a budget due tomorrow hashtag finance”.</p>
+      <Toggle on={s.wake.enabled} onChange={(v) => set({ enabled: v && !problem })} label="Listen for a catchphrase" />
+      <label className={note}>
+        Catchphrase
+        <input
+          className={`${input} mt-1`}
+          data-testid="wake-phrase"
+          value={phrase}
+          onChange={(e) => setPhrase(e.target.value)}
+          onBlur={() => !phraseProblem(phrase) && set({ phrase: phrase.trim() })}
+          placeholder="hey notebook"
+        />
+      </label>
+      {problem && <p className="text-[14px] text-pen-red">{problem}</p>}
+      {platform !== 'web' && <Toggle on={s.wake.background} onChange={(v) => set({ background: v })} label="Keep listening when the app is in the background" />}
+      <p className={note}>
+        {platform === 'web'
+          ? 'In a browser this works only while this tab is open, and Chrome/Edge send what the mic hears to their speech service while listening. The Windows and Android apps listen on-device instead.'
+          : platform === 'tauri'
+            ? 'Listening happens on this computer with an offline speech model. Nothing is sent anywhere until you say the phrase, and then only to the speech-to-text provider you picked (or nowhere, if the offline model transcribes it).'
+            : 'Android shows a small “Listening for your catchphrase” notification while it runs; that is required for background microphone use. Listening happens on the phone with an offline model.'}
+      </p>
+    </div>
+  );
+}
+
+export function SettingsPanel({ rt, onClose }: { rt: Runtime; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  const s = useSettings();
+  const [hk, setHk] = useState(s.hotkeys);
+  const [hkMsg, setHkMsg] = useState('');
+
+  useEffect(() => {
+    ref.current?.showModal();
+  }, []);
+
+  return (
+    <dialog ref={ref} onClose={onClose} data-testid="settings-panel" className="m-0 mt-auto h-[94dvh] w-full max-w-none rounded-t-2xl border border-rule bg-paper p-0 text-left text-ink shadow-2xl backdrop:bg-black/40 md:m-auto md:h-auto md:max-h-[90dvh] md:w-[min(44rem,94vw)] md:rounded-2xl">
+      <div className="flex h-full flex-col gap-5 overflow-y-auto p-5">
+        <div className="flex items-center justify-between">
+          <h2 className="font-hand text-[34px] font-bold leading-none">Settings</h2>
+          <button type="button" className={ghost} onClick={() => ref.current?.close()}>
+            Close
+          </button>
+        </div>
+
+        <div className={section}>
+          <h3 className={h3}>Paper</h3>
+          <div className="flex gap-1" role="radiogroup" aria-label="Theme">
+            {(['auto', 'light', 'night'] as Theme[]).map((t) => (
+              <button key={t} type="button" role="radio" aria-checked={s.theme === t} onClick={() => void settings.update({ theme: t })} className={`min-h-12 rounded-full px-4 text-[15px] ${s.theme === t ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
+                {t === 'auto' ? 'Automatic' : t === 'light' ? 'Day' : 'Night'}
+              </button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Background">
+            {(['ruled', 'dotted', 'plain'] as PaperStyle[]).map((p) => (
+              <button key={p} type="button" role="radio" aria-checked={s.paper === p} data-testid={`paper-${p}`} onClick={() => void settings.update({ paper: p })} className={`min-h-12 rounded-full px-4 text-[15px] ${s.paper === p ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
+                {p === 'ruled' ? 'Lined notebook' : p === 'dotted' ? 'Dotted' : 'Plain, no lines'}
+              </button>
+            ))}
+          </div>
+          <Toggle on={s.showCreatedAgo} onChange={(v) => void settings.update({ showCreatedAgo: v })} label="Show how long ago tasks were added" />
+        </div>
+
+        <KeysSection />
+        <VoiceSection />
+
+        <FocusSection />
+        <CalendarSection rt={rt} />
+        <SyncSection rt={rt} />
+        {platform === 'capacitor' && (
+          <div className={section}>
+            <h3 className={h3}>Android</h3>
+            <Toggle on={s.quickCaptureNotification} onChange={(v) => void settings.update({ quickCaptureNotification: v })} label="Quick-capture notification" />
+            <p className={note}>Keeps a small notification with an “Add task” box you can type into without opening the app. The home-screen widget is in your launcher’s widget list.</p>
+          </div>
+        )}
+        {platform === 'tauri' && (
+          <div className={section}>
+            <h3 className={h3}>Hotkeys</h3>
+            <label className={note}>
+              Quick add (press)
+              <input className={`${input} mt-1`} value={hk.quickAdd} onChange={(e) => setHk({ ...hk, quickAdd: e.target.value })} />
+            </label>
+            <label className={note}>
+              Voice (hold)
+              <input className={`${input} mt-1`} value={hk.voice} onChange={(e) => setHk({ ...hk, voice: e.target.value })} />
+            </label>
+            <p className={note}>Ctrl+Shift+V is also “paste as plain text” in many apps; while this app runs it takes that shortcut.</p>
+            <button
+              type="button"
+              className={`${btn} self-start`}
+              onClick={async () => {
+                const { invoke } = await import('@tauri-apps/api/core');
+                try {
+                  await invoke('set_hotkeys', hk);
+                  await settings.update({ hotkeys: hk });
+                  setHkMsg('Hotkeys updated.');
+                } catch (e) {
+                  setHkMsg(`Couldn’t register: ${String(e)}`);
+                }
+              }}
+            >
+              Apply hotkeys
+            </button>
+            {hkMsg && <p className={note}>{hkMsg}</p>}
+          </div>
+        )}
+      </div>
+    </dialog>
+  );
+}
+
+function FocusSection() {
+  const s = useSettings();
+  return (
+    <div className={section}>
+      <h3 className={h3}>Focus</h3>
+      <p className={note}>How many tasks fit on Today. Anything past the limit waits in the backlog.</p>
+      <div className="flex gap-1" role="radiogroup" aria-label="Today's focus limit" data-testid="focus-limit">
+        {FOCUS_LIMITS.map((n) => (
+          <button key={n} type="button" role="radio" aria-checked={s.focusLimit === n} onClick={() => void settings.update({ focusLimit: n as AppSettings['focusLimit'] })} className={`min-h-12 min-w-12 rounded-full px-3 text-[15px] ${s.focusLimit === n ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
+            {n}
+          </button>
+        ))}
+      </div>
+      <Toggle on={s.pomodoro} onChange={(v) => void settings.update({ pomodoro: v })} label="Pomodoro timer on Today (25 min)" />
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" data-testid="sandbox-toggle" className={ghost} onClick={() => setSandbox(!sandbox)}>
+          {sandbox ? 'Leave Sandbox (back to my tasks)' : 'Try Sandbox mode'}
+        </button>
+        <span className={note}>Sandbox loads made-up tasks and projects in a separate space that never syncs, so you can experiment safely.</span>
+      </div>
+    </div>
+  );
+}
+
+function SyncSection({ rt }: { rt: Runtime }) {
+  const s = useSettings();
+  const sync = useSyncStatus();
+  const enc = useEncryption();
+  const [connected, setConnected] = useState(false);
+  const [msg, setMsg] = useState('');
+  const [pass, setPass] = useState('');
+  const [pass2, setPass2] = useState('');
+  const [remember, setRemember] = useState(canRememberKeys);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => void rt.cloud.isConnected().then(setConnected), [rt]);
+
+  const provider = s.syncProvider;
+  const available = provider === 'dropbox' ? !!DROPBOX_APP_KEY : googleConfigured();
+  const folder = provider === 'dropbox' ? `/Apps/<your Dropbox app>/` : 'My Drive/Triage/';
+
+  const switchTo = async (p: AppSettings['syncProvider']) => {
+    if (p === provider) return;
+    rt.mirror.stop();
+    if (connected) await rt.cloud.disconnect().catch(() => {});
+    await rt.mirror.reset();
+    encryption.reset();
+    await settings.update({ syncProvider: p });
+    location.reload(); // re-open with the other drive
+  };
+
+  const connect = async () => {
+    setMsg('');
+    try {
+      if (provider === 'dropbox') {
+        if (!(await connectDropbox())) return; // web navigates away and back
+      } else await googleAuth.signIn();
+      setConnected(true);
+      void rt.mirror.start();
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Sign-in failed');
+    }
+  };
+
+  const enable = async () => {
+    const problem = passphraseProblem(pass);
+    if (problem) return setMsg(problem);
+    if (pass !== pass2) return setMsg('The two passphrases don’t match.');
+    setBusy(true);
+    try {
+      await encryption.enable(rt.cloud, pass, remember);
+      await rt.service.renameAll(true); // re-upload everything encrypted, with id-based names
+      await rt.mirror.sync();
+      setPass('');
+      setPass2('');
+      setMsg('Encryption is on. Other devices will ask for this passphrase.');
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Could not turn on encryption');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const unlock = async () => {
+    setBusy(true);
+    try {
+      await encryption.unlock(pass, remember);
+      setPass('');
+      setMsg('Unlocked.');
+    } catch (e) {
+      setMsg(e instanceof WrongPassphraseError ? 'That passphrase doesn’t match.' : 'Could not unlock.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const disable = async () => {
+    setBusy(true);
+    await encryption.disable(rt.cloud);
+    await rt.service.renameAll(false); // plain Markdown with readable names again
+    await rt.mirror.sync();
+    setBusy(false);
+    setMsg('Encryption is off. Files are plain Markdown again.');
+  };
+
+  const passInput = (value: string, set: (v: string) => void, label: string, testid: string) => (
+    <input type="password" autoComplete="new-password" spellCheck={false} data-1p-ignore data-testid={testid} aria-label={label} placeholder={label} className={input} value={value} onChange={(e) => set(e.target.value)} />
+  );
+
+  return (
+    <div className={section}>
+      <h3 className={h3}>Sync</h3>
+      {sandbox ? (
+        <p className={note}>Sync is off in Sandbox mode.</p>
+      ) : (
+        <>
+          <p className={note}>Each task is a Markdown file in {folder}, with a folder per project. Without sync, this device works on its own.</p>
+          <div className="flex gap-1" role="radiogroup" aria-label="Cloud drive" data-testid="sync-provider">
+            {(['dropbox', 'gdrive'] as const).map((p) => (
+              <button key={p} type="button" role="radio" aria-checked={provider === p} onClick={() => void switchTo(p)} className={`min-h-12 rounded-full px-4 text-[15px] ${provider === p ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
+                {p === 'dropbox' ? 'Dropbox' : 'Google Drive'}
+              </button>
+            ))}
+          </div>
+          {!available ? (
+            <p className={note}>{provider === 'dropbox' ? 'Dropbox isn’t set up in this build (VITE_DROPBOX_APP_KEY).' : 'Google Drive isn’t set up in this build (VITE_GOOGLE_CLIENT_ID_…).'}</p>
+          ) : connected ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <span className={note}>Connected to {rt.cloud.name} · {sync}</span>
+              <button type="button" className={ghost} onClick={() => void rt.mirror.sync()}>
+                Sync now
+              </button>
+              <button
+                type="button"
+                className={ghost}
+                onClick={async () => {
+                  rt.mirror.stop();
+                  await rt.cloud.disconnect();
+                  await rt.mirror.reset();
+                  await encryption.lock();
+                  setConnected(false);
+                }}
+              >
+                Sign out
+              </button>
+            </div>
+          ) : (
+            <button type="button" className={`${btn} self-start`} onClick={() => void connect()}>
+              Connect {provider === 'dropbox' ? 'Dropbox' : 'Google Drive'}
+            </button>
+          )}
+
+          {connected && (
+            <div className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="encryption">
+              <p className="text-[16px] font-medium text-ink">Encryption {enc === 'unlocked' ? 'is on' : enc === 'locked' ? 'is on (locked)' : enc === 'off' ? 'is off' : ''}</p>
+              <p className={note}>
+                Encrypts every task before it leaves this device (AES-256, key made from your passphrase on the device). {provider === 'dropbox' ? 'Dropbox' : 'Google'} only sees scrambled files named by task id.
+                The passphrase is never uploaded and can’t be recovered: if you forget it, the synced copy can’t be read (this device’s copy is still fine). Zapier drop files stay plain text.
+              </p>
+              {enc === 'off' && (
+                <>
+                  {passInput(pass, setPass, 'Create a passphrase', 'pass1')}
+                  {passInput(pass2, setPass2, 'Type it again', 'pass2')}
+                  {pass && passphraseProblem(pass) && <p className="text-[14px] text-pen-red">{passphraseProblem(pass)}</p>}
+                  {canRememberKeys && <Toggle on={remember} onChange={setRemember} label="Remember on this device" />}
+                  <button type="button" className={`${btn} self-start`} disabled={busy || !pass} onClick={() => void enable()}>
+                    Turn on encryption
+                  </button>
+                </>
+              )}
+              {enc === 'locked' && (
+                <>
+                  {passInput(pass, setPass, 'Passphrase', 'unlock-pass')}
+                  {canRememberKeys && <Toggle on={remember} onChange={setRemember} label="Remember on this device" />}
+                  <button type="button" className={`${btn} self-start`} disabled={busy || !pass} onClick={() => void unlock()}>
+                    Unlock sync
+                  </button>
+                </>
+              )}
+              {enc === 'unlocked' && (
+                <button type="button" className={`${ghost} self-start text-pen-red`} disabled={busy} onClick={() => void disable()}>
+                  Turn off encryption
+                </button>
+              )}
+            </div>
+          )}
+          {msg && <p className={note}>{msg}</p>}
+          <p className={note}>
+            Zapier / Make: have them create a plain .txt file in <code className="rounded bg-paper-2 px-1">{folder}{DROPS}/</code>. It becomes a task next time the app opens or gets focus.
+            {provider === 'gdrive' && ' (Google Drive needs the full “drive” scope for this, because files made by Zapier are hidden from this app under the default scope.)'}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
+function CalendarSection({ rt }: { rt: Runtime }) {
+  const s = useSettings();
+  const enc = useEncryption();
+  const [connected, setConnected] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [scope, setScope] = useState<'events' | 'dated'>('dated');
+  useEffect(() => void rt.cloud.isConnected().then(setConnected), [rt]);
+  const feed = s.calendarFeed;
+  const setFeed = (patch: Partial<typeof feed>) => void settings.update({ calendarFeed: { ...feed, ...patch } });
+  const encrypted = enc === 'unlocked' || enc === 'locked';
+  const appName = platform === 'capacitor' ? 'your calendar app (Samsung Calendar, Google Calendar…)' : 'Google Calendar';
+
+  return (
+    <div className={section} data-testid="calendar-settings">
+      <h3 className={h3}>Calendar</h3>
+      <p className={note}>
+        Say or type a time (“dentist tomorrow at 3pm”) and the task gets that time. When something looks like a meeting or appointment:
+      </p>
+      <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="When a task looks like an event" data-testid="calendar-mode">
+        {(
+          [
+            ['ask', 'Ask me'],
+            ['auto', 'Add it automatically'],
+            ['off', 'Never'],
+          ] as const
+        ).map(([v, label]) => (
+          <button key={v} type="button" role="radio" aria-checked={s.calendarMode === v} onClick={() => void settings.update({ calendarMode: v })} className={`min-h-12 rounded-full px-4 text-[15px] ${s.calendarMode === v ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
+            {label}
+          </button>
+        ))}
+      </div>
+      <p className={note}>“Add to calendar” opens {appName} with the event filled in. Events are also tagged “event”, so they appear in the export and feed below.</p>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <select aria-label="What to export" className={`${input} w-auto`} value={scope} onChange={(e) => setScope(e.target.value as 'events' | 'dated')}>
+          <option value="dated">Everything with a date</option>
+          <option value="events">Events only</option>
+        </select>
+        <button type="button" data-testid="export-ics" className={btn} onClick={async () => void exportIcs(tasksFromFiles(await localDb.files.all()), scope)}>
+          Export .ics
+        </button>
+      </div>
+      <p className={note}>An .ics file opens in any calendar: Google Calendar (Settings → Import), Samsung Calendar, Outlook, Apple Calendar.</p>
+
+      {sandbox ? null : !connected ? (
+        <p className={note}>Connect Dropbox or Google Drive (below) to get a live calendar feed that updates on its own.</p>
+      ) : (
+        <div className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="calendar-feed">
+          <Toggle
+            on={feed.enabled}
+            label="Live calendar feed"
+            onChange={(v) => {
+              if (v) setFeed({ enabled: true });
+              else void stopCalendarFeed(rt);
+            }}
+          />
+          <p className={note}>
+            Keeps a calendar.ics file in your {rt.cloud.name} folder with an unlisted link: anyone who has the link can read your dated tasks, so keep it to yourself. Subscribe once and your calendar stays in sync; calendar apps refresh feeds every few hours.
+          </p>
+          {feed.enabled && (
+            <>
+              <select aria-label="What the feed includes" className={`${input} w-auto self-start`} value={feed.scope} onChange={(e) => setFeed({ scope: e.target.value as 'events' | 'dated' })}>
+                <option value="events">Events only</option>
+                <option value="dated">Everything with a date</option>
+              </select>
+              {encrypted && (
+                <>
+                  <p className="text-[14px] text-pen-red">Your sync is encrypted, but a calendar feed has to be readable by your calendar app, so it is plain text.</p>
+                  <Toggle on={feed.allowWhenEncrypted} onChange={(v) => setFeed({ allowWhenEncrypted: v })} label="Publish the feed anyway" />
+                </>
+              )}
+              {feedBlocked() ? null : feed.url ? (
+                <>
+                  <div className="flex gap-2">
+                    <input readOnly aria-label="Feed link" className={input} value={feed.url} onFocus={(e) => e.target.select()} />
+                    <button
+                      type="button"
+                      aria-label="Copy link"
+                      className="grid size-12 shrink-0 place-items-center rounded-lg border border-rule hover:bg-paper-2"
+                      onClick={async () => {
+                        try {
+                          await navigator.clipboard.writeText(feed.url!);
+                          setCopied(true);
+                          setTimeout(() => setCopied(false), 2000);
+                        } catch {
+                          /* select the field instead */
+                        }
+                      }}
+                    >
+                      <Copy {...ICON} size={18} />
+                    </button>
+                  </div>
+                  {copied && <p className={note}>Copied.</p>}
+                  <ol className={`${note} list-decimal pl-5`}>
+                    <li>Google Calendar on a computer: Settings → Add calendar → From URL → paste the link.</li>
+                    <li>Samsung Calendar: it shows Google calendars, so make sure your Google account is added under Calendars.</li>
+                    <li>To stop sharing, turn the feed off: the file and its link are deleted.</li>
+                  </ol>
+                </>
+              ) : (
+                <p className={note}>Creating the feed… (needs a moment after changes)</p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

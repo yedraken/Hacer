@@ -1,0 +1,155 @@
+//! Microphone capture in Rust: the fallback for Ctrl+Shift+V when WebView2's Web Speech API isn't
+//! available. Records 16 kHz mono WAV and hands the bytes to the webview, which sends them to the
+//! user's speech-to-text provider. Audio is never written to disk.
+
+use std::io::Cursor;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+pub const TARGET_RATE: u32 = 16_000;
+const MAX_SECONDS: u64 = 62;
+
+struct Active {
+    stop_tx: mpsc::Sender<()>,
+    handle: JoinHandle<Result<(Vec<f32>, u32), String>>,
+}
+
+#[derive(Default)]
+pub struct Recorder {
+    active: Mutex<Option<Active>>,
+}
+
+impl Recorder {
+    pub fn start(&self) -> Result<(), String> {
+        let mut slot = self.active.lock().unwrap();
+        if slot.is_some() {
+            return Ok(());
+        }
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let handle = std::thread::spawn(move || capture_until(stop_rx, Duration::from_secs(MAX_SECONDS)));
+        *slot = Some(Active { stop_tx, handle });
+        Ok(())
+    }
+
+    pub fn stop(&self) -> Result<Vec<u8>, String> {
+        let active = self.active.lock().unwrap().take().ok_or("Not recording")?;
+        let _ = active.stop_tx.send(());
+        let (samples, rate) = active.handle.join().map_err(|_| "Recording failed".to_string())??;
+        encode_wav(&resample(&samples, rate, TARGET_RATE), TARGET_RATE)
+    }
+
+    pub fn cancel(&self) {
+        if let Some(active) = self.active.lock().unwrap().take() {
+            let _ = active.stop_tx.send(());
+            let _ = active.handle.join();
+        }
+    }
+}
+
+#[tauri::command]
+pub fn native_record_start(rec: tauri::State<'_, Recorder>) -> Result<(), String> {
+    rec.start()
+}
+
+/// Returns raw WAV bytes (an ArrayBuffer in JS), not JSON.
+#[tauri::command]
+pub fn native_record_stop(rec: tauri::State<'_, Recorder>) -> Result<tauri::ipc::Response, String> {
+    Ok(tauri::ipc::Response::new(rec.stop()?))
+}
+
+#[tauri::command]
+pub fn native_record_cancel(rec: tauri::State<'_, Recorder>) {
+    rec.cancel()
+}
+
+/// Opens the default microphone and calls `on_samples(mono_frames, sample_rate)` until `stop_rx` fires
+/// or `max` passes. Runs on the calling thread (cpal streams aren't Send everywhere).
+pub fn stream_mic<F: FnMut(&[f32], u32) + Send + 'static>(stop_rx: mpsc::Receiver<()>, max: Duration, on_samples: F) -> Result<u32, String> {
+    let host = cpal::default_host();
+    let device = host.default_input_device().ok_or("No microphone found")?;
+    let supported = device.default_input_config().map_err(|e| e.to_string())?;
+    let rate = supported.sample_rate().0;
+    let channels = supported.channels() as usize;
+    let config: cpal::StreamConfig = supported.config();
+    let sink = Arc::new(Mutex::new(on_samples));
+    let err_fn = |e| eprintln!("audio stream error: {e}");
+
+    macro_rules! stream_for {
+        ($t:ty, $conv:expr) => {{
+            let sink = sink.clone();
+            let mut mono: Vec<f32> = Vec::with_capacity(4096);
+            device.build_input_stream(
+                &config,
+                move |data: &[$t], _: &cpal::InputCallbackInfo| {
+                    mono.clear();
+                    for frame in data.chunks(channels) {
+                        let sum: f32 = frame.iter().map(|s| $conv(*s)).sum();
+                        mono.push(sum / channels as f32);
+                    }
+                    (sink.lock().unwrap())(&mono, rate);
+                },
+                err_fn,
+                None,
+            )
+        }};
+    }
+
+    let stream = match supported.sample_format() {
+        cpal::SampleFormat::F32 => stream_for!(f32, |s: f32| s),
+        cpal::SampleFormat::I16 => stream_for!(i16, |s: i16| s as f32 / 32768.0),
+        cpal::SampleFormat::U16 => stream_for!(u16, |s: u16| (s as f32 - 32768.0) / 32768.0),
+        other => return Err(format!("Unsupported sample format {other:?}")),
+    }
+    .map_err(|e| e.to_string())?;
+    stream.play().map_err(|e| e.to_string())?;
+    let _ = stop_rx.recv_timeout(max);
+    drop(stream);
+    Ok(rate)
+}
+
+fn capture_until(stop_rx: mpsc::Receiver<()>, max: Duration) -> Result<(Vec<f32>, u32), String> {
+    let buf: Arc<Mutex<Vec<f32>>> = Arc::new(Mutex::new(Vec::new()));
+    let b = buf.clone();
+    let rate = stream_mic(stop_rx, max, move |s, _| b.lock().unwrap().extend_from_slice(s))?;
+    let samples = std::mem::take(&mut *buf.lock().unwrap());
+    Ok((samples, rate))
+}
+
+pub fn resample(input: &[f32], from: u32, to: u32) -> Vec<f32> {
+    if from == to || input.is_empty() {
+        return input.to_vec();
+    }
+    let ratio = from as f64 / to as f64;
+    let out_len = (input.len() as f64 / ratio) as usize;
+    (0..out_len)
+        .map(|i| {
+            let pos = i as f64 * ratio;
+            let idx = pos as usize;
+            let frac = (pos - idx as f64) as f32;
+            let a = input[idx];
+            let b = *input.get(idx + 1).unwrap_or(&a);
+            a + (b - a) * frac
+        })
+        .collect()
+}
+
+pub fn to_i16(samples: &[f32]) -> Vec<i16> {
+    samples.iter().map(|s| (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16).collect()
+}
+
+fn encode_wav(samples: &[f32], rate: u32) -> Result<Vec<u8>, String> {
+    let spec = hound::WavSpec { channels: 1, sample_rate: rate, bits_per_sample: 16, sample_format: hound::SampleFormat::Int };
+    let mut cursor = Cursor::new(Vec::new());
+    {
+        let mut w = hound::WavWriter::new(&mut cursor, spec).map_err(|e| e.to_string())?;
+        for s in to_i16(samples) {
+            w.write_sample(s).map_err(|e| e.to_string())?;
+        }
+        w.finalize().map_err(|e| e.to_string())?;
+    }
+    Ok(cursor.into_inner())
+}

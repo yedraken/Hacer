@@ -1,0 +1,269 @@
+// Mirrors the local file store with the cloud folder, one file per task (spec §1–2).
+// Conflicts use Dropbox revs: an upload names the rev it was based on, so nothing is overwritten
+// silently. When both sides changed, the newer edit wins.
+import { DROPS } from '../core';
+import type { FileStore, KeyValue, LocalFile } from '../storage/repo';
+import { ConflictError, NotFoundError, StorageAuthError, type RemoteEntry, type StorageAdapter } from '../storage/storageAdapter';
+import { LockedError } from './crypto';
+
+/** Transforms file content on its way to/from the cloud (encryption). Identity when off. */
+export interface Codec {
+  encode(plain: string): Promise<string>;
+  decode(remote: string): Promise<string>;
+}
+const PLAIN: Codec = { encode: async (s) => s, decode: async (s) => s };
+
+export type SyncStatus = 'off' | 'syncing' | 'idle' | 'offline' | 'error' | 'locked';
+
+export interface MirrorOptions {
+  adapter: StorageAdapter;
+  files: FileStore;
+  kv: KeyValue;
+  useLongpoll: boolean;
+  /** Called with the text of each claimed drop file (spec §6). Must save it durably before resolving. */
+  onDrop: (text: string, name: string) => Promise<void>;
+  onStatus?: (s: SyncStatus) => void;
+  onFolders?: (folders: string[]) => void;
+  codec?: Codec;
+  /** Runs before each sync; return false to pause (e.g. encrypted and not unlocked yet). */
+  prepare?: () => Promise<boolean>;
+}
+
+const CURSOR_KEY = 'dbx_cursor';
+const FOLDERS_KEY = 'dbx_folders';
+const DEBOUNCE_MS = 3_000;
+const RETRY_MS = [5_000, 15_000, 60_000, 300_000];
+
+const isDrop = (p: string) => p.toLowerCase().startsWith(`/${DROPS.toLowerCase()}/`);
+// Task files plus per-project settings (_project.yaml: parallel/sequential + order).
+const isTask = (p: string) => (p.toLowerCase().endsWith('.md') || p.toLowerCase().endsWith('/_project.yaml')) && !isDrop(p);
+
+export class Mirror {
+  private running = false;
+  private chain: Promise<void> = Promise.resolve();
+  private debounce: ReturnType<typeof setTimeout> | null = null;
+  private retry: ReturnType<typeof setTimeout> | null = null;
+  private retryIndex = 0;
+  private remoteMeta = new Map<string, RemoteEntry>(); // lower path → entry
+  private status: SyncStatus = 'off';
+  private cursor: string | null = null;
+
+  constructor(private o: MirrorOptions) {}
+
+  private get codec(): Codec {
+    return this.o.codec ?? PLAIN;
+  }
+
+  get adapter(): StorageAdapter {
+    return this.o.adapter;
+  }
+
+  get isRunning(): boolean {
+    return this.running;
+  }
+
+  private set(s: SyncStatus) {
+    if (s !== this.status) this.o.onStatus?.((this.status = s));
+  }
+
+  async start(): Promise<void> {
+    if (this.running || !(await this.o.adapter.isConnected())) return;
+    this.running = true;
+    this.cursor = (await this.o.kv.get<string>(CURSOR_KEY)) ?? null;
+    this.o.onFolders?.((await this.o.kv.get<string[]>(FOLDERS_KEY)) ?? []);
+    await this.o.adapter.createFolder(`/${DROPS}`).catch(() => {});
+    await this.sync();
+    if (this.o.useLongpoll) void this.longpoll();
+  }
+
+  stop(): void {
+    this.running = false;
+    if (this.debounce) clearTimeout(this.debounce);
+    if (this.retry) clearTimeout(this.retry);
+    this.set('off');
+  }
+
+  /** Forget the remote cursor (e.g. after signing in to a different account). */
+  async reset(): Promise<void> {
+    this.cursor = null;
+    await this.o.kv.del(CURSOR_KEY);
+  }
+
+  markDirty(): void {
+    if (!this.running) return;
+    if (this.debounce) clearTimeout(this.debounce);
+    this.debounce = setTimeout(() => void this.sync(), DEBOUNCE_MS);
+  }
+
+  /** Pull, push, then process drops. Calls are queued, never concurrent. */
+  sync(): Promise<void> {
+    this.chain = this.chain.then(() => this.cycle()).catch(() => {});
+    return this.chain;
+  }
+
+  private async cycle(): Promise<void> {
+    if (!this.running) return;
+    this.set('syncing');
+    try {
+      if (this.o.prepare && !(await this.o.prepare())) {
+        this.set('locked');
+        return;
+      }
+      const drops = await this.pull();
+      await this.push();
+      for (const d of drops) await this.claimDrop(d);
+      this.retryIndex = 0;
+      this.set('idle');
+    } catch (e) {
+      if (e instanceof StorageAuthError) {
+        this.running = false;
+        this.set('error');
+        return;
+      }
+      if (e instanceof LockedError) {
+        this.set('locked'); // waits for the passphrase; unlocking calls sync()
+        return;
+      }
+      this.set(typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'error');
+      const delay = RETRY_MS[Math.min(this.retryIndex++, RETRY_MS.length - 1)];
+      if (this.retry) clearTimeout(this.retry);
+      this.retry = setTimeout(() => void this.sync(), delay);
+    }
+  }
+
+  private async pull(): Promise<RemoteEntry[]> {
+    const r = await this.o.adapter.list(this.cursor);
+    const local = await this.o.files.all();
+    const byLower = new Map(local.map((f) => [f.path.toLowerCase(), f] as const));
+    const drops: RemoteEntry[] = [];
+
+    if (r.reset) {
+      this.remoteMeta.clear();
+      // Anything we had uploaded that no longer exists remotely was deleted elsewhere.
+      const remote = new Set(r.files.map((f) => f.path.toLowerCase()));
+      for (const f of local) if (f.rev && !f.dirty && !f.deleted && !remote.has(f.path.toLowerCase())) await this.o.files.remove(f.path);
+    }
+
+    for (const lower of r.deleted) {
+      this.remoteMeta.delete(lower);
+      const f = byLower.get(lower);
+      if (!f) continue;
+      if (f.dirty) await this.o.files.put({ ...f, rev: null }); // edited here: re-create remotely
+      else await this.o.files.remove(f.path);
+    }
+
+    for (const e of r.files) {
+      const lower = e.path.toLowerCase();
+      this.remoteMeta.set(lower, e);
+      if (isDrop(e.path)) {
+        if (lower.endsWith('.txt')) drops.push(e);
+        continue;
+      }
+      if (!isTask(e.path)) continue;
+      const f = byLower.get(lower);
+      if (f && f.rev === e.rev) continue;
+      if (f && (f.dirty || f.deleted)) continue; // resolved during push
+      const dl = await this.o.adapter.download(e.path);
+      const content = await this.codec.decode(dl.content);
+      if (f && f.path !== e.path) await this.o.files.remove(f.path); // case-only rename elsewhere
+      await this.o.files.put({ path: e.path, content, rev: dl.rev, dirty: false, deleted: false, mtime: e.serverModified });
+    }
+
+    if (r.folders.length || r.reset) {
+      const prev = r.reset ? [] : ((await this.o.kv.get<string[]>(FOLDERS_KEY)) ?? []);
+      const folders = [...new Set([...prev, ...r.folders.map((p) => p.replace(/^\/+/, ''))])].filter((p) => p && p.toLowerCase() !== DROPS.toLowerCase());
+      await this.o.kv.set(FOLDERS_KEY, folders);
+      this.o.onFolders?.(folders);
+    }
+    this.cursor = r.cursor;
+    await this.o.kv.set(CURSOR_KEY, r.cursor);
+    return drops;
+  }
+
+  private async push(): Promise<void> {
+    const pending = (await this.o.files.all()).filter((f) => f.dirty || f.deleted);
+    for (const f of pending) {
+      if (f.deleted) await this.pushDelete(f);
+      else await this.pushUpload(f);
+    }
+  }
+
+  private async pushDelete(f: LocalFile): Promise<void> {
+    if (!f.rev) return this.o.files.remove(f.path);
+    try {
+      await this.o.adapter.remove(f.path, f.rev);
+      await this.o.files.remove(f.path);
+    } catch (e) {
+      if (e instanceof NotFoundError) return this.o.files.remove(f.path);
+      if (e instanceof ConflictError) {
+        // Edited elsewhere after we deleted: keep their newer version.
+        const dl = await this.o.adapter.download(f.path);
+        return this.o.files.put({ ...f, content: await this.codec.decode(dl.content), rev: dl.rev, dirty: false, deleted: false, mtime: Date.now() });
+      }
+      throw e;
+    }
+  }
+
+  private async pushUpload(f: LocalFile): Promise<void> {
+    const body = await this.codec.encode(f.content);
+    try {
+      const { rev } = await this.o.adapter.upload(f.path, body, f.rev);
+      await this.o.files.put({ ...f, rev, dirty: false });
+    } catch (e) {
+      if (!(e instanceof ConflictError)) throw e;
+      if (!f.rev) {
+        // Another device created a different file with the same name: keep both.
+        const taken = new Set((await this.o.files.all()).map((x) => x.path.toLowerCase()));
+        let n = 2;
+        let alt = f.path.replace(/\.md$/i, ` (${n}).md`);
+        while (taken.has(alt.toLowerCase()) || this.remoteMeta.has(alt.toLowerCase())) alt = f.path.replace(/\.md$/i, ` (${++n}).md`);
+        await this.o.files.remove(f.path);
+        const { rev } = await this.o.adapter.upload(alt, body, null);
+        await this.o.files.put({ ...f, path: alt, rev, dirty: false });
+        // And fetch theirs.
+        const theirs = await this.o.adapter.download(f.path);
+        await this.o.files.put({ path: f.path, content: await this.codec.decode(theirs.content), rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now() });
+        return;
+      }
+      // Both edited the same file: newer edit wins.
+      const theirs = await this.o.adapter.download(f.path);
+      const theirTime = this.remoteMeta.get(f.path.toLowerCase())?.serverModified ?? Date.now();
+      if (f.mtime > theirTime) {
+        const { rev } = await this.o.adapter.upload(f.path, body, theirs.rev);
+        await this.o.files.put({ ...f, rev, dirty: false });
+      } else {
+        await this.o.files.put({ ...f, content: await this.codec.decode(theirs.content), rev: theirs.rev, dirty: false });
+      }
+    }
+  }
+
+  /** Spec §6: read, claim by deleting (only one device wins), then triage into /Inbox/. */
+  private async claimDrop(e: RemoteEntry): Promise<void> {
+    let text: string;
+    try {
+      text = (await this.o.adapter.download(e.path)).content;
+      await this.o.adapter.remove(e.path, e.rev);
+    } catch (err) {
+      if (err instanceof NotFoundError || err instanceof ConflictError) return; // another device took it
+      throw err;
+    }
+    const name = e.path.split('/').pop() ?? 'drop.txt';
+    if (text.trim()) await this.o.onDrop(text.trim(), name);
+  }
+
+  private async longpoll(): Promise<void> {
+    while (this.running) {
+      if (!this.cursor) {
+        await new Promise((r) => setTimeout(r, 5_000));
+        continue;
+      }
+      try {
+        const r = await this.o.adapter.waitForChanges(this.cursor, 90);
+        if (r.changes) await this.sync();
+        if (r.backoffS) await new Promise((res) => setTimeout(res, r.backoffS! * 1000));
+      } catch {
+        await new Promise((r) => setTimeout(r, 30_000));
+      }
+    }
+  }
+}

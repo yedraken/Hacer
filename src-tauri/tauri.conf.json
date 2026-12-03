@@ -1,0 +1,72 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Triage",
+  "version": "0.1.0",
+  "identifier": "app.smarttriage.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:5173",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Smart Triage",
+        "url": "index.html",
+        "width": 1100,
+        "height": 760,
+        "minWidth": 380,
+        "minHeight": 520
+      },
+      {
+        "label": "quickadd",
+        "title": "Quick add",
+        "url": "index.html#/quickadd",
+        "width": 560,
+        "height": 64,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "resizable": false,
+        "skipTaskbar": true,
+        "visible": false,
+        "center": true,
+        "focus": true
+      },
+      {
+        "label": "listening",
+        "title": "Listening",
+        "url": "index.html#/listening",
+        "width": 168,
+        "height": 44,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "resizable": false,
+        "skipTaskbar": true,
+        "visible": false,
+        "focus": false,
+        "transparent": true
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://api.groq.com https://api.deepseek.com https://api.openai.com https://openrouter.ai https://api.mistral.ai https://api.anthropic.com https://api.dropboxapi.com https://content.dropboxapi.com https://notify.dropboxapi.com https://www.googleapis.com https://oauth2.googleapis.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' blob:"
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "msi",
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico"
+    ],
+    "resources": [
+      "resources/vosk-model/**/*"
+    ]
+  }
+}

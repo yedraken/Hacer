@@ -1,0 +1,107 @@
+// Android share target and Quick Settings tile / launcher shortcut (spec §5).
+import { useEffect, useRef, useState } from 'react';
+import { systemNotify } from '../adapters/notify';
+import { chooseEngine, voiceErrorMessage, type SpeechSession } from '../adapters/speech';
+import { captureAndConfirm, finishAndroidCapture, type CaptureRequest } from '../app/nativeBridge';
+import type { Runtime } from '../app/runtime';
+import { isEmptyTranscript } from '../core';
+import { MicButton } from './MicButton';
+
+const engine = chooseEngine();
+
+export function CaptureScreen({ request, rt, onDone }: { request: CaptureRequest; rt: Runtime; onDone: () => void }) {
+  const [phase, setPhase] = useState<'listening' | 'transcribing' | 'saving'>(request.mode === 'voice' ? 'listening' : 'saving');
+  const [interim, setInterim] = useState('');
+  const session = useRef<SpeechSession | null>(null);
+  const finished = useRef(false);
+
+  const finish = async (text: string | null) => {
+    if (finished.current) return;
+    finished.current = true;
+    if (text != null) {
+      if (isEmptyTranscript(text)) await systemNotify("Didn't catch that");
+      else await captureAndConfirm(rt, text, request.mode === 'share' ? 'share' : request.mode === 'text' ? 'hotkey' : 'voice');
+    }
+    onDone();
+    await finishAndroidCapture();
+  };
+
+  const stop = async () => {
+    const s = session.current;
+    session.current = null;
+    if (!s) return;
+    setPhase('transcribing');
+    try {
+      await finish(await s.stop());
+    } catch (e) {
+      await systemNotify(voiceErrorMessage(e));
+      await finish(null);
+    }
+  };
+
+  const [typed, setTyped] = useState('');
+
+  useEffect(() => {
+    if (request.mode === 'text') return; // widget "+": quick-add modal
+    if (request.mode === 'share') {
+      void finish(request.text.slice(0, 4000));
+      return;
+    }
+    let cancelled = false;
+    engine
+      .start(setInterim)
+      .then((s) => {
+        if (cancelled) return s.cancel();
+        session.current = s;
+        s.ended?.then(() => void stop()); // stops by itself after a pause
+      })
+      .catch(async (e) => {
+        await systemNotify(voiceErrorMessage(e));
+        await finish(null);
+      });
+    return () => {
+      cancelled = true;
+      session.current?.cancel();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
+    <div className="fixed inset-0 flex flex-col justify-end bg-black/40">
+      <div className="paper rounded-t-3xl p-6 pb-10 text-center">
+        {request.mode === 'text' ? (
+          <form
+            className="flex flex-col gap-3 text-left"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void finish(typed.trim() ? typed : null);
+            }}
+          >
+            <label className="font-hand text-[26px] text-ink" htmlFor="quick-text">
+              Quick add
+            </label>
+            <input id="quick-text" autoFocus enterKeyHint="done" className="min-h-12 rounded-xl border-2 border-ink bg-card px-4 text-[16px] text-ink focus:outline-none" placeholder="Create a budget due tomorrow #finance" value={typed} onChange={(e) => setTyped(e.target.value)} />
+            <div className="flex justify-end gap-2">
+              <button type="button" className="min-h-12 px-4 text-[15px] text-ink-soft" onClick={() => void finish(null)}>
+                Cancel
+              </button>
+              <button type="submit" className="min-h-12 rounded-lg bg-ink px-5 text-[15px] font-medium text-paper">
+                Add
+              </button>
+            </div>
+          </form>
+        ) : request.mode === 'share' ? (
+          <p className="font-hand text-[26px] text-ink">Writing it down…</p>
+        ) : (
+          <div className="flex flex-col items-center gap-4">
+            <p className="min-h-8 text-[18px] text-ink">{phase === 'transcribing' ? 'Writing it down…' : interim || 'Listening…'}</p>
+            <MicButton state={phase === 'listening' ? 'listening' : 'transcribing'} elapsed={0} size="lg" onPress={() => {}} onRelease={() => void stop()} />
+            <button type="button" className="min-h-12 px-4 text-[15px] text-ink-soft" onClick={() => (session.current?.cancel(), void finish(null))}>
+              Cancel
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

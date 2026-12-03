@@ -1,0 +1,36 @@
+// Remote file storage contract. Dropbox today; Google Drive could implement it later.
+export interface RemoteEntry {
+  path: string; // display-cased path relative to the app root, e.g. "/Inbox/Call Dave.md"
+  rev: string;
+  serverModified: number; // epoch ms
+}
+
+export interface ListResult {
+  files: RemoteEntry[];
+  deleted: string[]; // lower-cased paths removed since the cursor
+  folders: string[];
+  cursor: string;
+  reset: boolean; // true when this is a full listing (no cursor, or cursor expired)
+}
+
+export interface StorageAdapter {
+  readonly name: string;
+  isConnected(): Promise<boolean>;
+  /** Full listing when cursor is null, otherwise changes since the cursor. Recursive. */
+  list(cursor: string | null): Promise<ListResult>;
+  download(path: string): Promise<{ content: string; rev: string }>;
+  /** rev = expected current remote rev (null = must not exist). Throws ConflictError on mismatch. */
+  upload(path: string, content: string, rev: string | null): Promise<{ rev: string }>;
+  /** Throws NotFoundError if already gone. */
+  remove(path: string, rev?: string | null): Promise<void>;
+  createFolder(path: string): Promise<void>;
+  waitForChanges(cursor: string, timeoutS: number): Promise<{ changes: boolean; backoffS?: number }>;
+  disconnect(): Promise<void>;
+  /** A public, read-only https link to a file (used for the calendar feed). */
+  publicLink?(path: string): Promise<string>;
+}
+
+export class StorageAuthError extends Error {}
+export class StorageOfflineError extends Error {}
+export class ConflictError extends Error {}
+export class NotFoundError extends Error {}
