@@ -288,7 +288,7 @@ export class TaskService {
     // A time with no date means today ("call Sam at 3pm"); a repeat with no date starts at its first day.
     let due = parsed.due_date ?? (parsed.time ? todayStr() : null);
     if (!due && parsed.recurrence) due = firstOn(parsed.recurrence, new Date());
-    const event = looksLikeEvent(c.raw, { time: parsed.time, due_date: due }) || (offlineEvent && !!due && !!parsed.time);
+    const event = !parsed.subjectDate && (looksLikeEvent(c.raw, { time: parsed.time, due_date: due }) || (offlineEvent && !!due && !!parsed.time));
     t.due_date = event || parsed.someday ? due : await this.fitToday(due, t.title);
     t.due_time = parsed.time;
     t.recurrence = parsed.recurrence;

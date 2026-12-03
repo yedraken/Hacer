@@ -18,7 +18,8 @@ const WITH_SOCIAL = /\b(lunch|dinner|coffee|drinks|catch ?up|meeting|call|chat)\
  * Does this capture look like something that happens at a time (a meeting, an appointment)
  * rather than a to-do? A time of day plus a date is a strong signal; event words help.
  */
-export function looksLikeEvent(raw: string, parsed: Pick<Parsed, 'time' | 'due_date'>): boolean {
+export function looksLikeEvent(raw: string, parsed: Pick<Parsed, 'time' | 'due_date'> & { subjectDate?: string | null }): boolean {
+  if (parsed.subjectDate !== undefined && parsed.subjectDate !== null) return false; // a message about an event isn't the event
   const words = new Set(tokenize(raw));
   const eventWord = EVENT_WORDS.some((w) => words.has(w)) || WITH_SOCIAL.test(raw);
   if (parsed.time && (parsed.due_date || eventWord)) return true;

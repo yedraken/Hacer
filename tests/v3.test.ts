@@ -72,6 +72,21 @@ describe('dates (§3.3)', () => {
   });
 });
 
+describe('dates that belong to the subject of a message', () => {
+  it('message about driving lessons on Monday is a task for today, not Monday', () => {
+    const r = p('message about driving lessons that are happening on monday');
+    expect(r.due_date).toBe('2026-12-03');
+    expect(r.subjectDate).toBe('2026-12-07');
+    expect(r.title).toBe('message about driving lessons that are happening on monday');
+    const t = p('text the instructor about the driving lesson monday at 3pm');
+    expect(t.time).toBe(null);
+    expect(t.title.includes('monday at 3pm')).toBe(true);
+    expect(p('email Sam tomorrow about the meeting on Friday').due_date).toBe('2026-12-04');
+    expect(p('driving lesson monday 3pm').due_date).toBe('2026-12-07');
+    expect(p('call mum about dinner').due_date).toBe(null);
+  });
+});
+
 describe('offline classifier (§3.2)', () => {
   it('guesses', () => {
     expect(classifyOffline('meeting with Sam').event).toBe(true);

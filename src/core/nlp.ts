@@ -37,7 +37,16 @@ export interface Parsed {
   someday: boolean;
   /** Words guessed fuzzily or from shorthand ("tmmr" → "tomorrow"), shown in the live preview. */
   guesses: Guess[];
+  /**
+   * "Message Sam about driving lessons on Monday": the date belongs to what the message is about,
+   * not to the task. It stays in the title, the task is due today, and it isn't an event.
+   */
+  subjectDate: string | null;
 }
+
+// Verbs whose "about …" part is the subject of a message, not when to do it.
+const TALK = /^\s*(?:remind me to\s+|i need to\s+|need to\s+)?(?:message|msg|text|txt|email|e-mail|mail|call|ring|phone|ping|dm|whatsapp|tell|ask|remind|reply to|respond to|write to|contact|chase|follow up with|check with|speak to|talk to|let)\b/i;
+const SUBJECT = /\s(?:about|regarding|re:?|concerning|that|to say|saying)\s/i;
 
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const DAY_RE = '(sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?)';
@@ -237,6 +246,22 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     return ' ';
   });
 
+  // "Text the instructor about the lesson on Monday at 3pm": hide the subject from date/time parsing.
+  let subject: string | null = null;
+  let subjectDate: string | null = null;
+  if (TALK.test(input)) {
+    const m = SUBJECT.exec(s);
+    if (m) {
+      subject = s.slice(m.index);
+      const sp = parseQuickAdd(subject.replace(/^\s*(?:about|regarding|re:?|concerning|that|to say|saying)\s/i, ' '), now, locale);
+      // "Call Dave about the invoice today": a bare today/tomorrow at the end is when to call.
+      const whenToAct = /\b(today|tonight|tomorrow|this evening|asap)\s*[.!]?\s*$/i.test(subject) && !/\b(?:on|is|are|was|happening|starts?|at)\s+(today|tonight|tomorrow)\b/i.test(subject);
+      subjectDate = whenToAct ? null : sp.due_date;
+      if (!whenToAct && (subjectDate || sp.time)) s = s.slice(0, m.index) + ' \u0001 ';
+      else subject = null;
+    }
+  }
+
   // Reminders (A20): "remind me 30m before", "remind me at 5pm", "remind me to …".
   s = s.replace(/\s(?:and\s+)?remind(?:\s+me)?\s+(\d{1,3})\s?(m|min|mins|minutes|h|hr|hrs|hours?)\s+(?:before|early)\b/i, (_, n: string, u: string) => {
     reminder = `-${u.toLowerCase().startsWith('h') ? +n * 60 : +n}m`;
@@ -347,6 +372,11 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     }
 
   if (duration && !minutes) minutes = roundMinutes(duration);
+  if (subject) {
+    s = s.replace('\u0001', subject.trim());
+    // The message itself is a quick job for now (or for whenever you said: "tomorrow").
+    if (!due) due = ymd(now);
+  }
   if (wantsReminder && !reminder) reminder = '0';
 
   const title = s
@@ -373,6 +403,7 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     energy,
     someday,
     guesses,
+    subjectDate,
   };
 }
 
