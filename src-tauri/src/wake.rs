@@ -65,6 +65,7 @@ pub fn wake_start(app: AppHandle, phrase: String, background: bool) -> Result<()
             None => return emit(&app2, "wake-error", serde_json::json!({ "message": "Couldn't start the catchphrase listener" })),
         };
         let mut full: Option<(Recognizer, Instant)> = None;
+        let app_err = app2.clone(); // app2 moves into the audio callback below
         let app3 = app2.clone();
         let phrase2 = phrase.clone();
         // Background off: only listen while the main window is visible.
@@ -109,7 +110,7 @@ pub fn wake_start(app: AppHandle, phrase: String, background: bool) -> Result<()
             }
         });
         if let Err(e) = result {
-            emit(&app2, "wake-error", serde_json::json!({ "message": e }));
+            emit(&app_err, "wake-error", serde_json::json!({ "message": e }));
         }
     });
     *slot = Some(Running { stop_tx, handle });

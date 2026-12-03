@@ -56,6 +56,20 @@ if (existsSync(rootGradlePath)) {
     );
     writeFileSync(rootGradlePath, rg);
   }
+  // Some plugins (send-intent) compile against an older SDK than their dependencies need.
+  if (!rg.includes('forceCompileSdk')) {
+    rg += `
+// forceCompileSdk: every Android library module compiles against the app's SDK.
+subprojects { sub ->
+    sub.afterEvaluate {
+        if (sub.plugins.hasPlugin('com.android.library')) {
+            sub.android.compileSdk = rootProject.ext.has('compileSdkVersion') ? rootProject.ext.compileSdkVersion : 36
+        }
+    }
+}
+`;
+    writeFileSync(rootGradlePath, rg);
+  }
 }
 if (!existsSync(join(app, 'assets', 'model-en-us'))) {
   console.warn('Note: put the unzipped Vosk model in android/app/src/main/assets/model-en-us (see README) for the catchphrase.');
