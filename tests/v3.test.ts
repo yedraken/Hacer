@@ -195,3 +195,62 @@ describe('notes, history, share, templates', () => {
     expect(tasks[0].notes).toBe('');
   });
 });
+
+import { looksLikeEvent, normalizeSpoken } from '../src/core';
+
+describe('more edge cases', () => {
+  // NOW = Thu 3 Dec 2026, 10:00
+  it('booking and arranging: the date is what it is for', () => {
+    const r = p('book a table for Friday 7pm');
+    expect(r.due_date).toBe('2026-12-03');
+    expect(r.subjectDate).toBe('2026-12-04');
+    expect(r.title).toBe('book a table for Friday 7pm');
+  });
+  it('possessive dates describe the subject', () => {
+    const r = p("prepare for tomorrow's meeting");
+    expect(r.due_date).toBe('2026-12-03');
+    expect(r.title).toBe("prepare for tomorrow's meeting");
+  });
+  it('prep for an event is a deadline, not the event', () => {
+    const r = p('prepare slides for the meeting friday 10am');
+    expect(looksLikeEvent('prepare slides for the meeting friday 10am', r)).toBe(false);
+    expect(r.due_date).toBe('2026-12-04');
+  });
+  it('the Nth, weekend, fortnight, next month', () => {
+    expect(p('pay rent on the 1st').due_date).toBe('2027-01-01');
+    expect(p('invoice by the 15th').due_date).toBe('2026-12-15');
+    expect(p('clean the car this weekend').due_date).toBe('2026-12-05');
+    expect(p('clean the car next weekend').due_date).toBe('2026-12-12');
+    expect(p('dentist checkup in a fortnight').due_date).toBe('2026-12-17');
+    expect(p('review budget next month').due_date).toBe('2027-01-01');
+  });
+  it('times: 1700, half past, lunchtime, end of day, past times move to tomorrow', () => {
+    expect(p('call bank at 1700').time).toBe('17:00');
+    expect(p('pick up kids at half past 3').time).toBe('15:30');
+    expect(p('standup quarter to 10 tomorrow').time).toBe('09:45');
+    const l = p('ring Ana at lunchtime');
+    expect(l.time).toBe('12:30');
+    expect(l.approxTime).toBe(true);
+    expect(p('send the report end of day').due_date).toBe('2026-12-03');
+    expect(p('send the report eod').time).toBe('17:00');
+    expect(p('call Sam at 9am').due_date).toBe('2026-12-04'); // 09:00 already passed at 10:00
+    expect(p('Lunch with Ana Friday').title).toBe('Lunch with Ana');
+    expect(p('call Sam at 11am').due_date).toBe('2026-12-03');
+  });
+  it('repeats: every other Tuesday, Mondays, weekends', () => {
+    const r = p('bins every other tuesday');
+    expect(r.recurrence).toBe('every:2w');
+    expect(r.due_date).toBe('2026-12-08');
+    expect(p('gym on mondays and thursdays').recurrence).toBe('weekly:mon,thu');
+    expect(p('long run every weekend').recurrence).toBe('weekly:sat,sun');
+  });
+  it('spoken numbers from the offline voice engine', () => {
+    expect(normalizeSpoken('meeting tomorrow at four thirty p m')).toBe('meeting tomorrow at 4:30pm');
+    expect(p(normalizeSpoken('meeting tomorrow at four thirty p m')).time).toBe('16:30');
+    expect(p(normalizeSpoken('call mum at seven')).time).toBe('19:00');
+    expect(p(normalizeSpoken('meeting at four thirty')).time).toBe('16:30');
+    expect(p(normalizeSpoken('dentist december third at ten am')).due_date).toBe('2026-12-03');
+    expect(p(normalizeSpoken('pay rent on the first of january')).due_date).toBe('2027-01-01');
+    expect(normalizeSpoken('buy two apples')).toBe('buy two apples');
+  });
+});

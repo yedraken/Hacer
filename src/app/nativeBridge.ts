@@ -1,7 +1,7 @@
 // Hooks that only exist on native platforms (spec §5).
 import { systemNotify } from '../adapters/notify';
 import { platform } from '../adapters/platform';
-import { webSpeechEngine, type SpeechSession } from '../adapters/speech';
+import type { SpeechSession } from '../adapters/speech';
 import { isDeepWork, isQuickWin, lockedTasks, nextOneThing, normalizeSpoken, todayStr, topQuickWins, widgetSnapshot, type Task } from '../core';
 import { localDb } from '../storage/db';
 import type { Runtime } from './runtime';
@@ -22,37 +22,27 @@ export async function initTauriMain(rt: Runtime): Promise<void> {
   if (platform !== 'tauri') return;
   const [{ listen }, { invoke }] = await Promise.all([import('@tauri-apps/api/event'), import('@tauri-apps/api/core')]);
 
-  // Spec §5: while Ctrl+Shift+V is held, capture with the Web Speech API. If WebView2 can't run
-  // it, fall back to the Rust recorder + your speech-to-text provider.
-  let web: Promise<SpeechSession | null> | null = null;
-  let native = false;
+  // Spec §5: while Ctrl+Shift+V is held, record (Rust) and turn it into text on this PC (Vosk).
+  const { windowsEngine } = await import('../adapters/speech');
+  let pending: Promise<SpeechSession | null> | null = null;
   await listen<{ state: 'pressed' | 'released'; heldMs: number }>('voice-hold', async ({ payload }) => {
     if (payload.state === 'pressed') {
-      native = false;
-      web = webSpeechEngine.start().catch(async () => {
-        native = true;
-        await invoke('native_record_start').catch((e) => systemNotify(String(e)));
+      pending = windowsEngine.start().catch((e) => {
+        void import('../adapters/speech').then(({ voiceErrorMessage }) => systemNotify(voiceErrorMessage(e)));
         return null;
       });
       return;
     }
-    const pending = web;
-    web = null;
-    if (!pending) return;
-    const session = await pending;
+    const p = pending;
+    pending = null;
+    const session = p ? await p : null;
+    if (!session) return;
     if (payload.heldMs < 400) {
-      session?.cancel();
-      if (native) await invoke('native_record_cancel').catch(() => {});
+      session.cancel();
       return void systemNotify('Hold to talk');
     }
     try {
-      let text = '';
-      if (session) text = await session.stop();
-      else if (native) {
-        const wav = await invoke<ArrayBuffer>('native_record_stop');
-        const { transcribe } = await import('../ai/llm');
-        text = await transcribe(new Blob([wav], { type: 'audio/wav' }), 'voice.wav', settings.get().ai);
-      }
+      const text = await session.stop();
       if (!text.trim()) return void systemNotify("Didn't catch that");
       await captureAndConfirm(rt, text, 'voice');
     } catch (e) {

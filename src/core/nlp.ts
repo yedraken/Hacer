@@ -47,6 +47,9 @@ export interface Parsed {
 // Verbs whose "about …" part is the subject of a message, not when to do it.
 const TALK = /^\s*(?:remind me to\s+|i need to\s+|need to\s+)?(?:message|msg|text|txt|email|e-mail|mail|call|ring|phone|ping|dm|whatsapp|tell|ask|remind|reply to|respond to|write to|contact|chase|follow up with|check with|speak to|talk to|let)\b/i;
 const SUBJECT = /\s(?:about|regarding|re:?|concerning|that|to say|saying)\s/i;
+// "Book a table for Friday 7pm": the booking is today; Friday is when the booking is for.
+const ARRANGE = /^\s*(?:remind me to\s+|need to\s+)?(?:book|reserve|order|buy tickets?|get tickets?|rsvp|confirm|cancel|reschedule|rearrange|arrange|organi[sz]e|schedule|sort out)\b/i;
+const FOR = /\s(?:for|about|regarding)\s/i;
 
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const DAY_RE = '(sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?)';
@@ -84,7 +87,15 @@ function rules(dayFirst: boolean): Rule[] {
         const k = words[m[1].toLowerCase()] ?? +m[1];
         return addDays(n, /week/i.test(m[2]) ? k * 7 : k);
       } },
+    { re: new RegExp(`${LEAD}\\bin a fortnight\\b`, 'i'), date: (_, n) => addDays(n, 14) },
+    { re: new RegExp(`${LEAD}\\b(?:the )?end of next week\\b`, 'i'), date: (_, n) => addDays(n, ((8 - n.getDay()) % 7 || 7) + 4) },
     { re: new RegExp(`${LEAD}\\bnext week\\b`, 'i'), date: (_, n) => addDays(n, ((8 - n.getDay()) % 7) || 7) },
+    { re: new RegExp(`${LEAD}\\bnext month\\b`, 'i'), date: (_, n) => new Date(n.getFullYear(), n.getMonth() + 1, 1) },
+    { re: new RegExp(`${LEAD}\\b(this |next |at the )?weekend\\b`, 'i'), date: (m, n) => {
+        const toSat = (6 - n.getDay() + 7) % 7; // Saturday; on Sunday "this weekend" is today
+        const base = n.getDay() === 0 ? 0 : toSat;
+        return addDays(n, base + (m[1]?.trim().toLowerCase() === 'next' ? 7 : 0));
+      } },
     { re: new RegExp(`${LEAD}\\b(?:the )?end of (?:the |this )?week\\b`, 'i'), date: (_, n) => addDays(n, (5 - n.getDay() + 7) % 7) },
     { re: new RegExp(`${LEAD}\\b(?:the )?end of (?:the |this )?month\\b`, 'i'), date: (_, n) => new Date(n.getFullYear(), n.getMonth() + 1, 0) },
     { re: new RegExp(`${LEAD}\\b(next|this)?\\s?${DAY_RE}\\b`, 'i'), date: (m, n) => {
@@ -104,6 +115,16 @@ function rules(dayFirst: boolean): Rule[] {
         const y = m[3] ? (m[3].length === 2 ? 2000 + +m[3] : +m[3]) : null;
         return dayFirst ? dateFrom(y, b - 1, a, n) : dateFrom(y, a - 1, b, n);
       } },
+    // "on the 1st", "by the 15th": the next time that day of the month comes round.
+    { re: new RegExp(`${LEAD}\\b(?:on )?the (\\d{1,2})(?:st|nd|rd|th)\\b`, 'i'), date: (m, n) => {
+        const d = +m[1];
+        if (d < 1 || d > 31) return null;
+        for (let k = 0; k < 13; k++) {
+          const x = new Date(n.getFullYear(), n.getMonth() + k, d);
+          if (x.getDate() === d && x >= new Date(n.getFullYear(), n.getMonth(), n.getDate())) return x;
+        }
+        return null;
+      } },
   ];
 }
 
@@ -116,7 +137,7 @@ function roundMinutes(n: number): Minutes {
 const ALIASES: Record<string, string> = {
   tmr: 'tomorrow', tmrw: 'tomorrow', tmmr: 'tomorrow', tmoz: 'tomorrow', tomoz: 'tomorrow', '2moro': 'tomorrow', '2mrw': 'tomorrow',
   '2morrow': 'tomorrow', tomrw: 'tomorrow', tommorow: 'tomorrow', tommorrow: 'tomorrow', tomorow: 'tomorrow', tmorrow: 'tomorrow', tomoro: 'tomorrow',
-  tdy: 'today', '2day': 'today', tonite: 'tonight', '2nite': 'tonight', eod: 'today', eow: 'end of week',
+  tdy: 'today', '2day': 'today', tonite: 'tonight', '2nite': 'tonight', eod: 'end of day', cob: 'end of day', eow: 'end of week',
 };
 const FUZZY_TARGETS = ['today', 'tomorrow', 'tonight', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const FUZZY_MONTHS = ['january', 'february', 'march', 'april', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
@@ -163,8 +184,16 @@ function fixDateWords(s: string, guesses: Guess[]): string {
 
 const DAY_WORD = '(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day|nesday|sday|rsday|urday)?s?';
 
-function parseRepeat(s: string): { s: string; rec: string | null; timeHint: string | null } {
+function parseRepeat(s: string): { s: string; rec: string | null; timeHint: string | null; firstDay: number | null } {
+  const other = new RegExp(`\\s(?:every|each)\\s+other\\s+(${DAY_WORD})\\b`, 'i').exec(s);
+  if (other) {
+    const day = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(other[1].slice(0, 3).toLowerCase());
+    return { s: s.slice(0, other.index) + ' ' + s.slice(other.index + other[0].length), rec: 'every:2w', timeHint: null, firstDay: day };
+  }
   const rules: [RegExp, (m: RegExpExecArray) => string][] = [
+    [/\s(?:every|each)\s+weekend\b|\son\s+weekends\b/i, () => 'weekly:sat,sun'],
+    // "gym on Mondays", "Tuesdays and Thursdays": plural days mean every week.
+    [/\s(?:on\s+)?((?:mon|tues|wednes|thurs|fri|satur|sun)days(?:\s*(?:,|and|&)\s*(?:mon|tues|wednes|thurs|fri|satur|sun)days)*)\b/i, (m) => `weekly:${m[1].toLowerCase().split(/\s*(?:,|and|&)\s*/).map((d) => d.slice(0, 3)).join(',')}`],
     [/\s(?:every|each)\s+other\s+day\b/i, () => 'every:2d'],
     [/\s(?:every|each)\s+other\s+week\b|\sfortnightly\b/i, () => 'every:2w'],
     [/\s(?:every|each)\s+weekdays?\b|\son\s+weekdays\b|\sweekdays(?=\s*$|\s+at\b)/i, () => 'weekdays'],
@@ -182,12 +211,21 @@ function parseRepeat(s: string): { s: string; rec: string | null; timeHint: stri
     if (!m) continue;
     const part = /(morning|afternoon|evening|night)/i.exec(m[0])?.[1]?.toLowerCase() ?? null;
     const hint = part ? PART_TIME[part === 'night' ? 'tonight' : part] : null;
-    return { s: s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length), rec: rec(m), timeHint: hint };
+    return { s: s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length), rec: rec(m), timeHint: hint, firstDay: null };
   }
-  return { s, rec: null, timeHint: null };
+  return { s, rec: null, timeHint: null, firstDay: null };
 }
 
 const PART_TIME: Record<string, string> = { morning: '09:00', afternoon: '14:00', evening: '18:00', tonight: '20:00' };
+// Loose times: shown as "about" in the preview.
+const LOOSE: [RegExp, string, boolean][] = [
+  [/\s(?:at\s+lunch(?:\s?time)?|(?:at\s+)?lunchtime|over lunch)\b/i, '12:30', false],
+  [/\s(?:first thing(?: in the morning)?)\b/i, '09:00', false],
+  [/\s(?:after work)\b/i, '18:00', false],
+  [/\s(?:by\s+)?(?:the\s+)?end of (?:the\s+)?(?:work\s?)?day\b/i, '17:00', true],
+  [/\s(?:at\s+)?midnight\b/i, '23:59', false],
+];
+const HOUR_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
 const WORD_NUM: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, half: 0.5 };
 const hm = (h: number, m: number) => `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 
@@ -249,8 +287,9 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
   // "Text the instructor about the lesson on Monday at 3pm": hide the subject from date/time parsing.
   let subject: string | null = null;
   let subjectDate: string | null = null;
-  if (TALK.test(input)) {
-    const m = SUBJECT.exec(s);
+  const talk = TALK.test(input);
+  if (talk || ARRANGE.test(input)) {
+    const m = (talk ? SUBJECT : FOR).exec(s);
     if (m) {
       subject = s.slice(m.index);
       const sp = parseQuickAdd(subject.replace(/^\s*(?:about|regarding|re:?|concerning|that|to say|saying)\s/i, ' '), now, locale);
@@ -271,10 +310,22 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
   s = s.replace(/\s(?:and\s+)?remind\s+me(?!\s+to\b)/i, () => ((wantsReminder = true), ' '));
   if (/^\s*remind\s+me\s+to\b/i.test(s)) wantsReminder = true;
 
+  // "Prepare for tomorrow's meeting": a possessive date describes the subject; the task is for today.
+  const possessive = new RegExp(`\\b(today|tomorrow|tonight|${DAY_RE.slice(1, -1)})['’]s\\b`, 'i').exec(s);
+  if (possessive && !subject) {
+    const sp = parseQuickAdd(possessive[1], now, locale);
+    if (sp.due_date) {
+      subjectDate = sp.due_date;
+      subject = possessive[0];
+      s = s.slice(0, possessive.index) + '\u0001' + s.slice(possessive.index + possessive[0].length);
+    }
+  }
+
   // Repeats.
   const rep = parseRepeat(s);
   s = rep.s;
   const recurrence = rep.rec;
+  if (rep.firstDay !== null) due = ymd(addDays(now, (rep.firstDay - now.getDay() + 7) % 7));
 
   // "for 1h", "for 30 min", "for 2 hours"
   s = s.replace(/\sfor\s+(\d+(?:\.\d+)?|an?|one|two|three|half an?)\s*(m|min|mins|minutes|h|hr|hrs|hours?)\b/i, (_, n: string, u: string) => {
@@ -316,6 +367,29 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     }
   }
 
+  // "at 1700", "half past 3", "quarter to 5"
+  if (!time) {
+    const mil = /\s(?:at|by|from)\s+([01]\d|2[0-3])([0-5]\d)(?:\s?h(?:rs)?)?(?=\s|$|[,.])/i.exec(s);
+    const half = /\s(?:at\s+)?(half|quarter)\s+(past|to)\s+(\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:\s?(am|pm))?\b/i.exec(s);
+    if (mil) {
+      time = hm(+mil[1], +mil[2]);
+      s = s.slice(0, mil.index) + ' ' + s.slice(mil.index + mil[0].length);
+    } else if (half) {
+      let h = HOUR_WORDS[half[3].toLowerCase()] ?? +half[3];
+      let m = half[1].toLowerCase() === 'half' ? 30 : 15;
+      if (half[2].toLowerCase() === 'to') {
+        h = h - 1 || 12;
+        m = 60 - m;
+      }
+      if (half[4]?.toLowerCase() === 'pm' && h < 12) h += 12;
+      else if (!half[4] && h >= 1 && h <= 7) h += 12;
+      if (h < 24) {
+        time = hm(h, m);
+        s = s.slice(0, half.index) + ' ' + s.slice(half.index + half[0].length);
+      }
+    }
+  }
+
   // Time of day: "at 3pm", "3:30pm", "at 15:00", "noon", "midday". A bare number is never a time.
   if (!time) {
     const timeRe = /\s(?:at\s+|@\s*)?(?:(\d{1,2})(?::(\d{2}))?\s?(am|pm)|(\d{1,2})[:.](\d{2})|(noon|midday))(?=\s|$|[,.])/i;
@@ -341,6 +415,18 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
       }
     }
   }
+
+  // Loose times: lunchtime, first thing, after work, end of day, midnight.
+  if (!time)
+    for (const [re, t, today] of LOOSE) {
+      const m = re.exec(s);
+      if (!m) continue;
+      time = t;
+      approxTime = true;
+      if (today && !due) due = ymd(now);
+      s = s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length);
+      break;
+    }
 
   // Parts of the day, only next to a date word ("tomorrow morning") or as "this evening" / "tonight".
   if (!time) {
@@ -371,6 +457,12 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
       break;
     }
 
+  // A time with no date: today, or tomorrow if that time has already gone ("call Sam at 9am" at 9pm).
+  if (time && !due && !recurrence) {
+    const [h, m] = time.split(':').map(Number);
+    const at = new Date(now.getFullYear(), now.getMonth(), now.getDate(), h, m);
+    due = ymd(at.getTime() < now.getTime() - 30 * 60_000 ? addDays(now, 1) : now);
+  }
   if (duration && !minutes) minutes = roundMinutes(duration);
   if (subject) {
     s = s.replace('\u0001', subject.trim());
@@ -416,8 +508,44 @@ export function guessLabel(g: Guess): string {
  * Spoken input → quick-add grammar: "hashtag finance" → "#finance", "at dave" stays text
  * (too ambiguous), "plus work" → "+Work" only when said as "project work".
  */
-export function normalizeSpoken(text: string): string {
+const NUM: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
+const MIN_WORDS: Record<string, number> = { 'oh five': 5, 'o five': 5, ten: 10, fifteen: 15, twenty: 20, 'twenty five': 25, 'twenty-five': 25, thirty: 30, 'thirty five': 35, 'thirty-five': 35, forty: 40, 'forty five': 45, 'forty-five': 45, fifty: 50, 'fifty five': 55, 'fifty-five': 55 };
+const ORD: Record<string, number> = {
+  first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10, eleventh: 11, twelfth: 12, thirteenth: 13, fourteenth: 14, fifteenth: 15,
+  sixteenth: 16, seventeenth: 17, eighteenth: 18, nineteenth: 19, twentieth: 20, 'twenty first': 21, 'twenty second': 22, 'twenty third': 23, 'twenty fourth': 24, 'twenty fifth': 25,
+  'twenty sixth': 26, 'twenty seventh': 27, 'twenty eighth': 28, 'twenty ninth': 29, thirtieth: 30, 'thirty first': 31,
+};
+const sfx = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'}`;
+const MONTH_WORDS = 'january|february|march|april|may|june|july|august|september|october|november|december';
+
+/**
+ * Speech engines (especially the offline one) write numbers as words: "meeting at four thirty p m",
+ * "dentist december third". Turn times and dates into the digits the parser reads.
+ */
+export function spokenNumbers(text: string): string {
+  const hour = Object.keys(NUM).join('|');
+  const mins = Object.keys(MIN_WORDS).sort((a, b) => b.length - a.length).join('|');
+  const ords = Object.keys(ORD).sort((a, b) => b.length - a.length).join('|');
   return text
+    .replace(/\b([ap])\.?\s?m\b\.?/gi, (_, x: string) => `${x.toLowerCase()}m`)
+    .replace(/\bo'?\s?clock\b/gi, "o'clock")
+    // "at four thirty pm", "four o'clock", "by ten am", "half past four" keeps words for the parser
+    .replace(new RegExp(`\\b(at|by|from|until|till|to|around|about)\\s+(${hour})(?:\\s+(${mins}))?(?:\\s+(am|pm|o'clock))?\\b`, 'gi'), (_, pre: string, h: string, m?: string, ap?: string) => {
+      let hh = NUM[h.toLowerCase()];
+      const mm = m ? MIN_WORDS[m.toLowerCase()] : 0;
+      const suffix = ap && ap.toLowerCase() !== "o'clock" ? ap.toLowerCase() : '';
+      if (suffix) return `${pre} ${hh}${mm ? `:${String(mm).padStart(2, '0')}` : ''}${suffix}`;
+      if (hh >= 1 && hh <= 7) hh += 12; // "at four thirty" means the afternoon, like "at 4"
+      return `${pre} ${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
+    })
+    .replace(new RegExp(`\\b(${hour})(?:\\s+(${mins}))?\\s+(am|pm)\\b`, 'gi'), (_, h: string, m: string | undefined, ap: string) => `${NUM[h.toLowerCase()]}${m ? `:${String(MIN_WORDS[m.toLowerCase()]).padStart(2, '0')}` : ''}${ap.toLowerCase()}`)
+    // dates: "december third", "the third of december"
+    .replace(new RegExp(`\\b(${MONTH_WORDS})\\s+(?:the\\s+)?(${ords})\\b`, 'gi'), (_, mo: string, o: string) => `${mo} ${sfx(ORD[o.toLowerCase()])}`)
+    .replace(new RegExp(`\\bthe\\s+(${ords})(?=\\s+of\\s+(?:${MONTH_WORDS})|\\s*$|\\s+(?:at|by|for)\\b)`, 'gi'), (_, o: string) => `the ${sfx(ORD[o.toLowerCase()])}`);
+}
+
+export function normalizeSpoken(text: string): string {
+  return spokenNumbers(text)
     .replace(/\bhash\s?tag\s+([\p{L}\p{N}_-]+)/giu, (_, t: string) => `#${t.toLowerCase()}`)
     .replace(/\bproject\s+([\p{L}\p{N}_-]+)\s*$/iu, (_, p: string) => `+${p[0].toUpperCase()}${p.slice(1)}`)
     .replace(/\s+/g, ' ')

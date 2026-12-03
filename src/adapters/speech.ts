@@ -206,6 +206,34 @@ export const recorderEngine: SpeechEngine = {
   },
 };
 
+// ---------- Windows app: Rust recorder + offline Vosk (no key, no internet) ----------
+// WebView2 has no working voice typing, and its microphone prompt is unreliable, so the Windows app
+// records in Rust. The speech model ships with the app; if a build lacks it, your speech-to-text key is used.
+
+export const windowsEngine: SpeechEngine = {
+  name: 'windows',
+  async start() {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('native_record_start');
+    return {
+      async stop() {
+        try {
+          return await invoke<string>('native_record_stop_text');
+        } catch (e) {
+          if (String(e) !== 'no-local') throw new Error(String(e));
+          if (!sttAvailable(settings.get().ai)) throw new VoiceNoEngineError();
+          if (!isOnline()) throw new VoiceOfflineError();
+          const wav = await invoke<ArrayBuffer>('native_record_take_wav');
+          return transcribe(new Blob([wav], { type: 'audio/wav' }), 'voice.wav', settings.get().ai);
+        }
+      },
+      cancel() {
+        void invoke('native_record_cancel');
+      },
+    };
+  },
+};
+
 // ---------- Android on-device recogniser ----------
 
 export const androidEngine: SpeechEngine = {
@@ -271,6 +299,7 @@ function firstThatStarts(engines: SpeechEngine[]): SpeechEngine {
 
 export function chooseEngine(p: Platform = platform): SpeechEngine {
   if (p === 'capacitor') return firstThatStarts([androidEngine, recorderEngine]);
+  if (p === 'tauri') return firstThatStarts([windowsEngine, recorderEngine]);
   return firstThatStarts([webSpeechEngine, recorderEngine]);
 }
 
@@ -285,5 +314,8 @@ export function resetWebSpeech(): void {
 
 export function voiceErrorMessage(e: unknown): string {
   if (e instanceof VoiceOfflineError || e instanceof VoiceNoEngineError || e instanceof VoicePermissionError) return e.message;
-  return "Voice didn't work. Try again or type it.";
+  const msg = e instanceof Error ? e.message : String(e ?? '');
+  if (/no microphone|no input device/i.test(msg)) return 'No microphone found. Check Windows Settings → Sound → Input.';
+  if (/access|denied|permission/i.test(msg)) return 'Hacer can’t use the microphone. Allow it in Windows Settings → Privacy → Microphone.';
+  return `Voice didn't work${msg ? ` (${msg.slice(0, 80)})` : ''}. Try again or type it.`;
 }

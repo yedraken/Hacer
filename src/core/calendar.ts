@@ -20,6 +20,8 @@ const WITH_SOCIAL = /\b(lunch|dinner|coffee|drinks|catch ?up|meeting|call|chat)\
  */
 export function looksLikeEvent(raw: string, parsed: Pick<Parsed, 'time' | 'due_date'> & { subjectDate?: string | null }): boolean {
   if (parsed.subjectDate !== undefined && parsed.subjectDate !== null) return false; // a message about an event isn't the event
+  // "Prepare slides for the meeting on Friday", "buy a present for Ana's birthday": a deadline, not the event.
+  if (/^\s*(?:prepare|prep|buy|get|pack|print|write|finish|draft|plan|bring|collect|pick up|make|wrap|practise|practice|revise for|study for|read up)\b/i.test(raw) && /\bfor\b/i.test(raw)) return false;
   const words = new Set(tokenize(raw));
   const eventWord = EVENT_WORDS.some((w) => words.has(w)) || WITH_SOCIAL.test(raw);
   if (parsed.time && (parsed.due_date || eventWord)) return true;

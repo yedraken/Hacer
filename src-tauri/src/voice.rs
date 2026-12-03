@@ -21,6 +21,8 @@ struct Active {
 #[derive(Default)]
 pub struct Recorder {
     active: Mutex<Option<Active>>,
+    /// The last recording (16 kHz mono), kept until it's turned into text or WAV.
+    last: Mutex<Option<Vec<f32>>>,
 }
 
 impl Recorder {
@@ -42,6 +44,16 @@ impl Recorder {
         encode_wav(&resample(&samples, rate, TARGET_RATE), TARGET_RATE)
     }
 
+    /// Stops and keeps the samples (16 kHz) for on-device transcription or WAV.
+    pub fn stop_keep(&self) -> Result<Vec<f32>, String> {
+        let active = self.active.lock().unwrap().take().ok_or("Not recording")?;
+        let _ = active.stop_tx.send(());
+        let (samples, rate) = active.handle.join().map_err(|_| "Recording failed".to_string())??;
+        let pcm = resample(&samples, rate, TARGET_RATE);
+        *self.last.lock().unwrap() = Some(pcm.clone());
+        Ok(pcm)
+    }
+
     pub fn cancel(&self) {
         if let Some(active) = self.active.lock().unwrap().take() {
             let _ = active.stop_tx.send(());
@@ -59,6 +71,31 @@ pub fn native_record_start(rec: tauri::State<'_, Recorder>) -> Result<(), String
 #[tauri::command]
 pub fn native_record_stop(rec: tauri::State<'_, Recorder>) -> Result<tauri::ipc::Response, String> {
     Ok(tauri::ipc::Response::new(rec.stop()?))
+}
+
+/// Stops recording and transcribes on this PC (Vosk, offline). If this build has no speech model,
+/// fails with "no-local" and keeps the audio for `native_record_take_wav` (your speech-to-text key).
+#[tauri::command]
+pub fn native_record_stop_text(app: tauri::AppHandle, rec: tauri::State<'_, Recorder>) -> Result<String, String> {
+    let pcm = rec.stop_keep()?;
+    local_text(&app, &pcm)
+}
+
+#[cfg(feature = "wake")]
+fn local_text(app: &tauri::AppHandle, pcm: &[f32]) -> Result<String, String> {
+    crate::wake::transcribe(app, &to_i16(pcm))
+}
+
+#[cfg(not(feature = "wake"))]
+fn local_text(_app: &tauri::AppHandle, _pcm: &[f32]) -> Result<String, String> {
+    Err("no-local".into())
+}
+
+/// The last recording as WAV bytes (for a speech-to-text provider).
+#[tauri::command]
+pub fn native_record_take_wav(rec: tauri::State<'_, Recorder>) -> Result<tauri::ipc::Response, String> {
+    let pcm = rec.last.lock().unwrap().take().ok_or("Nothing recorded")?;
+    Ok(tauri::ipc::Response::new(encode_wav(&pcm, TARGET_RATE)?))
 }
 
 #[tauri::command]

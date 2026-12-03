@@ -124,3 +124,14 @@ pub fn wake_stop(app: AppHandle) {
         let _ = r.handle.join();
     }
 }
+
+/// Hold-to-talk on this PC: the whole recording through the full Vosk model. Offline, no key needed.
+pub fn transcribe(app: &AppHandle, pcm: &[i16]) -> Result<String, String> {
+    let model_dir = app.path().resource_dir().map_err(|e| e.to_string())?.join("resources").join("vosk-model");
+    let model = Model::new(model_dir.to_string_lossy()).ok_or("no-local")?;
+    let mut rec = Recognizer::new(&model, TARGET_RATE as f32).ok_or("Couldn't start speech recognition")?;
+    for chunk in pcm.chunks(8000) {
+        let _ = rec.accept_waveform(chunk);
+    }
+    Ok(rec.final_result().single().map(|r| r.text.trim().to_string()).unwrap_or_default())
+}

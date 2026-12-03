@@ -287,6 +287,8 @@ pub fn run() {
             oauth::oauth_loopback,
             voice::native_record_start,
             voice::native_record_stop,
+            voice::native_record_stop_text,
+            voice::native_record_take_wav,
             voice::native_record_cancel,
             wake::wake_start,
             wake::wake_stop
