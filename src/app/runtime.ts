@@ -1,8 +1,9 @@
 // Wires the local store, AI settings, task service and cloud mirror. One instance per window.
 import { keyVault } from '../ai/keyVault';
 import { platform } from '../adapters/platform';
-import { localDb, sandbox } from '../storage/db';
-import { seedSandbox } from './sandboxSeed';
+import { localDb, migrateLegacyDb } from '../storage/db';
+import { calendarPort } from './calendarSync';
+import { startScheduler } from './scheduler';
 import { DropboxAdapter } from '../storage/dropbox';
 import { GoogleDriveAdapter } from '../storage/googleDrive';
 import type { StorageAdapter } from '../storage/storageAdapter';
@@ -49,6 +50,7 @@ export function getRuntime(opts: { secondary?: boolean } = {}): Promise<Runtime>
 }
 
 async function boot(secondary: boolean): Promise<Runtime> {
+  if (!secondary) await migrateLegacyDb().catch((e) => console.warn('legacy db copy', e));
   await Promise.all([settings.load(), keyVault.load()]);
   const cloud: StorageAdapter = settings.get().syncProvider === 'gdrive' ? new GoogleDriveAdapter() : new DropboxAdapter();
   let service: TaskService;
@@ -64,9 +66,14 @@ async function boot(secondary: boolean): Promise<Runtime> {
     onFolders: remoteFolders.set,
   });
   service = new TaskService(localDb, () => settings.get(), () => mirror.markDirty(), !secondary, () => encryption.state === 'unlocked' || encryption.state === 'locked');
+  service.calendar = calendarPort;
   if (secondary) return { service, mirror, cloud };
-  // Sandbox: practice data in a separate database; the cloud drive is never touched.
-  if (sandbox) await seedSandbox(localDb);
+  // D9: root project folders move under /Projects (also files that arrive from older versions).
+  const tidy = async () => {
+    await service.migrateLayout();
+    await service.purgeBin();
+  };
+  await tidy().catch((e) => console.warn('layout', e));
 
   // Spec §6: poll the drop folder on boot and on focus.
   const onFocus = () => {
@@ -81,9 +88,11 @@ async function boot(secondary: boolean): Promise<Runtime> {
   keyVault.subscribe(() => void service.retryWaiting());
   settings.subscribe(() => void service.retryWaiting()); // e.g. a provider was just chosen
 
-  if (!sandbox) void mirror.start();
+  void mirror.start();
+  syncStatus.subscribe((st) => st === 'idle' && void tidy().catch(() => {}));
   const rt = { service, mirror, cloud };
   startCalendarFeed(rt);
+  startScheduler(rt);
   encryption.subscribe((st) => st === 'unlocked' && void mirror.sync()); // resume after unlocking
   void service.retryWaiting();
   return rt;

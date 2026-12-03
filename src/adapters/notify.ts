@@ -8,7 +8,7 @@ export async function systemNotify(message: string, opts: { haptic?: boolean } =
       const n = await import('@tauri-apps/plugin-notification');
       let ok = await n.isPermissionGranted();
       if (!ok) ok = (await n.requestPermission()) === 'granted';
-      if (ok) n.sendNotification({ title: 'Smart Triage', body: message });
+      if (ok) n.sendNotification({ title: 'Hacer', body: message });
       return;
     }
     if (platform === 'capacitor') {

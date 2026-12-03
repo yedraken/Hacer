@@ -14,8 +14,13 @@ export const GOOGLE = {
   // drive.file: only files and folders this app creates. Use ".../auth/drive" if Zapier must write
   // into Inbox_Drops (files made by another app are invisible under drive.file).
   scope: env.VITE_GOOGLE_DRIVE_SCOPE ?? 'https://www.googleapis.com/auth/drive.file',
+  /** D5: Windows and web write events with the Google Calendar API (Android uses the phone's calendars). */
+  calendarScope: 'https://www.googleapis.com/auth/calendar.events https://www.googleapis.com/auth/calendar.readonly',
   loopbackPort: 53683,
 };
+
+/** Drive scope, plus Calendar on Windows and web. */
+export const scopes = () => (platform === 'capacitor' ? GOOGLE.scope : `${GOOGLE.scope} ${GOOGLE.calendarScope}`);
 
 export function googleConfigured(): boolean {
   if (platform === 'tauri') return !!GOOGLE.desktopClientId;
@@ -68,7 +73,7 @@ async function webToken(prompt: '' | 'consent'): Promise<Tok> {
   return new Promise((resolve, reject) => {
     const client = window.google!.accounts.oauth2.initTokenClient({
       client_id: GOOGLE.webClientId,
-      scope: GOOGLE.scope,
+      scope: scopes(),
       callback: (r) => (r.access_token ? resolve({ access_token: r.access_token, expires_at: Date.now() + ((r.expires_in ?? 3600) - 60) * 1000 }) : reject(new StorageAuthError(r.error ?? 'denied'))),
     });
     client.requestAccessToken({ prompt });
@@ -83,7 +88,7 @@ async function desktopToken(): Promise<Tok> {
   const state = crypto.randomUUID();
   const url =
     'https://accounts.google.com/o/oauth2/v2/auth?' +
-    new URLSearchParams({ client_id: GOOGLE.desktopClientId, redirect_uri: redirect, response_type: 'code', scope: GOOGLE.scope, code_challenge: challenge, code_challenge_method: 'S256', access_type: 'offline', prompt: 'consent', state });
+    new URLSearchParams({ client_id: GOOGLE.desktopClientId, redirect_uri: redirect, response_type: 'code', scope: scopes(), code_challenge: challenge, code_challenge_method: 'S256', access_type: 'offline', prompt: 'consent', state });
   const { invoke } = await import('@tauri-apps/api/core');
   const r = await invoke<{ code: string; state: string }>('oauth_loopback', { url, port: GOOGLE.loopbackPort });
   if (r.state !== state) throw new StorageAuthError('state mismatch');

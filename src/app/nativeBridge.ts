@@ -2,7 +2,7 @@
 import { systemNotify } from '../adapters/notify';
 import { platform } from '../adapters/platform';
 import { webSpeechEngine, type SpeechSession } from '../adapters/speech';
-import { normalizeSpoken, topQuickWins, widgetSnapshot } from '../core';
+import { isDeepWork, isQuickWin, lockedTasks, nextOneThing, normalizeSpoken, todayStr, topQuickWins, widgetSnapshot, type Task } from '../core';
 import { localDb } from '../storage/db';
 import type { Runtime } from './runtime';
 import { settings } from './settings';
@@ -62,12 +62,23 @@ export async function initTauriMain(rt: Runtime): Promise<void> {
   });
 
   await listen<{ path: string }>('tray-complete', ({ payload }) => void rt.service.setStatus(payload.path, 'done', false));
+  // Toast buttons (A11, A20): Done · Snooze · Tomorrow · Push undone to tomorrow · Open.
+  await listen<{ action: string; path: string; digest: string }>('toast-action', ({ payload }) => void handleCommand(rt, payload.action, payload.path, payload.digest));
+  await listen('open-focus', () => window.dispatchEvent(new CustomEvent('open-focus')));
+  await listen<{ path: string }>('one-thing-done', ({ payload }) => void rt.service.setStatus(payload.path, 'done', false));
+  await listen<{ path: string }>('one-thing-skip', ({ payload }) => void skipOne(payload.path));
+  const applyAutostart = () => void invoke('set_autostart', { enabled: settings.get().autostart }).catch(() => {});
+  applyAutostart();
+  settings.subscribe(applyAutostart);
   await listen('open-settings', () => window.dispatchEvent(new CustomEvent('open-settings')));
 
-  // Tray: top 3 quick wins, rebuilt on every change (spec §5).
-  localDb.files.subscribe((files) => {
-    const items = topQuickWins(tasksFromFiles(files)).map((t) => ({ path: t.path, title: t.title.slice(0, 60), minutes: t.estimated_minutes }));
+  // Tray: top 3 quick wins; One Thing mini-window (A12.3), rebuilt on every change.
+  localDb.files.subscribe(async (files) => {
+    const tasks = tasksFromFiles(files);
+    const items = topQuickWins(tasks).map((t) => ({ path: t.path, title: t.title.slice(0, 60), minutes: t.estimated_minutes }));
     void invoke('set_tray_quick_wins', { items });
+    const one = await oneThing(tasks, files);
+    void invoke('set_one_thing', { path: one?.path ?? '', title: one?.title ?? 'Nothing for now', detail: one ? detailOf(one) : 'Capture something with Ctrl+Shift+Space' }).catch(() => {});
   });
 
   const hk = settings.get().hotkeys;
@@ -85,7 +96,9 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
   const [{ App }, { SendIntent }] = await Promise.all([import('@capacitor/app'), import('send-intent')]);
 
   const handleUrl = (url: string | undefined) => {
-    if (!url?.startsWith('smarttriage://capture')) return;
+    if (url?.startsWith('hacer://focus') || url?.startsWith('hacer://digest')) return void window.dispatchEvent(new CustomEvent('open-focus'));
+    if (url?.startsWith('hacer://task')) return void window.dispatchEvent(new CustomEvent('open-task', { detail: new URL(url).searchParams.get('path') }));
+    if (!url?.startsWith('hacer://capture') && !url?.startsWith('smarttriage://capture')) return;
     const mode = new URL(url).searchParams.get('mode');
     if (mode === 'voice') onCapture({ mode: 'voice' });
     if (mode === 'text') onCapture({ mode: 'text' }); // widget "+" → quick-add modal
@@ -113,16 +126,29 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
       if (text.trim()) await rt.service.capture(text, it.source === 'voice' ? 'voice' : 'typed');
     }
   };
+  // Commands from notification buttons and the widget, made while the app was closed.
+  const commands = async () => {
+    const { items } = await TriageNative.drainCommands().catch(() => ({ items: [] as { type: string; path?: string; minutes?: number }[] }));
+    for (const c of items) await handleCommand(rt, c.type, c.path ?? '', '', c.minutes);
+  };
   await sweep();
+  await commands();
   await TriageNative.addListener('capture', () => void sweep());
+  await TriageNative.addListener('command', () => void commands());
 
   // Keep the home-screen widget's snapshot fresh (spec §9: no cloud polling from the widget).
   let timer: ReturnType<typeof setTimeout> | null = null;
   localDb.files.subscribe((files) => {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(() => {
-      const snap = widgetSnapshot(tasksFromFiles(files), metasFromFiles(files), settings.get().focusLimit);
-      void TriageNative.updateWidget({ json: JSON.stringify(snap) }).catch(() => {});
+    timer = setTimeout(async () => {
+      const tasks = tasksFromFiles(files);
+      const snap = widgetSnapshot(tasks, metasFromFiles(files), settings.get().focusLimit);
+      const one = await oneThing(tasks, files);
+      // The native side builds digests and widget "Done" from this snapshot while the app is closed.
+      const open = tasks.filter((t) => t.status !== 'done').map((t) => ({ path: t.path, title: t.title, due: t.due_date, time: t.due_time ?? null, minutes: t.estimated_minutes, urgency: t.urgency_score, quick: isQuickWin(t), deep: isDeepWork(t) }));
+      const ranked = one ? [one, ...snap.actionable.map((a) => tasks.find((t) => t.title === a.title)).filter((t): t is Task => !!t && t.path !== one.path)] : [];
+      const full = { ...snap, today: todayStr(), oneThing: ranked.slice(0, 5).map((t) => ({ path: t.path, title: t.title, detail: detailOf(t) })), open: open.slice(0, 300) };
+      void TriageNative.updateWidget({ json: JSON.stringify(full) }).catch(() => {});
     }, 500);
   });
 
@@ -133,6 +159,7 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
 
   await App.addListener('resume', () => {
     void sweep();
+    void commands();
     void rt.mirror.sync();
   });
   await App.addListener('pause', () => void rt.mirror.sync());
@@ -145,3 +172,54 @@ export async function finishAndroidCapture(): Promise<void> {
 }
 
 export { captureAndConfirm };
+
+const detailOf = (t: Task) => [t.due_time, `${t.estimated_minutes} min`, t.project !== 'Inbox' ? t.project : ''].filter(Boolean).join(' · ');
+
+async function skipOne(path: string) {
+  const k = `skipOne-${todayStr()}`;
+  const list = (await localDb.kv.get<string[]>(k)) ?? [];
+  await localDb.kv.set(k, [...new Set([...list, path])]);
+}
+
+/** A12.3: one selector shared by the widget, the Windows mini-window and Zen mode. */
+export async function oneThing(tasks: Task[], files: Awaited<ReturnType<typeof localDb.files.all>>): Promise<Task | null> {
+  const s = settings.get();
+  const skippedOne = new Set((await localDb.kv.get<string[]>(`skipOne-${todayStr()}`)) ?? []);
+  const ctx = s.activeContext && (!s.contextUntil || s.contextUntil > Date.now()) ? s.contexts.find((c) => c.name === s.activeContext) ?? null : null;
+  return nextOneThing({ tasks, locked: lockedTasks(tasks, metasFromFiles(files)), limit: s.focusLimit, context: ctx, energyHours: s.energyHours, skippedOne });
+}
+
+/** Notification / toast / widget buttons. */
+export async function handleCommand(rt: Runtime, type: string, path: string, digest: string, minutes?: number): Promise<void> {
+  switch (type) {
+    case 'done':
+      if (path) await rt.service.setStatus(path, 'done', false);
+      break;
+    case 'snooze':
+      if (path) await rt.service.snooze(path, minutes ?? 10);
+      break;
+    case 'snooze60':
+      if (path) await rt.service.snooze(path, 60);
+      break;
+    case 'tomorrow':
+      if (path) await rt.service.snooze(path, 'tomorrow');
+      break;
+    case 'skip':
+      if (path) await skipOne(path);
+      break;
+    case 'pushUndone': {
+      const left = tasksFromFiles(await localDb.files.all()).filter((t) => t.status !== 'done' && t.due_date === todayStr() && !t.recurrence);
+      await rt.service.rollover(left.map((t) => t.path), 'tomorrow');
+      break;
+    }
+    case 'backlog': {
+      const left = tasksFromFiles(await localDb.files.all()).filter((t) => t.status !== 'done' && t.due_date === todayStr() && !t.recurrence);
+      await rt.service.rollover(left.map((t) => t.path), 'backlog');
+      break;
+    }
+    case 'open':
+    default:
+      if (digest) window.dispatchEvent(new CustomEvent('open-focus'));
+      else if (path) window.dispatchEvent(new CustomEvent('open-task', { detail: path }));
+  }
+}

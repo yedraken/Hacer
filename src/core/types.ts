@@ -9,7 +9,10 @@ export type Minutes = (typeof MINUTES)[number];
 export const STATUSES = ['todo', 'doing', 'done'] as const;
 export type Status = (typeof STATUSES)[number];
 
-/** The exact frontmatter keys, in file order. */
+export const ENERGY = ['low', 'medium', 'high'] as const;
+export type Energy = (typeof ENERGY)[number];
+
+/** The spec's frontmatter keys, in file order, plus the optional schema-v3 keys (written only when set). */
 export interface TaskMeta {
   id: string;
   title: string;
@@ -20,6 +23,20 @@ export interface TaskMeta {
   tags: string[];
   due_date: string | null; // YYYY-MM-DD
   assignee: string;
+  // ---- schema v3 (optional; absent keys are not written) ----
+  energy_level?: Energy | null;
+  /** daily | weekdays | weekly | monthly | weekly:mon,thu | every:3d | every:2w | monthly:15 */
+  recurrence?: string | null;
+  /** "16:45" */
+  due_time?: string | null;
+  /** Absolute local "2026-12-04T16:30", or an offset from the task's time: "-15m", "-1h", "0". */
+  reminder?: string | null;
+  /** Manual order key (fractional index). */
+  rank?: string | null;
+  /** "google/primary/abc123" or "android/7/4411" */
+  calendar_event?: string | null;
+  /** ISO date-time of completion. */
+  completed_at?: string | null;
 }
 
 export interface SubTask {
@@ -33,6 +50,8 @@ export interface Task extends TaskMeta {
   project: string; // folder path without slashes at the ends, e.g. "Inbox" or "Work/Clients"
   notes: string; // body without checklist lines
   subtasks: SubTask[];
+  /** Raw YAML lines of keys we don't know (kept as they are when the file is rewritten). */
+  extra?: string[];
 }
 
 export interface TriageResult {
@@ -40,10 +59,20 @@ export interface TriageResult {
   category: Category;
   urgency_score: number;
   tags: string[];
+  energy_level?: Energy | null;
+  /** A21 layer 2 from the AI: always a suggestion, never applied silently. */
+  recurrence?: string | null;
 }
 
-export type Source = 'typed' | 'voice' | 'share' | 'hotkey' | 'drop';
+export type Source = 'typed' | 'voice' | 'share' | 'hotkey' | 'drop' | 'widget' | 'tile' | 'notification' | 'wake' | 'import' | 'template' | 'recurrence';
 
 export const INBOX = 'Inbox';
 export const DROPS = 'Inbox_Drops';
+export const PROJECTS = 'Projects';
+export const INCUBATOR = 'Incubator';
+export const TEMPLATES = 'Templates';
+export const TRASH = '_Trash';
+export const HISTORY = '_history';
+export const ARCHIVE = '_Archive';
+export const IMPORTANT_TAG = 'important';
 export const MAX_TITLE = 280;

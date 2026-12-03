@@ -1,6 +1,7 @@
 // File naming and new-task construction.
 import { serializeTask } from './frontmatter';
 import { normalizeTitle } from './normalize';
+import { folderFor } from './paths';
 import { INBOX, type Source, type SubTask, type Task, type TriageResult } from './types';
 
 /**
@@ -17,7 +18,7 @@ const MIN_TIME = Date.UTC(2020, 0, 1);
 
 /** Creation time from an id made by newId(); null for ids from elsewhere. */
 export function createdAt(id: string, now: number = Date.now()): Date | null {
-  const m = /^([0-9a-z]{9})[0-9a-f]{6}$/.exec(id);
+  const m = /^([0-9a-z]{9})[0-9a-f]{6}(?:-\d{8})?$/.exec(id);
   if (!m) return null;
   const ms = parseInt(m[1], 36);
   return ms >= MIN_TIME && ms <= now + 86_400_000 ? new Date(ms) : null;
@@ -60,9 +61,9 @@ export function cleanProject(p: string): string {
   return parts.join('/') || INBOX;
 }
 
-/** "/Inbox/Call Dave.md", or "/Inbox/Call Dave (2).md" when taken (case-insensitive). */
+/** "/Inbox/Call Dave.md", "/Projects/Work/Deck.md", or "… (2).md" when taken (case-insensitive). */
 export function uniquePath(project: string, title: string, taken: Set<string>): string {
-  const base = `/${cleanProject(project)}/${fileStem(title)}`;
+  const base = `${folderFor(cleanProject(project))}/${fileStem(title)}`;
   let path = `${base}.md`;
   for (let n = 2; taken.has(path.toLowerCase()); n++) path = `${base} (${n}).md`;
   return path;

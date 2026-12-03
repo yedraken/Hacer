@@ -1,0 +1,201 @@
+// Recurring tasks (A12.2) and repeat detection (A21).
+// The `recurrence` key holds: daily | weekdays | weekly | monthly | weekly:mon,thu | every:3d | every:2w | monthly:15
+import { ymd } from './dates';
+
+export type Rec =
+  | { kind: 'daily' }
+  | { kind: 'weekdays' }
+  | { kind: 'weekly'; days: number[] } // 0 = Sunday; empty = same weekday as the task's date
+  | { kind: 'monthly'; day: number | null } // null = same day of month as the task's date
+  | { kind: 'every'; n: number; unit: 'd' | 'w' };
+
+const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+export function parseRec(s: string | null | undefined): Rec | null {
+  if (!s) return null;
+  const v = s.trim().toLowerCase();
+  if (v === 'daily') return { kind: 'daily' };
+  if (v === 'weekdays') return { kind: 'weekdays' };
+  if (v === 'weekly') return { kind: 'weekly', days: [] };
+  if (v === 'monthly') return { kind: 'monthly', day: null };
+  let m = /^weekly:([a-z,]+)$/.exec(v);
+  if (m) {
+    const days = [...new Set(m[1].split(',').map((d) => DAY_KEYS.indexOf(d.slice(0, 3))).filter((d) => d >= 0))].sort();
+    return days.length ? { kind: 'weekly', days } : null;
+  }
+  m = /^monthly:(\d{1,2})$/.exec(v);
+  if (m && +m[1] >= 1 && +m[1] <= 31) return { kind: 'monthly', day: +m[1] };
+  m = /^every:(\d{1,3})([dw])$/.exec(v);
+  if (m && +m[1] >= 1) return { kind: 'every', n: +m[1], unit: m[2] as 'd' | 'w' };
+  return null;
+}
+
+export function formatRec(r: Rec): string {
+  switch (r.kind) {
+    case 'daily':
+      return 'daily';
+    case 'weekdays':
+      return 'weekdays';
+    case 'weekly':
+      return r.days.length ? `weekly:${r.days.map((d) => DAY_KEYS[d]).join(',')}` : 'weekly';
+    case 'monthly':
+      return r.day ? `monthly:${r.day}` : 'monthly';
+    case 'every':
+      return `every:${r.n}${r.unit}`;
+  }
+}
+
+const ord = (n: number) => `${n}${n % 10 === 1 && n !== 11 ? 'st' : n % 10 === 2 && n !== 12 ? 'nd' : n % 10 === 3 && n !== 13 ? 'rd' : 'th'}`;
+
+/** "Repeats weekly on Mon, Thu" */
+export function describeRec(s: string | null | undefined): string {
+  const r = parseRec(s);
+  if (!r) return '';
+  switch (r.kind) {
+    case 'daily':
+      return 'Repeats daily';
+    case 'weekdays':
+      return 'Repeats weekdays';
+    case 'weekly':
+      return r.days.length ? `Repeats weekly on ${r.days.map((d) => DAY_NAMES[d]).join(', ')}` : 'Repeats weekly';
+    case 'monthly':
+      return r.day ? `Repeats monthly on the ${ord(r.day)}` : 'Repeats monthly';
+    case 'every':
+      return r.n === 1 ? `Repeats every ${r.unit === 'd' ? 'day' : 'week'}` : `Repeats every ${r.n} ${r.unit === 'd' ? 'days' : 'weeks'}`;
+  }
+}
+
+const day0 = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const parseYmd = (s: string) => {
+  const [y, m, d] = s.split('-').map(Number);
+  return new Date(y, m - 1, d);
+};
+function monthDay(y: number, m: number, day: number): Date {
+  const last = new Date(y, m + 1, 0).getDate();
+  return new Date(y, m, Math.min(day, last));
+}
+
+function matches(r: Rec, d: Date, anchor: Date): boolean {
+  switch (r.kind) {
+    case 'daily':
+      return true;
+    case 'weekdays':
+      return d.getDay() >= 1 && d.getDay() <= 5;
+    case 'weekly':
+      return r.days.length ? r.days.includes(d.getDay()) : d.getDay() === anchor.getDay();
+    case 'monthly': {
+      const want = monthDay(d.getFullYear(), d.getMonth(), r.day ?? anchor.getDate());
+      return want.getDate() === d.getDate();
+    }
+    case 'every': {
+      const step = r.unit === 'd' ? r.n : r.n * 7;
+      const diff = Math.round((day0(d).getTime() - day0(anchor).getTime()) / 86_400_000);
+      return diff >= 0 && diff % step === 0;
+    }
+  }
+}
+
+/** First date on or after `from` that fits the rule. */
+export function firstOn(rec: string, from: Date, anchorYmd?: string | null): string | null {
+  const r = parseRec(rec);
+  if (!r) return null;
+  const anchor = anchorYmd ? parseYmd(anchorYmd) : day0(from);
+  for (let i = 0; i < 400; i++) {
+    const d = addDays(from, i);
+    if (matches(r, d, anchor)) return ymd(d);
+  }
+  return null;
+}
+
+/**
+ * Next occurrence strictly after today (A12.2): a daily task done 3 days late creates one copy
+ * for tomorrow, not three overdue ones. The old due date anchors weekly/monthly/every rules.
+ */
+export function nextOccurrence(rec: string, prevDue: string | null, today: Date = new Date()): string | null {
+  const r = parseRec(rec);
+  if (!r) return null;
+  const anchor = prevDue ? parseYmd(prevDue) : day0(today);
+  const start = addDays(today, 1);
+  for (let i = 0; i < 800; i++) {
+    const d = addDays(start, i);
+    if (matches(r, d, anchor)) return ymd(d);
+  }
+  return null;
+}
+
+/** Predictable id for the next copy, so two offline devices create the same one. */
+export function seriesId(id: string): string {
+  return id.replace(/-\d{8}$/, '');
+}
+export function instanceId(id: string, dueYmd: string): string {
+  return `${seriesId(id)}-${dueYmd.replace(/-/g, '')}`;
+}
+
+/** iCalendar RRULE for repeating calendar events. */
+export function rrule(rec: string, anchorYmd: string): string | null {
+  const r = parseRec(rec);
+  if (!r) return null;
+  const by = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+  const a = parseYmd(anchorYmd);
+  switch (r.kind) {
+    case 'daily':
+      return 'FREQ=DAILY';
+    case 'weekdays':
+      return 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR';
+    case 'weekly':
+      return `FREQ=WEEKLY;BYDAY=${(r.days.length ? r.days : [a.getDay()]).map((d) => by[d]).join(',')}`;
+    case 'monthly':
+      return `FREQ=MONTHLY;BYMONTHDAY=${r.day ?? a.getDate()}`;
+    case 'every':
+      return `FREQ=${r.unit === 'd' ? 'DAILY' : 'WEEKLY'};INTERVAL=${r.n}`;
+  }
+}
+
+// ---------- A21 layer 2: tasks that usually repeat ----------
+
+export const HABITS: [RegExp, string][] = [
+  [/\b(rent|mortgage|bills?|payroll|invoices?|council tax|subscriptions?|budget review)\b/i, 'monthly'],
+  [/\b(bins?|rubbish|recycling|timesheets?|groceries|grocery shop|weekly review|meal prep|laundry|change (the )?(bed)?sheets|hoover|vacuum|mow)\b/i, 'weekly'],
+  [/\b(meds|medication|tablets|vitamins|water (the )?plants|journal|stretch|walk the dog|feed the (cat|dog)|duolingo)\b/i, 'daily'],
+  [/\b(standup|stand-up)\b/i, 'weekdays'],
+];
+
+/** Likely rhythm of a task from its words; null if nothing suggests it repeats. `learned` maps a title key to the user's answer. */
+export function suggestRec(title: string, learned: Record<string, string | null> = {}): string | null {
+  const key = titleKey(title);
+  if (key in learned) return learned[key];
+  for (const [re, rec] of HABITS) if (re.test(title)) return rec;
+  return null;
+}
+
+/** Title with dates, numbers and punctuation removed, lower-cased: groups copies of the same chore. */
+export function titleKey(title: string): string {
+  return title
+    .toLowerCase()
+    .replace(/\(\d{4}-\d{2}-\d{2}\)/g, ' ')
+    .replace(/\d+/g, ' ')
+    .replace(/[^\p{L}\s]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * A21 layer 3: given completion times of tasks with the same title, a rule if the gaps are regular:
+ * within ±20% of 1, 7, 14 or ~30 days. Needs at least 3 completions.
+ */
+export function patternFromHistory(times: Date[]): string | null {
+  if (times.length < 3) return null;
+  const days = [...times].map(day0).sort((a, b) => a.getTime() - b.getTime());
+  const gaps: number[] = [];
+  for (let i = 1; i < days.length; i++) gaps.push((days[i].getTime() - days[i - 1].getTime()) / 86_400_000);
+  const recent = gaps.slice(-4);
+  const fits = (target: number) => recent.every((g) => Math.abs(g - target) <= Math.max(0.5, target * 0.2));
+  const last = days[days.length - 1];
+  if (fits(1)) return 'daily';
+  if (fits(7)) return `weekly:${DAY_KEYS[last.getDay()]}`;
+  if (fits(14)) return 'every:2w';
+  if (fits(30)) return `monthly:${last.getDate()}`;
+  return null;
+}

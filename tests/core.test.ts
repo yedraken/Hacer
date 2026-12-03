@@ -173,7 +173,7 @@ describe('quick-add grammar', () => {
   const now = new Date(2026, 11, 3, 16, 0); // Thu 3 Dec 2026
   const p = (s: string) => parseQuickAdd(s, now);
   it('the example: "Create a budget due tomorrow #finance"', () => {
-    expect(p('Create a budget due tomorrow #finance')).toEqual({ title: 'Create a budget', due_date: '2026-12-04', time: null, tags: ['finance'], project: null, urgency: null, minutes: null });
+    expect(pick(p('Create a budget due tomorrow #finance'))).toEqual({ title: 'Create a budget', due_date: '2026-12-04', time: null, tags: ['finance'], project: null, urgency: null, minutes: null });
   });
   it('weekdays, next weekday, relative days', () => {
     expect(p('Pay rent by Friday').due_date).toBe('2026-12-04');
@@ -200,7 +200,7 @@ describe('quick-add grammar', () => {
     expect(r.due_date).toBe('2026-12-03');
   });
   it('leaves ordinary text alone', () => {
-    expect(p('Read chapter 4 of the novel')).toEqual({ title: 'Read chapter 4 of the novel', due_date: null, time: null, tags: [], project: null, urgency: null, minutes: null });
+    expect(pick(p('Read chapter 4 of the novel'))).toEqual({ title: 'Read chapter 4 of the novel', due_date: null, time: null, tags: [], project: null, urgency: null, minutes: null });
     expect(p('Fix the monitor stand').due_date).toBeNull();
   });
 });
@@ -234,9 +234,9 @@ describe('GTD (spec §8)', () => {
   });
   it('project meta round-trips (flow + order)', () => {
     const m = parseProjectMeta(serializeProjectMeta({ flow: 'sequential', order: ['x1', 'y2'] }));
-    expect(m).toEqual({ flow: 'sequential', order: ['x1', 'y2'] });
-    expect(parseProjectMeta('flow: sequential\norder:\n  - a\n  - "b"\n')).toEqual({ flow: 'sequential', order: ['a', 'b'] });
-    expect(parseProjectMeta('')).toEqual({ flow: 'parallel', order: [] });
+    expect(m).toEqual({ flow: 'sequential', order: ['x1', 'y2'], goal_date: null, color: null });
+    expect(parseProjectMeta('flow: sequential\norder:\n  - a\n  - "b"\n')).toEqual({ flow: 'sequential', order: ['a', 'b'], goal_date: null, color: null });
+    expect(parseProjectMeta('')).toEqual({ flow: 'parallel', order: [], goal_date: null, color: null });
   });
   it('sequential projects lock all but the first unfinished task', () => {
     const ts = [mk('one', { project: 'Move', id: 'i1', status: 'done' }), mk('two', { project: 'Move', id: 'i2' }), mk('three', { project: 'Move', id: 'i3' }), mk('free', { project: 'Inbox', id: 'i4' })];
@@ -287,13 +287,15 @@ describe('created-ago from id', () => {
   });
 });
 
-import { buildIcs, eventSpan, googleCalendarUrl, looksLikeEvent, timeOf, withTime } from '../src/core';
+import { buildIcs, eventSpan, googleCalendarUrl, looksLikeEvent, timeOf } from '../src/core';
+
+const pick = (r: ReturnType<typeof parseQuickAdd>) => ({ title: r.title, due_date: r.due_date, time: r.time, tags: r.tags, project: r.project, urgency: r.urgency, minutes: r.minutes });
 
 describe('calendar', () => {
   const now = new Date(2026, 11, 3, 10);
   const p = (s: string) => parseQuickAdd(s, now);
   it('parses times of day', () => {
-    expect(p('Dentist tomorrow at 3pm')).toEqual({ title: 'Dentist', due_date: '2026-12-04', time: '15:00', tags: [], project: null, urgency: null, minutes: null });
+    expect(pick(p('Dentist tomorrow at 3pm'))).toEqual({ title: 'Dentist', due_date: '2026-12-04', time: '15:00', tags: [], project: null, urgency: null, minutes: null });
     expect(p('Standup 9:30am Monday').time).toBe('09:30');
     expect(p('Call Sam at 15:45').time).toBe('15:45');
     expect(p('Lunch with Ana Friday noon').time).toBe('12:00');
@@ -310,14 +312,12 @@ describe('calendar', () => {
     expect(j('Buy milk tomorrow')).toBe(false);
     expect(j('Email the report by Friday')).toBe(false);
   });
-  it('keeps a Time: line in the notes', () => {
-    expect(withTime('Bring forms', '15:00')).toBe('Time: 15:00\n\nBring forms');
-    expect(timeOf({ notes: 'Time: 9:05\n\nx' })).toBe('09:05');
-    expect(withTime('Time: 15:00\n\nBring forms', null)).toBe('Bring forms');
+  it('reads an old Time: line into due_time', () => {
+    expect(timeOf(parseTaskFile('/Inbox/x.md', '---\nstatus: todo\n---\nTime: 9:05\n\nx', () => 'i'))).toBe('09:05');
   });
   const mk = (title: string, extra: Partial<Task>): Task => ({ ...parseTaskFile(`/Inbox/${title}.md`, '', () => 'id' + title.length), title, ...extra });
   it('builds valid iCalendar', () => {
-    const ev = mk('Dentist, check-up', { due_date: '2026-12-04', notes: 'Time: 15:00', estimated_minutes: 30, tags: ['event'] });
+    const ev = mk('Dentist, check-up', { due_date: '2026-12-04', due_time: '15:00', estimated_minutes: 30, tags: ['event'] });
     const todo = mk('Pay rent', { due_date: '2026-12-05' });
     const ics = buildIcs([ev, todo], { scope: 'dated', now: new Date(Date.UTC(2026, 11, 3)) });
     expect(ics.startsWith('BEGIN:VCALENDAR\r\nVERSION:2.0\r\n')).toBe(true);

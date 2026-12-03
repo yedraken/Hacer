@@ -5,7 +5,7 @@
 //   through the same Google account. Calendar apps refresh subscriptions every few hours.
 import { platform } from '../adapters/platform';
 import { buildIcs, type Task } from '../core';
-import { localDb, sandbox } from '../storage/db';
+import { localDb } from '../storage/db';
 import { ConflictError } from '../storage/storageAdapter';
 import { encryption } from '../sync/encryption';
 import type { Runtime } from './runtime';
@@ -37,7 +37,6 @@ export function feedBlocked(): boolean {
 }
 
 export function startCalendarFeed(rt: Runtime): void {
-  if (sandbox) return;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let running = false;
 

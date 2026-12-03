@@ -4,12 +4,24 @@ import { CATEGORIES, MINUTES, extractTags, parseBreakdown, type Minutes, type Tr
 import { keyVault } from './keyVault';
 import { resolveProvider, type AiSettings, type ProviderId } from './providers';
 
-/** Exact system prompt from the spec. */
+/** The spec's exact system prompt, plus the two lines signed off in D10 (energy_level, recurrence). */
 export const SYSTEM_PROMPT = `You are a task triage engine. Analyze the user's task and return ONLY a valid JSON object. Do not use markdown blocks. Keys required:
 estimated_minutes: (Integer: round to 5, 15, 30, 60, or 120).
 category: (String: 'Work', 'Home', 'Admin', 'Errands', 'Learning').
 urgency_score: (Integer: 1 to 5).
-tags: (Array of strings).`;
+tags: (Array of strings).
+energy_level: (String: 'low', 'medium', 'high' — the mental effort the task needs, not its length).
+recurrence: (String or null: 'daily', 'weekdays', 'weekly', 'monthly' — only if the task text implies it repeats).`;
+
+/** Stage 3, exact from addendum 11. */
+export const DIGEST_PROMPT =
+  "You are a productivity coach. Summarize this task list into a friendly, 2-sentence morning briefing. Then list the single most important 'Deep Work' task, followed by 3 'Quick Wins'.";
+
+/** Exact from addendum 16. */
+export const DELEGATE_PROMPT = 'Draft a polite, concise email delegating this task to a colleague. Leave a placeholder for their name.';
+
+/** A15: one line that nudges about an ignored task. */
+export const DECAY_PROMPT = 'Write one short, friendly sentence (under 20 words) nudging the user about a task they have ignored. Mention the task and how many days. No preamble.';
 
 /** Exact system prompt from spec §7. */
 export const BREAKDOWN_PROMPT =
@@ -32,6 +44,8 @@ const Response = z.object({
   category: z.string(),
   urgency_score: z.number(),
   tags: z.array(z.string()).optional().default([]),
+  energy_level: z.string().nullish(),
+  recurrence: z.string().nullish(),
 });
 
 function roundMinutes(n: number): Minutes {
@@ -56,7 +70,9 @@ export function parseTriageReply(text: string, raw: string): TriageResult | null
   const urg = Math.round(p.data.urgency_score);
   if (urg < 1 || urg > 5) return null;
   const tags = [...new Set([...extractTags(raw), ...p.data.tags.map((t) => t.trim()).filter(Boolean)])].slice(0, 10);
-  return { estimated_minutes: roundMinutes(p.data.estimated_minutes), category: cat, urgency_score: urg, tags };
+  const energy = (['low', 'medium', 'high'] as const).find((e) => e === p.data.energy_level?.trim().toLowerCase()) ?? null;
+  const rec = (['daily', 'weekdays', 'weekly', 'monthly'] as const).find((r) => r === p.data.recurrence?.trim().toLowerCase()) ?? null;
+  return { estimated_minutes: roundMinutes(p.data.estimated_minutes), category: cat, urgency_score: urg, tags, energy_level: energy, recurrence: rec };
 }
 
 async function send(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
@@ -185,4 +201,16 @@ export async function breakdownWithLlm(title: string, description: string, s: Ai
     if (steps) return steps;
   }
   throw new AiUnavailableError('no usable breakdown');
+}
+
+/** Free-text reply (Stage 3 digest, delegation email, decay nudge). Null when no AI is set up or it fails. */
+export async function chatText(system: string, user: string, s: AiSettings): Promise<string | null> {
+  const id = s.triageProvider;
+  if (!id || !keyVault.has(id)) return null;
+  try {
+    const text = await chatOnce(id, s, user, system, false);
+    return text?.trim() || null;
+  } catch {
+    return null;
+  }
 }

@@ -1,7 +1,7 @@
 // Mirrors the local file store with the cloud folder, one file per task (spec §1–2).
 // Conflicts use Dropbox revs: an upload names the rev it was based on, so nothing is overwritten
 // silently. When both sides changed, the newer edit wins.
-import { DROPS } from '../core';
+import { DROPS, isHistoryPath, mergeLogs } from '../core';
 import type { FileStore, KeyValue, LocalFile } from '../storage/repo';
 import { ConflictError, NotFoundError, StorageAuthError, type RemoteEntry, type StorageAdapter } from '../storage/storageAdapter';
 import { LockedError } from './crypto';
@@ -35,8 +35,12 @@ const DEBOUNCE_MS = 3_000;
 const RETRY_MS = [5_000, 15_000, 60_000, 300_000];
 
 const isDrop = (p: string) => p.toLowerCase().startsWith(`/${DROPS.toLowerCase()}/`);
-// Task files plus per-project settings (_project.yaml: parallel/sequential + order).
-const isTask = (p: string) => (p.toLowerCase().endsWith('.md') || p.toLowerCase().endsWith('/_project.yaml')) && !isDrop(p);
+// Task and note files, per-project settings, history logs and the bin index.
+const isTask = (p: string) => {
+  const l = p.toLowerCase();
+  return !isDrop(p) && (l.endsWith('.md') || l.endsWith('/_project.yaml') || isHistoryPath(p) || l === '/_trash/_index.json');
+};
+const idOf = (content: string) => /^id:\s*["']?([^"'\s]+)/m.exec(content)?.[1] ?? null;
 
 export class Mirror {
   private running = false;
@@ -211,7 +215,23 @@ export class Mirror {
       await this.o.files.put({ ...f, rev, dirty: false });
     } catch (e) {
       if (!(e instanceof ConflictError)) throw e;
+      if (isHistoryPath(f.path)) {
+        // History logs merge: union of both sides' lines.
+        const theirs = await this.o.adapter.download(f.path);
+        const merged = mergeLogs(await this.codec.decode(theirs.content), f.content);
+        const { rev } = await this.o.adapter.upload(f.path, await this.codec.encode(merged), theirs.rev);
+        await this.o.files.put({ ...f, content: merged, rev, dirty: false });
+        return;
+      }
       if (!f.rev) {
+        const theirs0 = await this.o.adapter.download(f.path);
+        const theirContent = await this.codec.decode(theirs0.content);
+        const mine = idOf(f.content);
+        if (mine && mine === idOf(theirContent)) {
+          // Same task made on two devices (e.g. the next copy of a repeating task): one survives.
+          await this.o.files.put({ path: f.path, content: theirContent, rev: theirs0.rev, dirty: false, deleted: false, mtime: Date.now() });
+          return;
+        }
         // Another device created a different file with the same name: keep both.
         const taken = new Set((await this.o.files.all()).map((x) => x.path.toLowerCase()));
         let n = 2;

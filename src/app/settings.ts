@@ -1,5 +1,6 @@
 // Non-secret, per-device settings (never synced, never contain keys).
 import { DEFAULT_AI_SETTINGS, type AiSettings } from '../ai/providers';
+import { DEFAULT_ENERGY_HOURS, type Context, type EnergyHours } from '../core';
 import { localDb } from '../storage/db';
 
 export type Theme = 'auto' | 'light' | 'night';
@@ -9,6 +10,30 @@ export interface WakeSettings {
   enabled: boolean;
   phrase: string; // e.g. "hey notebook"
   background: boolean; // keep listening when the app is hidden (native only)
+}
+
+export type SortingMode = 'offline-only' | 'offline-first' | 'ai-first';
+
+export interface Digest {
+  id: string;
+  name: string;
+  time: string; // "08:00"
+  days: number[]; // 0 = Sunday
+  type: 'morning' | 'midday' | 'evening' | 'weekly';
+  enabled: boolean;
+}
+
+export const DEFAULT_DIGESTS: Digest[] = [
+  { id: 'morning', name: 'Morning planning', time: '08:00', days: [1, 2, 3, 4, 5], type: 'morning', enabled: true },
+  { id: 'midday', name: 'Mid-day check-in', time: '13:00', days: [1, 2, 3, 4, 5], type: 'midday', enabled: false },
+  { id: 'evening', name: 'Evening wrap-up', time: '17:30', days: [1, 2, 3, 4, 5], type: 'evening', enabled: true },
+  { id: 'weekly', name: 'Weekly review', time: '16:00', days: [5], type: 'weekly', enabled: true },
+];
+
+export interface CalendarTarget {
+  provider: 'android' | 'google' | 'link';
+  calendarId: string;
+  name: string;
 }
 
 export interface AppSettings {
@@ -29,6 +54,45 @@ export interface AppSettings {
   calendarMode: 'ask' | 'auto' | 'off';
   /** Live .ics feed in the cloud folder for Google / Samsung calendar to subscribe to. */
   calendarFeed: { enabled: boolean; scope: 'events' | 'dated'; url: string | null; allowWhenEncrypted: boolean };
+  // ---- this round ----
+  /** §3.1 / D1 */
+  sorting: SortingMode;
+  /** §4.1: where events are written. null = not chosen yet (prefilled link). */
+  calendarTarget: CalendarTarget | null;
+  calendarAlertMin: number | null;
+  /** Show your real calendar's events (read-only) in Calendar and the planner. */
+  calendarShowBusy: boolean;
+  /** A20 */
+  reminders: { defaultBefore: number | null; insistent: boolean; scope: 'all' | 'mine' | 'off'; hideOnLockScreen: boolean; loopingSound: boolean };
+  /** A11 */
+  digests: Digest[];
+  /** A13 */
+  energyHours: EnergyHours;
+  /** A12.1 */
+  contexts: Context[];
+  activeContext: string | null;
+  contextUntil: number | null;
+  wifiContexts: Record<string, string>;
+  /** A17 */
+  zen: { mode: 'auto' | 'ask' | 'off'; threshold: number };
+  /** §5.1 */
+  rolloverTime: string;
+  keepMyOrder: boolean;
+  /** A18 */
+  incubatorDay: number;
+  incubatorTime: string;
+  /** §7.1 */
+  trashDays: 7 | 30 | 90 | 0;
+  /** A19 */
+  importantIncludesUrgent: boolean;
+  /** A23: per-list sort mode */
+  sortModes: Record<string, 'smart' | 'mine'>;
+  /** §9.2 */
+  tourDone: boolean;
+  /** Stable random id for this device (history lines, reminder scope). */
+  deviceId: string;
+  /** Windows: start with Windows into the tray (A11). */
+  autostart: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -43,8 +107,34 @@ export const DEFAULT_SETTINGS: AppSettings = {
   quickCaptureNotification: false,
   syncProvider: 'dropbox',
   showCreatedAgo: true,
-  calendarMode: 'ask',
+  calendarMode: 'auto',
   calendarFeed: { enabled: false, scope: 'events', url: null, allowWhenEncrypted: false },
+  sorting: 'offline-first',
+  calendarTarget: null,
+  calendarAlertMin: 10,
+  calendarShowBusy: true,
+  reminders: { defaultBefore: 10, insistent: false, scope: 'all', hideOnLockScreen: false, loopingSound: false },
+  digests: DEFAULT_DIGESTS,
+  energyHours: DEFAULT_ENERGY_HOURS,
+  contexts: [
+    { name: 'Home', mutedProjects: ['Work'], mutedTags: ['work'] },
+    { name: 'Work', mutedProjects: [], mutedTags: [] },
+    { name: 'Out', mutedProjects: [], mutedTags: [] },
+  ],
+  activeContext: null,
+  contextUntil: null,
+  wifiContexts: {},
+  zen: { mode: 'auto', threshold: 30 },
+  rolloverTime: '21:00',
+  keepMyOrder: false,
+  incubatorDay: 0,
+  incubatorTime: '10:00',
+  trashDays: 30,
+  importantIncludesUrgent: false,
+  sortModes: {},
+  tourDone: false,
+  deviceId: '',
+  autostart: true,
 };
 
 let current: AppSettings = DEFAULT_SETTINGS;
@@ -61,7 +151,14 @@ export const settings = {
       wake: { ...DEFAULT_SETTINGS.wake, ...saved?.wake },
       hotkeys: { ...DEFAULT_SETTINGS.hotkeys, ...saved?.hotkeys },
       calendarFeed: { ...DEFAULT_SETTINGS.calendarFeed, ...saved?.calendarFeed },
+      reminders: { ...DEFAULT_SETTINGS.reminders, ...saved?.reminders },
+      zen: { ...DEFAULT_SETTINGS.zen, ...saved?.zen },
+      energyHours: { ...DEFAULT_SETTINGS.energyHours, ...saved?.energyHours },
     };
+    if (!current.deviceId) {
+      current.deviceId = Math.random().toString(36).slice(2, 10);
+      await localDb.kv.set('settings', current);
+    }
     listeners.forEach((l) => l(current));
     return current;
   },

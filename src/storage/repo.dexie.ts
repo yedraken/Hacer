@@ -42,3 +42,20 @@ export function createLocalDb(name: string): LocalDb {
     },
   };
 }
+
+/** One-time copy from the database the app used under its old name. */
+export async function copyLegacyDb(oldName: string, target: LocalDb): Promise<boolean> {
+  if ((await target.kv.get<boolean>('legacyCopied')) || (await target.files.all()).length) return false;
+  await target.kv.set('legacyCopied', true);
+  if (!(await Dexie.exists(oldName))) return false;
+  const old = new MirrorDb(oldName);
+  try {
+    const [files, captures, kv] = await Promise.all([old.files.toArray(), old.captures.toArray(), old.kv.toArray()]);
+    await target.files.bulkPut(files);
+    for (const c of captures) await target.captures.put(c);
+    for (const { key, value } of kv) if (key !== 'legacyCopied') await target.kv.set(key, value);
+    return files.length > 0;
+  } finally {
+    old.close();
+  }
+}

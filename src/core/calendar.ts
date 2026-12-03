@@ -1,7 +1,6 @@
-// Calendar support: spotting events, the "Time:" line, iCalendar (.ics) output and Google Calendar links.
-// The task schema has no time field, so a time lives in the Markdown body as its first line:
-//   Time: 15:00
+// Calendar support: spotting events, task times (due_time), iCalendar (.ics) output and Google Calendar links.
 import { tokenize } from './normalize';
+import { rrule } from './recurrence';
 import type { Parsed } from './nlp';
 import type { Task } from './types';
 
@@ -26,16 +25,8 @@ export function looksLikeEvent(raw: string, parsed: Pick<Parsed, 'time' | 'due_d
   return eventWord && !!parsed.due_date && /\b(meeting|appointment|appt|interview|dentist|doctor|wedding|flight|party|birthday|concert|webinar|conference)\b/i.test(raw);
 }
 
-const TIME_LINE = /^Time:\s*(\d{1,2}):(\d{2})\s*$/im;
-
-export function timeOf(t: Pick<Task, 'notes'>): string | null {
-  const m = TIME_LINE.exec(t.notes);
-  return m ? `${m[1].padStart(2, '0')}:${m[2]}` : null;
-}
-
-export function withTime(notes: string, time: string | null): string {
-  const rest = notes.replace(TIME_LINE, '').trim();
-  return time ? `Time: ${time}${rest ? `\n\n${rest}` : ''}` : rest;
+export function timeOf(t: Pick<Task, 'due_time'>): string | null {
+  return t.due_time ?? null;
 }
 
 export const isEvent = (t: Pick<Task, 'tags'>) => t.tags.includes(EVENT_TAG);
@@ -83,7 +74,7 @@ function fold(line: string): string {
 }
 
 function description(t: Task): string {
-  const notes = withTime(t.notes, null);
+  const notes = t.notes;
   const steps = t.subtasks.map((s) => `${s.done ? '☑' : '☐'} ${s.text}`).join('\n');
   return [notes, steps, `${t.estimated_minutes} min · ${t.category} · ${t.project}`].filter(Boolean).join('\n\n');
 }
@@ -100,10 +91,10 @@ export function buildIcs(tasks: Task[], opts: IcsOptions): string {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Triage//Tasks//EN',
+    'PRODID:-//Hacer//Tasks//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
-    `X-WR-CALNAME:${esc(opts.calendarName ?? 'Triage')}`,
+    `X-WR-CALNAME:${esc(opts.calendarName ?? 'Hacer')}`,
     'X-PUBLISHED-TTL:PT1H',
     'REFRESH-INTERVAL;VALUE=DURATION:PT1H',
   ];
@@ -113,7 +104,7 @@ export function buildIcs(tasks: Task[], opts: IcsOptions): string {
     if (!span) continue;
     lines.push(
       'BEGIN:VEVENT',
-      `UID:${t.id}@triage`,
+      `UID:${t.id.replace(/-\d{8}$/, '')}@hacer`,
       `DTSTAMP:${utc(now)}`,
       span.allDay ? `DTSTART;VALUE=DATE:${dateOnly(span.start)}` : `DTSTART:${utc(span.start)}`,
       span.allDay ? `DTEND;VALUE=DATE:${dateOnly(span.end)}` : `DTEND:${utc(span.end)}`,
@@ -122,8 +113,10 @@ export function buildIcs(tasks: Task[], opts: IcsOptions): string {
       `CATEGORIES:${esc([t.category, ...t.tags.filter((x) => x !== EVENT_TAG)].join(','))}`,
       `STATUS:${t.status === 'done' ? 'CANCELLED' : 'CONFIRMED'}`,
       t.status === 'done' ? 'TRANSP:TRANSPARENT' : 'TRANSP:OPAQUE',
-      'END:VEVENT',
     );
+    const rule = t.recurrence && t.due_date ? rrule(t.recurrence, t.due_date) : null;
+    if (rule) lines.push(`RRULE:${rule}`);
+    lines.push('END:VEVENT');
   }
   lines.push('END:VCALENDAR');
   return lines.map(fold).join('\r\n') + '\r\n';

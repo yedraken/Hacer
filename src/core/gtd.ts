@@ -1,5 +1,6 @@
 // GTD rules (spec §8): Today + focus limit, parallel/sequential projects, and the widget snapshot.
 import { createdAt } from './files';
+import { folderFor } from './paths';
 import { ymd } from './nlp';
 import { compareTasks, isQuickWin } from './views';
 import type { Task } from './types';
@@ -33,15 +34,18 @@ export type ProjectFlow = 'parallel' | 'sequential';
 
 export interface ProjectMeta {
   flow: ProjectFlow;
-  /** Task ids in the order they must be done (sequential projects). */
+  /** Task ids in the order they must be done (sequential projects; rank keys take over when set). */
   order: string[];
+  /** Optional project goal (§8.2). */
+  goal_date?: string | null;
+  color?: string | null;
 }
 
 export const PROJECT_META_FILE = '_project.yaml';
 export const DEFAULT_META: ProjectMeta = { flow: 'parallel', order: [] };
 
 export function metaPath(project: string): string {
-  return `/${project}/${PROJECT_META_FILE}`;
+  return `${folderFor(project)}/${PROJECT_META_FILE}`;
 }
 
 export function parseProjectMeta(src: string): ProjectMeta {
@@ -56,11 +60,13 @@ export function parseProjectMeta(src: string): ProjectMeta {
       if (m) order.push(m[1]);
     }
   }
-  return { flow: flow ?? 'parallel', order };
+  const goal = /^goal_date:\s*["']?(\d{4}-\d{2}-\d{2})["']?\s*$/m.exec(src)?.[1] ?? null;
+  const color = /^color:\s*["']?([#\w-]+)["']?\s*$/m.exec(src)?.[1] ?? null;
+  return { flow: flow ?? 'parallel', order, goal_date: goal, color };
 }
 
 export function serializeProjectMeta(m: ProjectMeta): string {
-  return `# Triage project settings\nflow: ${m.flow}\norder: [${m.order.map((id) => JSON.stringify(id)).join(', ')}]\n`;
+  return `# Hacer project settings\nflow: ${m.flow}\norder: [${m.order.map((id) => JSON.stringify(id)).join(', ')}]\n${m.goal_date ? `goal_date: "${m.goal_date}"\n` : ''}${m.color ? `color: "${m.color}"\n` : ''}`;
 }
 
 /** Creation order: time-based ids sort by creation; others fall back to file name. */
@@ -73,6 +79,7 @@ export function byCreation(a: Task, b: Task): number {
 /** Tasks of one project in their sequence: ordered ids first, then the rest in creation order. */
 export function sequenceOf(tasks: Task[], meta: ProjectMeta): Task[] {
   const pos = new Map(meta.order.map((id, i) => [id, i] as const));
+  if (tasks.some((t) => t.rank)) return [...tasks].sort((a, b) => (a.rank && b.rank ? (a.rank < b.rank ? -1 : a.rank > b.rank ? 1 : 0) : a.rank ? -1 : b.rank ? 1 : 0) || (pos.get(a.id) ?? 1e9) - (pos.get(b.id) ?? 1e9) || byCreation(a, b));
   return [...tasks].sort((a, b) => {
     const pa = pos.get(a.id) ?? Number.MAX_SAFE_INTEGER;
     const pb = pos.get(b.id) ?? Number.MAX_SAFE_INTEGER;

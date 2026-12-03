@@ -1,7 +1,9 @@
 // Read and write task files: YAML frontmatter + Markdown body (spec §2).
 // The YAML subset is small on purpose: scalars, quoted strings, flow or block lists.
 // Files written by people or Zapier are parsed leniently; files we write are canonical.
-import { CATEGORIES, MINUTES, STATUSES, type Category, type Minutes, type Status, type SubTask, type Task, type TaskMeta } from './types';
+import { projectOf } from './paths';
+import { CATEGORIES, ENERGY, MINUTES, STATUSES, type Category, type Energy, type Minutes, type Status, type SubTask, type Task, type TaskMeta } from './types';
+
 
 const CHECK_RE = /^\s*[-*] \[( |x|X)\] (.*)$/;
 
@@ -134,19 +136,67 @@ const asTags = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typ
 
 // ---------- files ----------
 
-export function projectOf(path: string): string {
-  const parts = path.replace(/^\/+/, '').split('/');
-  parts.pop();
-  return parts.join('/') || 'Inbox';
+const SPEC_KEYS = ['id', 'title', 'status', 'estimated_minutes', 'urgency_score', 'category', 'tags', 'due_date', 'assignee'];
+const V3_KEYS = ['energy_level', 'recurrence', 'due_time', 'reminder', 'rank', 'calendar_event', 'completed_at'] as const;
+const KNOWN = new Set<string>([...SPEC_KEYS, ...V3_KEYS]);
+
+const FRONT_RE = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+// Body lines older versions used before due_time / calendar_event existed (D14 migrates them).
+const TIME_LINE = /^Time:\s*(\d{1,2}):(\d{2})\s*$/im;
+const CAL_LINE = /^Calendar:\s*(\S+)\s*$/im;
+
+/** A file is a task only if its frontmatter has a `status` key (A14). Anything else is a note. */
+export function isTaskContent(content: string): boolean {
+  const m = FRONT_RE.exec(content);
+  return !!m && /^status\s*:/m.test(m[1]);
 }
 
+/** Raw lines of top-level keys we don't know, with their indented / list continuation lines. */
+function extraLines(yamlSrc: string): string[] {
+  const out: string[] = [];
+  let keep = false;
+  for (const line of yamlSrc.split(/\r?\n/)) {
+    const kv = /^([A-Za-z_][\w-]*)\s*:/.exec(line);
+    if (kv) keep = !KNOWN.has(kv[1]);
+    else if (!/^(\s|-)/.test(line)) keep = false;
+    if (keep && line.trim()) out.push(line);
+  }
+  return out;
+}
+
+const asEnergy = (v: unknown): Energy | null => {
+  const s = asString(v).toLowerCase();
+  return (ENERGY as readonly string[]).includes(s) ? (s as Energy) : null;
+};
+const asTime = (v: unknown): string | null => {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(asString(v).trim());
+  return m && +m[1] < 24 && +m[2] < 60 ? `${m[1].padStart(2, '0')}:${m[2]}` : null;
+};
+const asOpt = (v: unknown): string | null => {
+  const s = asString(v).trim();
+  return s ? s : null;
+};
+
 export function parseTaskFile(path: string, content: string, fallbackId: () => string): Task {
-  const m = /^﻿?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(content);
+  const m = FRONT_RE.exec(content);
   const yaml = m ? parseYaml(m[1]) : {};
-  const body = m ? m[2] : content;
+  let body = m ? m[2] : content;
   const fileTitle = path.split('/').pop()!.replace(/\.md$/i, '');
+  // Legacy body lines → keys.
+  let legacyTime: string | null = null;
+  let legacyCal: string | null = null;
+  const tm = TIME_LINE.exec(body);
+  if (tm) {
+    legacyTime = asTime(`${tm[1]}:${tm[2]}`);
+    body = body.replace(TIME_LINE, '');
+  }
+  const cm = CAL_LINE.exec(body);
+  if (cm) {
+    legacyCal = cm[1];
+    body = body.replace(CAL_LINE, '');
+  }
   const { notes, subtasks } = splitBody(body);
-  return {
+  const task: Task = {
     id: asString(yaml.id) || fallbackId(),
     title: asString(yaml.title) || fileTitle,
     status: asStatus(yaml.status),
@@ -156,14 +206,26 @@ export function parseTaskFile(path: string, content: string, fallbackId: () => s
     tags: asTags(yaml.tags),
     due_date: asDate(yaml.due_date),
     assignee: asString(yaml.assignee) || 'self',
+    energy_level: asEnergy(yaml.energy_level),
+    recurrence: asOpt(yaml.recurrence),
+    due_time: asTime(yaml.due_time) ?? legacyTime,
+    reminder: asOpt(yaml.reminder),
+    rank: asOpt(yaml.rank),
+    calendar_event: asOpt(yaml.calendar_event) ?? legacyCal,
+    completed_at: asOpt(yaml.completed_at),
     path,
     project: projectOf(path),
     notes,
     subtasks,
   };
+  if (m) {
+    const extra = extraLines(m[1]);
+    if (extra.length) task.extra = extra;
+  }
+  return task;
 }
 
-export function serializeTask(t: TaskMeta & { notes: string; subtasks: SubTask[] }): string {
+export function serializeTask(t: TaskMeta & { notes: string; subtasks: SubTask[]; extra?: string[] }): string {
   const lines = [
     '---',
     `id: ${t.id}`,
@@ -175,8 +237,19 @@ export function serializeTask(t: TaskMeta & { notes: string; subtasks: SubTask[]
     `tags: [${t.tags.map(quote).join(', ')}]`,
     `due_date: ${t.due_date ? quote(t.due_date) : 'null'}`,
     `assignee: ${quote(t.assignee)}`,
-    '---',
   ];
+  for (const k of V3_KEYS) {
+    const v = t[k];
+    if (v != null && v !== '') lines.push(`${k}: ${quote(String(v))}`);
+  }
+  if (t.extra?.length) lines.push(...t.extra);
+  lines.push('---');
   const body = joinBody(t.notes, t.subtasks);
   return lines.join('\n') + '\n' + (body ? body + '\n' : '');
+}
+
+/** Body text of any Markdown file (frontmatter removed). */
+export function bodyOf(content: string): string {
+  const m = FRONT_RE.exec(content);
+  return m ? m[2] : content;
 }
