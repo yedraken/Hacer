@@ -5,9 +5,11 @@ import { PROVIDERS, PROVIDER_ORDER, detectProvider, isSafeBaseUrl, keyLooksValid
 import { platform } from '../adapters/platform';
 import type { Runtime } from '../app/runtime';
 import { phraseProblem, settings, type AppSettings, type PaperStyle, type Theme } from '../app/settings';
-import { DROPBOX_APP_KEY } from '../config';
+import { cloudApps, dropboxAppKey, setCloudApps } from '../config';
+import { finishDropboxCode, prefersCodeSignIn, startDropboxCode } from '../sync/dropboxAuth';
+import { switchCloud } from '../app/runtime';
 import { DROPS, FOCUS_LIMITS } from '../core';
-import { listCalendars } from '../app/calendarSync';
+import { ICS_TARGET, listCalendars } from '../app/calendarSync';
 import { Toggle, btn, ghost, input, note, section } from './kit';
 import { WrongPassphraseError, passphraseProblem } from '../sync/crypto';
 import { exportIcs, feedBlocked, stopCalendarFeed } from '../app/calendarFeed';
@@ -26,10 +28,15 @@ export function KeysSection() {
   const configured = useConfiguredProviders();
   const [key, setKey] = useState('');
   const [provider, setProvider] = useState<ProviderId>('groq');
+  // Picked by hand: a pasted key never overrides the choice (formats overlap, e.g. "sk-…").
+  const [picked, setPicked] = useState(false);
   const [remember, setRemember] = useState(canRememberKeys);
   const [msg, setMsg] = useState<Partial<Record<ProviderId | 'add', string>>>({});
   const detected = key ? detectProvider(key) : null;
-  const chosen = detected ?? provider;
+  useEffect(() => {
+    if (detected && !picked) setProvider(detected);
+  }, [detected, picked]);
+  const chosen = provider;
   const formatOk = !key || keyLooksValid(chosen, key);
 
   const ai = s.ai;
@@ -69,10 +76,10 @@ export function KeysSection() {
         autoComplete="off"
       >
         <div className="flex gap-2">
-          <select aria-label="Provider" className={`${input} w-auto`} value={chosen} onChange={(e) => setProvider(e.target.value as ProviderId)} disabled={!!detected}>
+          <select aria-label="Provider" className={`${input} w-auto max-w-[45%]`} value={chosen} onChange={(e) => (setProvider(e.target.value as ProviderId), setPicked(true))}>
             {PROVIDER_ORDER.map((id) => (
               <option key={id} value={id}>
-                {PROVIDERS[id].label}
+                {PROVIDERS[id].label} ({PROVIDERS[id].keyHint})
               </option>
             ))}
           </select>
@@ -100,8 +107,15 @@ export function KeysSection() {
             <input className={input} aria-label="Speech model (optional)" placeholder="speech model (optional)" value={ai.custom.sttModel} onChange={(e) => setAi({ custom: { ...ai.custom, sttModel: e.target.value.trim() } })} />
           </div>
         )}
-        {detected && <p className={note}>Looks like a {PROVIDERS[detected].label} key.</p>}
-        {!formatOk && <p className="text-[14px] text-pen-red">That doesn’t look like a {PROVIDERS[chosen].label} key ({PROVIDERS[chosen].keyHint}). Check you copied all of it.</p>}
+        {detected && detected !== chosen && (
+          <p className={note}>
+            This looks like a key for {PROVIDERS[detected].label}.{' '}
+            <button type="button" className="underline" onClick={() => (setProvider(detected), setPicked(true))}>
+              Use {PROVIDERS[detected].label}
+            </button>
+          </p>
+        )}
+        {!formatOk && <p className="text-[14px] text-ink-soft">{PROVIDERS[chosen].label} keys usually look like “{PROVIDERS[chosen].keyHint}”. If yours is different, you can still add it, and “Test” will check it.</p>}
         <div className="flex flex-wrap items-center gap-3">
           {canRememberKeys && <Toggle on={remember} onChange={setRemember} label="Remember on this device" />}
           <button type="submit" className={btn} disabled={!key}>
@@ -319,32 +333,69 @@ export function SyncSection({ rt }: { rt: Runtime }) {
   const [pass2, setPass2] = useState('');
   const [remember, setRemember] = useState(canRememberKeys);
   const [busy, setBusy] = useState(false);
-  useEffect(() => void rt.cloud.isConnected().then(setConnected), [rt]);
-
   const provider = s.syncProvider;
-  const available = provider === 'dropbox' ? !!DROPBOX_APP_KEY : googleConfigured();
-  const folder = provider === 'dropbox' ? `/Apps/<your Dropbox app>/` : 'My Drive/Hacer/';
+  const [apps, setApps] = useState(cloudApps());
+  const [ownKey, setOwnKey] = useState(false);
+  const [codeFlow, setCodeFlow] = useState<{ verifier: string } | null>(null);
+  const [code, setCode] = useState('');
+  const [switching, setSwitching] = useState(false);
+  useEffect(() => {
+    let live = true;
+    void rt.cloud.isConnected().then((c) => live && setConnected(c)).catch(() => live && setConnected(false));
+    return () => {
+      live = false;
+    };
+  }, [rt, provider, sync]);
+
+  const available = provider === 'dropbox' ? !!dropboxAppKey() : googleConfigured();
+  const folder = provider === 'dropbox' ? 'Dropbox › Apps › (your app folder)' : 'My Drive › Hacer';
 
   const switchTo = async (p: AppSettings['syncProvider']) => {
-    if (p === provider) return;
-    rt.mirror.stop();
-    if (connected) await rt.cloud.disconnect().catch(() => {});
-    await rt.mirror.reset();
-    encryption.reset();
-    await settings.update({ syncProvider: p });
-    location.reload(); // re-open with the other drive
+    if (p === provider || switching) return;
+    setSwitching(true);
+    setMsg('');
+    setCodeFlow(null);
+    try {
+      await switchCloud(rt, p);
+    } catch (e) {
+      setMsg(e instanceof Error ? e.message : 'Couldn’t switch drives');
+    } finally {
+      setSwitching(false);
+    }
+  };
+
+  const connected$ = () => {
+    setConnected(true);
+    setCodeFlow(null);
+    setCode('');
+    setMsg(`Connected. Syncing your tasks to ${provider === 'dropbox' ? 'Dropbox' : 'Google Drive'}…`);
+    void rt.mirror.start();
   };
 
   const connect = async () => {
     setMsg('');
     try {
       if (provider === 'dropbox') {
+        if (prefersCodeSignIn()) {
+          setCodeFlow(await startDropboxCode());
+          return;
+        }
         if (!(await connectDropbox())) return; // web navigates away and back
       } else await googleAuth.signIn();
-      setConnected(true);
-      void rt.mirror.start();
+      connected$();
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Sign-in failed');
+      const m = e instanceof Error ? e.message : 'Sign-in failed';
+      setMsg(provider === 'gdrive' && platform === 'capacitor' ? `${m}. Google Drive on Android needs this app registered in a Google Cloud project (package app.hacer and its signing SHA-1). Dropbox works without that.` : m);
+    }
+  };
+
+  const finishCode = async () => {
+    if (!codeFlow || !code.trim()) return;
+    try {
+      await finishDropboxCode(code, codeFlow.verifier);
+      connected$();
+    } catch {
+      setMsg('That code didn’t work. Codes expire after a few minutes: get a new one and paste it straight away.');
     }
   };
 
@@ -406,8 +457,75 @@ export function SyncSection({ rt }: { rt: Runtime }) {
               </button>
             ))}
           </div>
-          {!available ? (
-            <p className={note}>{provider === 'dropbox' ? 'Dropbox isn’t set up in this build (VITE_DROPBOX_APP_KEY).' : 'Google Drive isn’t set up in this build (VITE_GOOGLE_CLIENT_ID_…).'}</p>
+          {switching ? (
+            <p className={note}>Switching…</p>
+          ) : !available || ownKey ? (
+            <div className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="own-app">
+              <p className="text-[15px] font-medium text-ink">{provider === 'dropbox' ? 'Use your own Dropbox app' : 'Use your own Google client'}</p>
+              {provider === 'dropbox' ? (
+                <>
+                  <p className={note}>
+                    {available ? '' : 'This build has no Dropbox app key. '}Make a free app at dropbox.com/developers/apps (Scoped access, App folder), turn on files.content.write and files.content.read under Permissions, then paste its App key. It isn’t a secret.
+                  </p>
+                  <input className={input} aria-label="Dropbox app key" placeholder="App key" spellCheck={false} autoCapitalize="off" value={apps.dropbox ?? ''} onChange={(e) => setApps({ ...apps, dropbox: e.target.value.trim() })} />
+                </>
+              ) : (
+                <>
+                  <p className={note}>
+                    {available ? '' : 'This build has no Google client ID. '}In Google Cloud, enable the Drive API and create an OAuth client ({platform === 'tauri' ? 'type “Desktop app”' : 'type “Web application”, with this site as an authorised origin'}).
+                  </p>
+                  {platform === 'tauri' ? (
+                    <>
+                      <input className={input} aria-label="Google client ID" placeholder="…apps.googleusercontent.com" spellCheck={false} value={apps.googleDesktop ?? ''} onChange={(e) => setApps({ ...apps, googleDesktop: e.target.value.trim() })} />
+                      <input className={input} aria-label="Google client secret" placeholder="Client secret (desktop apps get one; it isn’t confidential)" spellCheck={false} value={apps.googleDesktopSecret ?? ''} onChange={(e) => setApps({ ...apps, googleDesktopSecret: e.target.value.trim() })} />
+                    </>
+                  ) : (
+                    <input className={input} aria-label="Google client ID" placeholder="…apps.googleusercontent.com" spellCheck={false} value={apps.googleWeb ?? ''} onChange={(e) => setApps({ ...apps, googleWeb: e.target.value.trim() })} />
+                  )}
+                </>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  className={btn}
+                  onClick={() => {
+                    setCloudApps(apps);
+                    setOwnKey(false);
+                    setMsg('Saved. Now connect.');
+                  }}
+                >
+                  Save
+                </button>
+                {ownKey && (
+                  <button type="button" className={ghost} onClick={() => setOwnKey(false)}>
+                    Cancel
+                  </button>
+                )}
+              </div>
+            </div>
+          ) : codeFlow ? (
+            <form
+              className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3"
+              data-testid="dropbox-code"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void finishCode();
+              }}
+            >
+              <p className={note}>Dropbox opened in your browser. Tap Allow, copy the code it shows, and paste it here.</p>
+              <input className={input} aria-label="Dropbox code" placeholder="Paste the code" spellCheck={false} autoCapitalize="off" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
+              <div className="flex flex-wrap gap-2">
+                <button type="submit" className={btn} disabled={!code.trim()}>
+                  Connect
+                </button>
+                <button type="button" className={ghost} onClick={() => void startDropboxCode().then(setCodeFlow)}>
+                  Open Dropbox again
+                </button>
+                <button type="button" className={ghost} onClick={() => setCodeFlow(null)}>
+                  Cancel
+                </button>
+              </div>
+            </form>
           ) : connected ? (
             <div className="flex flex-wrap items-center gap-3">
               <span className={note}>Connected to {rt.cloud.name} · {sync}</span>
@@ -429,10 +547,23 @@ export function SyncSection({ rt }: { rt: Runtime }) {
               </button>
             </div>
           ) : (
-            <button type="button" className={`${btn} self-start`} onClick={() => void connect()}>
-              Connect {provider === 'dropbox' ? 'Dropbox' : 'Google Drive'}
-            </button>
+            <div className="flex flex-col gap-2">
+              <button type="button" className={`${btn} self-start`} onClick={() => void connect()} data-testid="connect-cloud">
+                Connect {provider === 'dropbox' ? 'Dropbox' : 'Google Drive'}
+              </button>
+              <div className="flex flex-wrap gap-x-4 gap-y-1">
+                {provider === 'dropbox' && !prefersCodeSignIn() && (
+                  <button type="button" className="text-[14px] text-ink-soft underline" onClick={() => void startDropboxCode().then(setCodeFlow).catch((e) => setMsg(String(e)))}>
+                    Sign in with a code instead
+                  </button>
+                )}
+                <button type="button" className="text-[14px] text-ink-soft underline" onClick={() => setOwnKey(true)}>
+                  Use my own {provider === 'dropbox' ? 'Dropbox app key' : 'Google client ID'}
+                </button>
+              </div>
+            </div>
           )}
+          {msg && <p className={note} data-testid="sync-msg">{msg}</p>}
 
           {connected && (
             <div className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="encryption">
@@ -468,9 +599,8 @@ export function SyncSection({ rt }: { rt: Runtime }) {
               )}
             </div>
           )}
-          {msg && <p className={note}>{msg}</p>}
           <p className={note}>
-            Zapier / Make: have them create a plain .txt file in <code className="rounded bg-paper-2 px-1">{folder}{DROPS}/</code>. It becomes a task next time the app opens or gets focus.
+            Zapier / Make: have them create a plain .txt file in <code className="rounded bg-paper-2 px-1">{folder} › {DROPS}</code>. It becomes a task next time the app opens or gets focus.
             {provider === 'gdrive' && ' (Google Drive needs the full “drive” scope for this, because files made by Zapier are hidden from this app under the default scope.)'}
           </p>
         </>
@@ -595,10 +725,44 @@ export function CalendarSection({ rt }: { rt: Runtime }) {
   );
 }
 
+/** Your own Google OAuth client, for builds that ship without one (Drive sync and Calendar). */
+function GoogleClientForm({ onSaved }: { onSaved: () => void }) {
+  const [apps, setApps] = useState(cloudApps());
+  return (
+    <form
+      className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3"
+      data-testid="google-client"
+      onSubmit={(e) => {
+        e.preventDefault();
+        setCloudApps(apps);
+        onSaved();
+      }}
+    >
+      <p className={note}>
+        In Google Cloud Console: create a project, enable the Google Calendar API (and Drive API for sync), then Credentials → Create OAuth client ID →{' '}
+        {platform === 'tauri' ? '“Desktop app”. Paste its client ID and secret (desktop secrets aren’t confidential).' : `“Web application”, with ${location.origin} as an authorised JavaScript origin.`}
+      </p>
+      {platform === 'tauri' ? (
+        <>
+          <input className={input} aria-label="Google client ID" placeholder="…apps.googleusercontent.com" spellCheck={false} value={apps.googleDesktop ?? ''} onChange={(e) => setApps({ ...apps, googleDesktop: e.target.value.trim() })} />
+          <input className={input} aria-label="Google client secret" placeholder="Client secret" spellCheck={false} value={apps.googleDesktopSecret ?? ''} onChange={(e) => setApps({ ...apps, googleDesktopSecret: e.target.value.trim() })} />
+        </>
+      ) : (
+        <input className={input} aria-label="Google client ID" placeholder="…apps.googleusercontent.com" spellCheck={false} value={apps.googleWeb ?? ''} onChange={(e) => setApps({ ...apps, googleWeb: e.target.value.trim() })} />
+      )}
+      <button type="submit" className={`${btn} self-start`} disabled={platform === 'tauri' ? !apps.googleDesktop || !apps.googleDesktopSecret : !apps.googleWeb}>
+        Save
+      </button>
+    </form>
+  );
+}
+
 function CalendarPicker() {
   const s = useSettings();
-  const [list, setList] = useState<{ provider: 'android' | 'google' | 'link'; calendarId: string; name: string }[] | null>(null);
+  const [list, setList] = useState<{ provider: 'android' | 'google' | 'link' | 'ics'; calendarId: string; name: string }[] | null>(null);
   const [err, setErr] = useState('');
+  const [ownClient, setOwnClient] = useState(false);
+  const [, bump] = useState(0);
   const load = async () => {
     setErr('');
     try {
@@ -609,34 +773,95 @@ function CalendarPicker() {
     }
   };
   const target = s.calendarTarget;
+  if (platform === 'capacitor')
+    return (
+      <div className="flex flex-col gap-2" data-testid="calendar-target">
+        <p className={note}>
+          Which calendar: <b className="text-ink">{target ? target.name : 'not chosen (opens your calendar app)'}</b>
+        </p>
+        {list ? (
+          <select className={input} aria-label="Calendar" value={target?.calendarId ?? ''} onChange={(e) => void settings.update({ calendarTarget: list.find((x) => x.calendarId === e.target.value) ?? null })}>
+            <option value="">Pick a calendar…</option>
+            {list.map((c) => (
+              <option key={c.calendarId} value={c.calendarId}>
+                {c.name}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <button type="button" className={`${ghost} self-start border border-rule`} onClick={() => void load()}>
+            Choose a calendar on this phone
+          </button>
+        )}
+        {err && <p className="text-[14px] text-pen-red">{err}</p>}
+      </div>
+    );
+
+  // Windows and web: three ways, none of which needs anything set up except the first.
+  const mode = target?.provider === 'google' ? 'google' : target?.provider === 'ics' ? 'ics' : 'link';
+  const choice = (v: 'google' | 'ics' | 'link', label: string, hint: string) => (
+    <button
+      key={v}
+      type="button"
+      role="radio"
+      aria-checked={mode === v}
+      className={`flex flex-col items-start rounded-lg border p-3 text-left ${mode === v ? 'border-ink bg-card' : 'border-rule'}`}
+      onClick={() => {
+        if (v === 'link') void settings.update({ calendarTarget: null });
+        if (v === 'ics') void settings.update({ calendarTarget: ICS_TARGET });
+        if (v === 'google') {
+          if (googleConfigured()) void load();
+          else setOwnClient(true);
+        }
+      }}
+    >
+      <span className="text-[15px] font-medium">{label}</span>
+      <span className={note}>{hint}</span>
+    </button>
+  );
   return (
     <div className="flex flex-col gap-2" data-testid="calendar-target">
-      <p className={note}>
-        Which calendar: <b className="text-ink">{target ? target.name : platform === 'capacitor' ? 'not chosen (opens your calendar app)' : 'not chosen (opens Google Calendar prefilled)'}</b>
-      </p>
-      {list ? (
-        <select
-          className={input}
-          aria-label="Calendar"
-          value={target?.calendarId ?? ''}
-          onChange={(e) => {
-            const c = list.find((x) => x.calendarId === e.target.value) ?? null;
-            void settings.update({ calendarTarget: c });
-          }}
-        >
-          <option value="">Pick a calendar…</option>
+      <p className={note}>Where events go:</p>
+      <div className="flex flex-col gap-1" role="radiogroup" aria-label="Where events go">
+        {choice('link', 'Google Calendar, prefilled', 'Opens a ready-made event in your browser; you press Save. Nothing to set up.')}
+        {choice('ics', platform === 'tauri' ? 'Outlook / Windows Calendar' : 'Calendar app (.ics file)', 'Opens the event in this computer’s calendar app. Nothing to set up.')}
+        {choice('google', target?.provider === 'google' ? target.name.replace(/^Google: /, 'Google Calendar: ') : 'Google Calendar, automatically', 'Adds, moves and deletes events for you. Needs a one-time Google sign-in.')}
+      </div>
+      {list && (
+        <select className={input} aria-label="Calendar" value={target?.provider === 'google' ? target.calendarId : ''} onChange={(e) => void settings.update({ calendarTarget: list.find((x) => x.calendarId === e.target.value) ?? null })}>
+          <option value="">Pick a Google calendar…</option>
           {list.map((c) => (
             <option key={c.calendarId} value={c.calendarId}>
               {c.name}
             </option>
           ))}
         </select>
-      ) : (
-        <button type="button" className={`${ghost} self-start border border-rule`} onClick={() => void load()} disabled={platform !== 'capacitor' && !googleConfigured()}>
-          {platform === 'capacitor' ? 'Choose a calendar on this phone' : 'Connect Google Calendar'}
+      )}
+      {ownClient && !googleConfigured() && (
+        <>
+          <p className={note}>This build has no Google sign-in of its own. Add your own free Google client once, and Hacer can write events straight into your calendar:</p>
+          <GoogleClientForm
+            onSaved={() => {
+              setOwnClient(false);
+              bump((n) => n + 1);
+              void load();
+            }}
+          />
+        </>
+      )}
+      {googleConfigured() && !ownClient && (
+        <button type="button" className="self-start text-[13px] text-pencil underline" onClick={() => setOwnClient(true)}>
+          Use a different Google client
         </button>
       )}
-      {platform !== 'capacitor' && !googleConfigured() && <p className={note}>Google sign-in isn’t set up in this build, so events open prefilled in Google Calendar instead.</p>}
+      {ownClient && googleConfigured() && (
+        <GoogleClientForm
+          onSaved={() => {
+            setOwnClient(false);
+            bump((n) => n + 1);
+          }}
+        />
+      )}
       {err && <p className="text-[14px] text-pen-red">{err}</p>}
     </div>
   );

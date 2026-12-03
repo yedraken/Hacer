@@ -2,7 +2,7 @@
 import { systemNotify } from '../adapters/notify';
 import { platform } from '../adapters/platform';
 import type { SpeechSession } from '../adapters/speech';
-import { isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, todayStr, topQuickWins, widgetSnapshot, type Task } from '../core';
+import { addDaysStr, isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, todayStr, topQuickWins, widgetSnapshot, type Task } from '../core';
 import { localDb } from '../storage/db';
 import type { Runtime } from './runtime';
 import { settings } from './settings';
@@ -137,7 +137,14 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
       // The native side builds digests and widget "Done" from this snapshot while the app is closed.
       const open = tasks.filter((t) => t.status !== 'done').map((t) => ({ path: t.path, title: t.title, due: t.due_date, time: t.due_time ?? null, minutes: t.estimated_minutes, urgency: t.urgency_score, quick: isQuickWin(t), deep: isDeepWork(t) }));
       const ranked = one ? [one, ...snap.actionable.map((a) => tasks.find((t) => t.title === a.title)).filter((t): t is Task => !!t && t.path !== one.path)] : [];
-      const full = { ...snap, today: todayStr(), oneThing: ranked.slice(0, 5).map((t) => ({ path: t.path, title: t.title, detail: detailOf(t) })), open: open.slice(0, 300) };
+      // Ranked open tasks with paths and dates: the widget ticks, pushes and re-sorts after midnight on its own.
+      const items = [...tasks.filter((t) => t.status !== 'done' && !!t.due_date && t.due_date <= todayStr()), ...snap.actionable.map((a) => tasks.find((t) => t.title === a.title && t.status !== 'done')).filter((t): t is Task => !!t)]
+        .filter((t, i, all) => all.findIndex((x) => x.path === t.path) === i)
+        .concat(tasks.filter((t) => t.status !== 'done' && !!t.due_date && t.due_date > todayStr()).sort((a, b) => (a.due_date! < b.due_date! ? -1 : 1)).slice(0, 20))
+        .filter((t, i, all) => all.findIndex((x) => x.path === t.path) === i)
+        .slice(0, 60)
+        .map((t) => ({ path: t.path, title: t.title, minutes: t.estimated_minutes, project: t.project, quick: isQuickWin(t), due: t.due_date, time: t.due_time ?? null }));
+      const full = { ...snap, items, today: todayStr(), oneThing: ranked.slice(0, 5).map((t) => ({ path: t.path, title: t.title, detail: detailOf(t) })), open: open.slice(0, 300) };
       void TriageNative.updateWidget({ json: JSON.stringify(full) }).catch(() => {});
     }, 500);
   });
@@ -187,6 +194,17 @@ export async function handleCommand(rt: Runtime, type: string, path: string, dig
       break;
     case 'snooze':
       if (path) await rt.service.snooze(path, minutes ?? 10);
+      break;
+    case 'moveTomorrow': {
+      // Widget "Tmrw": the task itself moves to tomorrow (not just its reminder).
+      if (path) await rt.service.update(path, { due_date: addDaysStr(1), snoozed_until: null }, { skipTodayCheck: true });
+      break;
+    }
+    case 'reopen':
+      if (path) await rt.service.setStatus(path, 'todo', false);
+      break;
+    case 'today':
+      if (path) await rt.service.update(path, { due_date: todayStr(), snoozed_until: null }, { skipTodayCheck: true });
       break;
     case 'snooze60':
       if (path) await rt.service.snooze(path, 60);

@@ -202,6 +202,7 @@ class TriageNativePlugin : Plugin() {
         val json = call.getString("json") ?: return call.reject("json missing")
         WidgetData.save(context, json)
         scope.launch {
+            // Both widgets (the old check only looked for the main one, so The One Thing never refreshed).
             if (hasWidgets(context)) WidgetData.refresh(context)
         }
         call.resolve()

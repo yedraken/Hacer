@@ -1,6 +1,6 @@
 // Dropbox HTTP API v2, App Folder access, PKCE (no client secret ships).
 // The app folder (Dropbox shows it as /Apps/<app name>/) is the app root, i.e. "/MyApp" in the spec.
-import { DROPBOX_APP_KEY } from '../config';
+import { dropboxAppKey } from '../config';
 import { platform } from '../adapters/platform';
 import { SECRET_DROPBOX, secrets } from '../adapters/secrets';
 import { ConflictError, NotFoundError, StorageAuthError, StorageOfflineError, type ListResult, type RemoteEntry, type StorageAdapter } from './storageAdapter';
@@ -47,15 +47,15 @@ export async function createPkce(): Promise<{ verifier: string; challenge: strin
   return { verifier, challenge: b64url(digest) };
 }
 
-export function authorizeUrl(challenge: string, redirectUri: string, state: string): string {
+/** No redirect (null): Dropbox shows a code to paste back into the app. Works on every device. */
+export function authorizeUrl(challenge: string, redirectUri: string | null, state: string): string {
   const p = new URLSearchParams({
-    client_id: DROPBOX_APP_KEY,
+    client_id: dropboxAppKey(),
     response_type: 'code',
     code_challenge: challenge,
     code_challenge_method: 'S256',
     token_access_type: 'offline',
-    redirect_uri: redirectUri,
-    state,
+    ...(redirectUri ? { redirect_uri: redirectUri, state } : {}),
   });
   return `https://www.dropbox.com/oauth2/authorize?${p}`;
 }
@@ -64,7 +64,7 @@ async function tokenRequest(body: Record<string, string>): Promise<{ access_toke
   const res = await fetch('https://api.dropboxapi.com/oauth2/token', {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ client_id: DROPBOX_APP_KEY, ...body }),
+    body: new URLSearchParams({ client_id: dropboxAppKey(), ...body }),
     credentials: 'omit',
   });
   if (!res.ok) throw new StorageAuthError(`token ${res.status}`);
@@ -72,8 +72,8 @@ async function tokenRequest(body: Record<string, string>): Promise<{ access_toke
   return { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() + (j.expires_in - 60) * 1000 };
 }
 
-export async function exchangeCode(code: string, verifier: string, redirectUri: string): Promise<void> {
-  const t = await tokenRequest({ code, grant_type: 'authorization_code', code_verifier: verifier, redirect_uri: redirectUri });
+export async function exchangeCode(code: string, verifier: string, redirectUri: string | null): Promise<void> {
+  const t = await tokenRequest({ code: code.trim(), grant_type: 'authorization_code', code_verifier: verifier, ...(redirectUri ? { redirect_uri: redirectUri } : {}) });
   await saveTokens({ access_token: t.access_token, refresh_token: t.refresh_token ?? '', expires_at: t.expires_at });
 }
 

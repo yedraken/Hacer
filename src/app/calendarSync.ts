@@ -2,7 +2,7 @@
 // Windows/web → Google Calendar API (D5); otherwise a prefilled new-event page.
 // The event reference lives in the task's calendar_event key (D14).
 import { platform } from '../adapters/platform';
-import { eventSpan, googleCalendarUrl, rrule, type CalendarBusy, type Task } from '../core';
+import { buildIcs, eventSpan, googleCalendarUrl, rrule, type CalendarBusy, type Task } from '../core';
 import { googleAuth, googleConfigured } from '../sync/googleAuth';
 import { settings, type CalendarTarget } from './settings';
 import type { CalendarPort } from './taskService';
@@ -59,6 +59,25 @@ async function openLink(t: Task): Promise<void> {
   } else window.open(url, '_blank', 'noopener');
 }
 
+/** Windows / web without Google: hand one event to the computer's calendar app as an .ics file. */
+async function openIcs(t: Task): Promise<void> {
+  const ics = buildIcs([t], { scope: 'dated' });
+  const name = `${t.title.replace(/[^\p{L}\p{N} _-]/gu, '').slice(0, 40).trim() || 'event'}.ics`;
+  if (platform === 'tauri') {
+    const { invoke } = await import('@tauri-apps/api/core');
+    await invoke('open_ics', { name, content: ics });
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar;charset=utf-8' }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: name });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5_000);
+}
+
+export const ICS_TARGET: CalendarTarget = { provider: 'ics', calendarId: 'ics', name: 'Calendar app on this computer' };
+
 export const calendarPort: CalendarPort = {
   label() {
     const t = settings.get().calendarTarget;
@@ -89,6 +108,10 @@ export const calendarPort: CalendarPort = {
         timeZone: tz(),
       });
       return `android/${target.calendarId}/${r.eventId}`;
+    }
+    if (target?.provider === 'ics') {
+      await openIcs(t);
+      return null;
     }
     if (!target || target.provider !== 'google' || !(await googleAuth.connected())) {
       await openLink(t);

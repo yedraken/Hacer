@@ -104,4 +104,16 @@ describe('mirror', () => {
     await new Mirror({ adapter: cloud, files: B.store, kv: B.kvs, useLongpoll: false, onDrop: async () => {}, codec }).start();
     expect(B.files.get('/Inbox/abc123.md')!.content).toContain('Secret surprise party');
   });
+
+  it('switching drives uploads a full copy to the new one', async () => {
+    const one = new FakeCloud(), two = new FakeCloud();
+    const A = device();
+    A.files.set('/Inbox/Call Dave.md', local('/Inbox/Call Dave.md', task('Call Dave')));
+    const m = new Mirror({ adapter: one, files: A.store, kv: A.kvs, useLongpoll: false, onDrop: async () => {} });
+    await m.start();
+    expect(one.files.size).toBe(1);
+    await m.switchAdapter(two);
+    await m.start();
+    expect([...two.files.keys()]).toEqual(['/inbox/call dave.md']);
+  });
 });

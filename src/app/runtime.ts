@@ -34,6 +34,17 @@ function signal<T>(initial: T) {
 export const syncStatus = signal<SyncStatus>('off');
 export const remoteFolders = signal<string[]>([]);
 
+/** Settings → Sync: change drive in place (no reload). The old drive stays signed in. */
+export async function switchCloud(rt: Runtime, p: 'dropbox' | 'gdrive'): Promise<void> {
+  if (settings.get().syncProvider === p) return;
+  const next: StorageAdapter = p === 'gdrive' ? new GoogleDriveAdapter() : new DropboxAdapter();
+  await rt.mirror.switchAdapter(next);
+  rt.cloud = next;
+  encryption.reset();
+  await settings.update({ syncProvider: p });
+  if (await next.isConnected().catch(() => false)) void rt.mirror.start();
+}
+
 export interface Runtime {
   service: TaskService;
   mirror: Mirror;
@@ -57,7 +68,7 @@ async function boot(secondary: boolean): Promise<Runtime> {
   const mirror = new Mirror({
     adapter: cloud,
     codec: encryption,
-    prepare: () => encryption.prepare(cloud),
+    prepare: () => encryption.prepare(mirror.adapter),
     files: localDb.files,
     kv: localDb.kv,
     useLongpoll: platform !== 'capacitor',

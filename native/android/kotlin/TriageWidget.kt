@@ -5,18 +5,22 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
 import androidx.glance.LocalSize
+import androidx.glance.action.Action
+import androidx.glance.action.ActionParameters
+import androidx.glance.action.actionParametersOf
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
 import androidx.glance.appwidget.GlanceAppWidgetManager
 import androidx.glance.appwidget.GlanceAppWidgetReceiver
 import androidx.glance.appwidget.SizeMode
+import androidx.glance.appwidget.action.ActionCallback
+import androidx.glance.appwidget.action.actionRunCallback
 import androidx.glance.appwidget.action.actionStartActivity
 import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
@@ -44,122 +48,212 @@ import org.json.JSONObject
 
 /**
  * Home-screen widget (spec §9), Jetpack Compose Glance.
- *  - Phone (about 4x2): the top tasks (max 3, and never more than Today's focus limit) plus a "+" button.
- *  - Tablet (about 4x4 and larger): projects on the left, actionable tasks on the right.
- * It reads a snapshot the web app writes on every change (WidgetData), so it opens instantly and
- * never polls the cloud drive. (Native code can't read the WebView's IndexedDB directly.)
+ *  - Today's tasks (overdue first); "Up next" when nothing is due.
+ *  - Tick a box to complete, "Tmrw" to push it to tomorrow, tap a title to open it, + to type, mic to talk.
+ *  - Undo for the last tap.
+ * It reads a snapshot the web app writes on every change, so it never polls the cloud drive. Taps are
+ * queued (CommandQueue) and applied by the app; the widget hides the task straight away so it feels instant.
+ * The snapshot carries dates, so after midnight the widget re-sorts by itself (updatePeriodMillis).
  */
 
 // Notebook palette, day / night.
 private val Paper = ColorProvider(day = Color(0xFFFBFAF6), night = Color(0xFF111923))
+private val Card = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF16202C))
 private val Ink = ColorProvider(day = Color(0xFF1B2A4A), night = Color(0xFFECE7DA))
 private val Pencil = ColorProvider(day = Color(0xFF5F6673), night = Color(0xFF9EA6B2))
+private val Red = ColorProvider(day = Color(0xFFB3261E), night = Color(0xFFFF8A80))
 private val Highlight = ColorProvider(day = Color(0xFFB9F27C), night = Color(0xFF7EE05A))
 private val HighlightInk = ColorProvider(day = Color(0xFF17330A), night = Color(0xFF0B2104))
 private val Rule = ColorProvider(day = Color(0xFFDBE5F2), night = Color(0xFF1D2A39))
 
-data class WItem(val title: String, val minutes: Int, val project: String, val quick: Boolean)
+data class WItem(val path: String, val title: String, val minutes: Int, val project: String, val quick: Boolean, val due: String?, val time: String?)
 data class WProject(val name: String, val open: Int, val sequential: Boolean)
-data class WSnap(val top: List<WItem>, val actionable: List<WItem>, val projects: List<WProject>, val focusLimit: Int)
+data class WSnap(val items: List<WItem>, val projects: List<WProject>)
 
 object WidgetData {
     private const val PREFS = "smarttriage_widget"
     private const val KEY = "snapshot"
+    private const val STATE = "hacer_widget_state"
 
     fun raw(context: Context): String? = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null)
 
     fun save(context: Context, json: String) {
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY, json).apply()
+        // Taps the app has applied are in the new snapshot already; keep hiding only those still queued.
+        val pending = CommandQueue.pendingPaths(context)
+        val s = context.getSharedPreferences(STATE, Context.MODE_PRIVATE)
+        val kept = (s.getStringSet("handled", emptySet()) ?: emptySet()).filter { it in pending }.toSet()
+        s.edit().putStringSet("handled", kept).apply()
     }
 
     fun read(context: Context): WSnap {
-        val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(KEY, null) ?: return WSnap(emptyList(), emptyList(), emptyList(), 3)
+        val raw = raw(context) ?: return WSnap(emptyList(), emptyList())
         return runCatching {
             val o = JSONObject(raw)
-            fun items(key: String) = o.optJSONArray(key)?.let { a ->
-                (0 until a.length()).map { i ->
-                    val t = a.getJSONObject(i)
-                    WItem(t.optString("title"), t.optInt("minutes"), t.optString("project"), t.optBoolean("quick"))
+            // "items" (paths, dates) since round 4; older snapshots only had "actionable".
+            val a = o.optJSONArray("items") ?: o.optJSONArray("actionable")
+            val items = a?.let { arr ->
+                (0 until arr.length()).map { i ->
+                    val t = arr.getJSONObject(i)
+                    WItem(t.optString("path"), t.optString("title"), t.optInt("minutes"), t.optString("project"), t.optBoolean("quick"), t.optString("due").ifEmpty { null }?.takeIf { it != "null" }, t.optString("time").ifEmpty { null }?.takeIf { it != "null" })
                 }
             } ?: emptyList()
-            val projects = o.optJSONArray("projects")?.let { a ->
-                (0 until a.length()).map { i ->
-                    val p = a.getJSONObject(i)
-                    WProject(p.optString("name"), p.optInt("open"), p.optString("flow") == "sequential")
+            val projects = o.optJSONArray("projects")?.let { p ->
+                (0 until p.length()).map { i ->
+                    val x = p.getJSONObject(i)
+                    WProject(x.optString("name"), x.optInt("open"), x.optString("flow") == "sequential")
                 }
             } ?: emptyList()
-            WSnap(items("top"), items("actionable"), projects, o.optInt("focusLimit", 3))
-        }.getOrDefault(WSnap(emptyList(), emptyList(), emptyList(), 3))
+            WSnap(items, projects)
+        }.getOrDefault(WSnap(emptyList(), emptyList()))
+    }
+
+    fun handled(c: Context): Set<String> = c.getSharedPreferences(STATE, Context.MODE_PRIVATE).getStringSet("handled", emptySet()) ?: emptySet()
+
+    fun markHandled(c: Context, path: String) {
+        val s = c.getSharedPreferences(STATE, Context.MODE_PRIVATE)
+        s.edit().putStringSet("handled", handled(c) + path).apply()
+    }
+
+    fun unmark(c: Context, path: String) {
+        val s = c.getSharedPreferences(STATE, Context.MODE_PRIVATE)
+        s.edit().putStringSet("handled", handled(c) - path).apply()
+    }
+
+    /** The last tap, for Undo: type, path, title. */
+    fun setLast(c: Context, type: String?, path: String = "", title: String = "") {
+        c.getSharedPreferences(STATE, Context.MODE_PRIVATE).edit().putString("lastType", type).putString("lastPath", path).putString("lastTitle", title).putLong("lastAt", System.currentTimeMillis()).apply()
+    }
+
+    fun last(c: Context): Triple<String, String, String>? {
+        val s = c.getSharedPreferences(STATE, Context.MODE_PRIVATE)
+        val type = s.getString("lastType", null) ?: return null
+        if (System.currentTimeMillis() - s.getLong("lastAt", 0) > 60 * 60_000) return null
+        return Triple(type, s.getString("lastPath", "") ?: "", s.getString("lastTitle", "") ?: "")
+    }
+
+    /** What to show now: due today or overdue (minus anything just ticked), else what's next. */
+    fun visible(c: Context, snap: WSnap): Pair<String, List<WItem>> {
+        val today = Alarms.today()
+        val skip = handled(c)
+        val open = snap.items.filter { it.path.isEmpty() || it.path !in skip }
+        val due = open.filter { it.due != null && it.due <= today }.sortedWith(compareBy({ it.due ?: "" }, { it.time ?: "99" }))
+        if (due.isNotEmpty()) return "Today" to due
+        return "Up next" to open.filter { it.due == null || it.due > today }
     }
 
     suspend fun refresh(context: Context) {
-        TriageWidget().updateAll(context)
-        OneThingWidget().updateAll(context)
+        runCatching { TriageWidget().updateAll(context) }
+        runCatching { OneThingWidget().updateAll(context) }
     }
 }
 
-class TriageWidget : GlanceAppWidget() {
-    companion object {
-        private val PHONE = DpSize(250.dp, 110.dp)
-        private val TABLET = DpSize(400.dp, 250.dp)
-    }
+private val PATH = ActionParameters.Key<String>("path")
+private val TITLE = ActionParameters.Key<String>("title")
 
-    override val sizeMode = SizeMode.Responsive(setOf(PHONE, TABLET))
+class TriageWidget : GlanceAppWidget() {
+    override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snap = WidgetData.read(context)
         provideContent {
+            val snap = WidgetData.read(context)
             GlanceTheme {
-                if (LocalSize.current.width >= TABLET.width && LocalSize.current.height >= TABLET.height) TabletLayout(context, snap)
-                else PhoneLayout(context, snap)
+                val size = LocalSize.current
+                if (size.width >= 400.dp && size.height >= 250.dp) TabletLayout(context, snap)
+                else PhoneLayout(context, snap, size.height.value)
             }
         }
     }
 }
 
-private fun open(context: Context, uri: String) =
-    actionStartActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+private fun open(context: Context, uri: String): Action =
+    actionStartActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
 
 @Composable
-private fun Header(context: Context, title: String) {
+private fun RoundButton(label: String, action: Action, filled: Boolean) {
+    Box(
+        GlanceModifier.size(40.dp).cornerRadius(20.dp).background(if (filled) Ink else Rule).clickable(action),
+        contentAlignment = Alignment.Center,
+    ) { Text(label, style = TextStyle(color = if (filled) Paper else Ink, fontSize = if (label == "+") 22.sp else 16.sp, fontWeight = FontWeight.Bold)) }
+}
+
+@Composable
+private fun Header(context: Context, title: String, count: Int) {
     Row(GlanceModifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(title, style = TextStyle(color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold), modifier = GlanceModifier.defaultWeight())
-        // "+" opens the app's quick-add modal.
-        Box(
-            GlanceModifier.size(40.dp).cornerRadius(20.dp).background(Ink).clickable(open(context, "hacer://capture?mode=text")),
-            contentAlignment = Alignment.Center,
-        ) { Text("+", style = TextStyle(color = Paper, fontSize = 22.sp, fontWeight = FontWeight.Bold)) }
+        Column(GlanceModifier.defaultWeight().clickable(open(context, "hacer://open"))) {
+            Text(title, style = TextStyle(color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold))
+            if (count > 0) Text("$count left", style = TextStyle(color = Pencil, fontSize = 12.sp))
+        }
+        // Mic: quick voice capture. +: type a task.
+        RoundButton("🎤", open(context, "hacer://capture?mode=voice"), filled = false)
+        Spacer(GlanceModifier.width(8.dp))
+        RoundButton("+", open(context, "hacer://capture?mode=text"), filled = true)
+    }
+}
+
+@Composable
+private fun UndoLine(context: Context) {
+    val last = WidgetData.last(context) ?: return
+    val (type, _, title) = last
+    Row(GlanceModifier.fillMaxWidth().height(30.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text((if (type == "done") "✓ Done: " else "→ Tomorrow: ") + title, maxLines = 1, style = TextStyle(color = Pencil, fontSize = 12.sp), modifier = GlanceModifier.defaultWeight())
+        Text("Undo", style = TextStyle(color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold), modifier = GlanceModifier.padding(horizontal = 8.dp, vertical = 4.dp).clickable(actionRunCallback<WidgetUndo>()))
     }
 }
 
 @Composable
 private fun TaskLine(context: Context, item: WItem) {
-    Row(
-        GlanceModifier.fillMaxWidth().height(40.dp).clickable(open(context, "hacer://open")),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(GlanceModifier.size(14.dp).cornerRadius(3.dp).background(if (item.quick) Highlight else Rule)) {}
-        Spacer(GlanceModifier.width(8.dp))
-        Text(item.title, maxLines = 1, style = TextStyle(color = Ink, fontSize = 14.sp), modifier = GlanceModifier.defaultWeight())
-        Text(
-            "${item.minutes}m",
-            style = TextStyle(color = if (item.quick) HighlightInk else Pencil, fontSize = 13.sp, fontWeight = FontWeight.Bold),
-            modifier = if (item.quick) GlanceModifier.background(Highlight).cornerRadius(6.dp).padding(horizontal = 6.dp) else GlanceModifier,
-        )
+    val today = Alarms.today()
+    val overdue = item.due != null && item.due < today
+    val meta = listOfNotNull(
+        if (overdue) "overdue" else null,
+        item.time,
+        "${item.minutes}m",
+        item.project.takeIf { it.isNotEmpty() && it != "Inbox" },
+    ).joinToString(" · ")
+    Row(GlanceModifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
+        // Tick: complete.
+        Box(
+            GlanceModifier.size(40.dp).clickable(actionRunCallback<WidgetDone>(actionParametersOf(PATH to item.path, TITLE to item.title))),
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(GlanceModifier.size(20.dp).cornerRadius(5.dp).background(if (item.quick) Highlight else Ink), contentAlignment = Alignment.Center) {
+                Box(GlanceModifier.size(16.dp).cornerRadius(4.dp).background(if (item.quick) Highlight else Card)) {}
+            }
+        }
+        // Title: open the task.
+        Column(GlanceModifier.defaultWeight().clickable(open(context, if (item.path.isNotEmpty()) "hacer://task?path=" + Uri.encode(item.path) else "hacer://open"))) {
+            Text(item.title, maxLines = 1, style = TextStyle(color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium))
+            Text(meta, maxLines = 1, style = TextStyle(color = if (overdue) Red else if (item.quick) HighlightInk else Pencil, fontSize = 11.sp))
+        }
+        // Push to tomorrow.
+        if (item.path.isNotEmpty())
+            Text(
+                "Tmrw",
+                style = TextStyle(color = Pencil, fontSize = 12.sp, fontWeight = FontWeight.Medium),
+                modifier = GlanceModifier.padding(horizontal = 8.dp, vertical = 12.dp).clickable(actionRunCallback<WidgetTomorrow>(actionParametersOf(PATH to item.path, TITLE to item.title))),
+            )
     }
 }
 
 @Composable
-private fun PhoneLayout(context: Context, snap: WSnap) {
+private fun PhoneLayout(context: Context, snap: WSnap, height: Float) {
+    val (title, list) = WidgetData.visible(context, snap)
+    val hasUndo = WidgetData.last(context) != null
+    // Header ≈ 52dp, padding 24dp, undo line 30dp, rows 48dp each.
+    val rows = (((height - 76 - (if (hasUndo) 30 else 0)) / 48).toInt()).coerceIn(1, 8)
     Column(GlanceModifier.fillMaxSize().background(Paper).cornerRadius(20.dp).padding(12.dp)) {
-        Header(context, "Up next")
-        if (snap.top.isEmpty()) Text("Nothing waiting. Tap + to add.", style = TextStyle(color = Pencil, fontSize = 14.sp))
-        snap.top.forEach { TaskLine(context, it) }
+        Header(context, title, if (title == "Today") list.size else 0)
+        if (list.isEmpty()) Text("Nothing waiting. Tap + to add.", style = TextStyle(color = Pencil, fontSize = 14.sp), modifier = GlanceModifier.padding(top = 8.dp))
+        list.take(rows).forEach { TaskLine(context, it) }
+        if (list.size > rows) Text("+${list.size - rows} more", style = TextStyle(color = Pencil, fontSize = 12.sp), modifier = GlanceModifier.padding(start = 40.dp).clickable(open(context, "hacer://open")))
+        UndoLine(context)
     }
 }
 
 @Composable
 private fun TabletLayout(context: Context, snap: WSnap) {
+    val (title, list) = WidgetData.visible(context, snap)
     Row(GlanceModifier.fillMaxSize().background(Paper).cornerRadius(24.dp).padding(14.dp)) {
         Column(GlanceModifier.width(150.dp).fillMaxHeight()) {
             Text("Projects", style = TextStyle(color = Ink, fontSize = 18.sp, fontWeight = FontWeight.Bold))
@@ -177,11 +271,44 @@ private fun TabletLayout(context: Context, snap: WSnap) {
         Box(GlanceModifier.width(1.dp).fillMaxHeight().background(Rule)) {}
         Spacer(GlanceModifier.width(12.dp))
         Column(GlanceModifier.defaultWeight().fillMaxHeight()) {
-            Header(context, "Next actions")
+            Header(context, title, if (title == "Today") list.size else 0)
+            UndoLine(context)
             LazyColumn {
-                items(snap.actionable) { TaskLine(context, it) }
+                items(list.take(30)) { TaskLine(context, it) }
             }
         }
+    }
+}
+
+class WidgetDone : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val path = parameters[PATH] ?: return
+        if (path.isEmpty()) return
+        CommandQueue.add(context, "done", path)
+        WidgetData.markHandled(context, path)
+        WidgetData.setLast(context, "done", path, parameters[TITLE] ?: "")
+        WidgetData.refresh(context)
+    }
+}
+
+class WidgetTomorrow : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val path = parameters[PATH] ?: return
+        CommandQueue.add(context, "moveTomorrow", path)
+        WidgetData.markHandled(context, path)
+        WidgetData.setLast(context, "moveTomorrow", path, parameters[TITLE] ?: "")
+        WidgetData.refresh(context)
+    }
+}
+
+class WidgetUndo : ActionCallback {
+    override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
+        val (type, path, _) = WidgetData.last(context) ?: return
+        // Still queued: just drop it. Already applied by the app: queue the opposite.
+        if (!CommandQueue.removePending(context, type, path)) CommandQueue.add(context, if (type == "done") "reopen" else "today", path)
+        WidgetData.unmark(context, path)
+        WidgetData.setLast(context, null)
+        WidgetData.refresh(context)
     }
 }
 
@@ -190,5 +317,7 @@ class TriageWidgetReceiver : GlanceAppWidgetReceiver() {
 }
 
 /** Used by the plugin: is any widget placed? (Skip work when not.) */
-suspend fun hasWidgets(context: Context): Boolean =
-    GlanceAppWidgetManager(context).getGlanceIds(TriageWidget::class.java).isNotEmpty()
+suspend fun hasWidgets(context: Context): Boolean {
+    val m = GlanceAppWidgetManager(context)
+    return m.getGlanceIds(TriageWidget::class.java).isNotEmpty() || m.getGlanceIds(OneThingWidget::class.java).isNotEmpty()
+}

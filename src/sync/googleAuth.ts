@@ -1,16 +1,24 @@
 // Google sign-in for Drive sync, per platform. Tokens follow the same rules as API keys:
 // web → memory only; Windows/Android → OS keystore (refresh token) / Google Play services.
 import { platform } from '../adapters/platform';
+import { cloudApps } from '../config';
 import { secrets } from '../adapters/secrets';
 import { createPkce } from '../storage/dropbox';
 import { StorageAuthError } from '../storage/storageAdapter';
 
 const env = import.meta.env as Record<string, string | undefined>;
 export const GOOGLE = {
-  webClientId: env.VITE_GOOGLE_CLIENT_ID_WEB ?? '',
-  desktopClientId: env.VITE_GOOGLE_CLIENT_ID_DESKTOP ?? '',
+  // Build values, or your own from Settings → Sync (cloudApps).
+  get webClientId(): string {
+    return cloudApps().googleWeb?.trim() || (env.VITE_GOOGLE_CLIENT_ID_WEB ?? '');
+  },
+  get desktopClientId(): string {
+    return cloudApps().googleDesktop?.trim() || (env.VITE_GOOGLE_CLIENT_ID_DESKTOP ?? '');
+  },
   // Google issues a "secret" for installed (desktop) apps that is not confidential by design.
-  desktopClientSecret: env.VITE_GOOGLE_CLIENT_SECRET_DESKTOP ?? '',
+  get desktopClientSecret(): string {
+    return cloudApps().googleDesktopSecret?.trim() || (env.VITE_GOOGLE_CLIENT_SECRET_DESKTOP ?? '');
+  },
   // drive.file: only files and folders this app creates. Use ".../auth/drive" if Zapier must write
   // into Inbox_Drops (files made by another app are invisible under drive.file).
   scope: env.VITE_GOOGLE_DRIVE_SCOPE ?? 'https://www.googleapis.com/auth/drive.file',
@@ -24,6 +32,8 @@ export const scopes = () => (platform === 'capacitor' ? GOOGLE.scope : `${GOOGLE
 
 export function googleConfigured(): boolean {
   if (platform === 'tauri') return !!GOOGLE.desktopClientId;
+  // Android signs in through Google Play services (the app's own OAuth client), no ID needed here.
+  if (platform === 'capacitor') return true;
   return !!GOOGLE.webClientId;
 }
 

@@ -170,6 +170,28 @@ object CommandQueue {
         listener?.invoke()
     }
 
+    /** Paths with a command still waiting for the app. */
+    @Synchronized
+    fun pendingPaths(c: Context): Set<String> {
+        val q = runCatching { JSONArray(c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("q", "[]")) }.getOrDefault(JSONArray())
+        return (0 until q.length()).map { q.getJSONObject(it).optString("path") }.toSet()
+    }
+
+    /** Undo before the app ran: drop the queued command. True if one was removed. */
+    @Synchronized
+    fun removePending(c: Context, type: String, path: String): Boolean {
+        val p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val q = runCatching { JSONArray(p.getString("q", "[]")) }.getOrDefault(JSONArray())
+        val out = JSONArray()
+        var removed = false
+        for (i in 0 until q.length()) {
+            val o = q.getJSONObject(i)
+            if (!removed && o.optString("type") == type && o.optString("path") == path) removed = true else out.put(o)
+        }
+        if (removed) p.edit().putString("q", out.toString()).apply()
+        return removed
+    }
+
     @Synchronized
     fun drain(c: Context): JSONArray {
         val p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

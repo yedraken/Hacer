@@ -75,3 +75,29 @@ export async function completeWebRedirect(): Promise<boolean> {
   await exchangeCode(code, verifier, redirectUri());
   return true;
 }
+
+/**
+ * Sign in by code: Dropbox shows a code after you allow access, and you paste it here.
+ * Needs no redirect set up anywhere, so it works on Android, Windows and the web alike.
+ */
+export async function startDropboxCode(): Promise<{ verifier: string }> {
+  const { verifier, challenge } = await createPkce();
+  await openExternal(authorizeUrl(challenge, null, ''));
+  return { verifier };
+}
+
+export async function finishDropboxCode(code: string, verifier: string): Promise<void> {
+  await exchangeCode(code, verifier, null);
+}
+
+/** Android and Windows sign in by code unless this build has a verified redirect set up. */
+export function prefersCodeSignIn(): boolean {
+  if (platform === 'capacitor') return !import.meta.env.VITE_WEB_ORIGIN;
+  return false;
+}
+
+export async function openExternal(url: string): Promise<void> {
+  if (platform === 'tauri') return (await import('@tauri-apps/plugin-opener')).openUrl(url);
+  if (platform === 'capacitor') return (await import('@capacitor/browser')).Browser.open({ url });
+  window.open(url, '_blank', 'noopener');
+}

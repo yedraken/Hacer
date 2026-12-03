@@ -49,18 +49,10 @@ class OneThingWidget : GlanceAppWidget() {
     companion object {
         private const val PREFS = "hacer_onething"
 
-        fun markHandled(c: Context, path: String) {
-            val p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val day = Alarms.today()
-            val set = if (p.getString("day", "") == day) (p.getStringSet("handled", emptySet()) ?: emptySet()).toMutableSet() else mutableSetOf()
-            set.add(path)
-            p.edit().putString("day", day).putStringSet("handled", set).apply()
-        }
+        // Shared with the main widget: a task ticked on either one disappears from both.
+        fun markHandled(c: Context, path: String) = WidgetData.markHandled(c, path)
 
-        fun handled(c: Context): Set<String> {
-            val p = c.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            return if (p.getString("day", "") == Alarms.today()) p.getStringSet("handled", emptySet()) ?: emptySet() else emptySet()
-        }
+        fun handled(c: Context): Set<String> = WidgetData.handled(c)
     }
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -102,7 +94,8 @@ class OneThingDone : ActionCallback {
         val path = parameters[PATH] ?: return
         CommandQueue.add(context, "done", path)
         OneThingWidget.markHandled(context, path)
-        OneThingWidget().updateAll(context)
+        WidgetData.setLast(context, "done", path, "")
+        WidgetData.refresh(context)
     }
 }
 

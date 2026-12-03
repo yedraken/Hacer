@@ -31,7 +31,8 @@ export const DEFAULT_DIGESTS: Digest[] = [
 ];
 
 export interface CalendarTarget {
-  provider: 'android' | 'google' | 'link';
+  /** ics: open a one-event .ics in the computer's calendar app (Outlook, Windows Calendar). */
+  provider: 'android' | 'google' | 'link' | 'ics';
   calendarId: string;
   name: string;
 }

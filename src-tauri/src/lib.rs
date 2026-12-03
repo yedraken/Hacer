@@ -128,6 +128,15 @@ async fn hello_available() -> bool {
     false
 }
 
+/// Calendar without Google: write one event as .ics and open it in the default calendar app.
+#[tauri::command]
+fn open_ics(name: String, content: String) -> Result<(), String> {
+    let safe: String = name.chars().filter(|c| c.is_alphanumeric() || " _-.".contains(*c)).collect();
+    let file = std::env::temp_dir().join(if safe.ends_with(".ics") { safe } else { format!("{safe}.ics") });
+    std::fs::write(&file, content).map_err(|e| e.to_string())?;
+    tauri_plugin_opener::open_path(&file, None::<&str>).map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 fn get_one_thing(app: AppHandle) -> OneThing {
     app.state::<OneThingState>().0.lock().unwrap().clone()
@@ -347,6 +356,7 @@ pub fn run() {
             set_one_thing,
             show_nag,
             hello_verify,
+            open_ics,
             hello_available,
             get_nag,
             hide_nag,

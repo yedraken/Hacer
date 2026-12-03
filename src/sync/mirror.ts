@@ -87,6 +87,23 @@ export class Mirror {
     this.set('off');
   }
 
+  /**
+   * Point at another drive (Dropbox ⇄ Google Drive) without reloading the app. Every local file
+   * loses its old revision and is marked to upload, so the new drive gets a full copy; nothing
+   * from the old drive's revision numbers is sent to the new one (that used to fail mid-sync).
+   */
+  async switchAdapter(next: StorageAdapter): Promise<void> {
+    this.stop();
+    this.o.adapter = next;
+    this.remoteMeta.clear();
+    await this.reset();
+    await this.o.kv.del(FOLDERS_KEY);
+    for (const f of await this.o.files.all()) {
+      if (f.deleted) await this.o.files.remove(f.path);
+      else if (f.rev || !f.dirty) await this.o.files.put({ ...f, rev: null, dirty: true });
+    }
+  }
+
   /** Forget the remote cursor (e.g. after signing in to a different account). */
   async reset(): Promise<void> {
     this.cursor = null;
