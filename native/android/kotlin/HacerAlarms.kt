@@ -59,7 +59,7 @@ object Alarms {
 
     private fun reminderIntent(c: Context, o: JSONObject): PendingIntent {
         val i = Intent(c, ReminderReceiver::class.java).setAction("app.hacer.REMIND")
-            .putExtra("id", o.optString("id")).putExtra("path", o.optString("path"))
+            .putExtra("id", o.optString("id")).putExtra("path", o.optString("path")).putExtra("nag", o.optBoolean("nag"))
             .putExtra("title", o.optString("title")).putExtra("body", o.optString("body"))
         return PendingIntent.getBroadcast(c, ("r" + o.optString("path")).hashCode(), i, flags())
     }
@@ -201,8 +201,17 @@ class ReminderReceiver : BroadcastReceiver() {
             .addAction(0, "Done", Alarms.action(c, "done", path, id))
             .addAction(0, "Snooze 10 min", Alarms.action(c, "snooze", path, id, title))
             .addAction(0, "Tomorrow", Alarms.action(c, "tomorrow", path, id))
+            .apply {
+                // "Must not miss" (nag mode): a full-screen alarm over the lock screen, if allowed.
+                if (intent.getBooleanExtra("nag", false)) {
+                    val full = Intent(Intent.ACTION_VIEW, Uri.parse("hacer://task?path=" + Uri.encode(path))).setPackage(c.packageName)
+                        .putExtra("nag", true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                    setCategory(NotificationCompat.CATEGORY_ALARM)
+                    setFullScreenIntent(PendingIntent.getActivity(c, id + 7, full, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE), true)
+                }
+            }
             .build()
-        if (p.getBoolean("insistent", false)) n.flags = n.flags or Notification.FLAG_INSISTENT
+        if (p.getBoolean("insistent", false) || intent.getBooleanExtra("nag", false)) n.flags = n.flags or Notification.FLAG_INSISTENT
         runCatching { (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(id, n) }
     }
 }
@@ -270,5 +279,30 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         Alarms.armReminders(c)
         Alarms.armDigests(c)
+    }
+}
+
+/** "Remind me when I'm here" (D32): a geofence fired on arrival. */
+class GeofenceReceiver : BroadcastReceiver() {
+    override fun onReceive(c: Context, intent: Intent) {
+        val event = com.google.android.gms.location.GeofencingEvent.fromIntent(intent) ?: return
+        if (event.hasError() || event.geofenceTransition != com.google.android.gms.location.Geofence.GEOFENCE_TRANSITION_ENTER) return
+        Alarms.channels(c)
+        val titles = runCatching { JSONObject(Alarms.prefs(c).getString("fences", "{}")) }.getOrDefault(JSONObject())
+        for (g in event.triggeringGeofences ?: emptyList()) {
+            val info = titles.optJSONObject(g.requestId) ?: continue
+            val path = info.optString("path")
+            val id = ("geo" + path).hashCode()
+            val n = NotificationCompat.Builder(c, Alarms.CH_REMIND)
+                .setSmallIcon(c.applicationInfo.icon)
+                .setContentTitle(info.optString("title"))
+                .setContentText("You’re here")
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .setAutoCancel(true)
+                .setContentIntent(Alarms.open(c, "hacer://task?path=" + Uri.encode(path), id))
+                .addAction(0, "Done", Alarms.action(c, "done", path, id))
+                .build()
+            runCatching { (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(id, n) }
+        }
     }
 }

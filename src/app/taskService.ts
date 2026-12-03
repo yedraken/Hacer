@@ -64,6 +64,35 @@ import {
   type TaskMeta,
   type TriageResult,
 } from '../core';
+import {
+  EVENT_TEMPLATES,
+  HABITS_PATH,
+  applyPipeline,
+  archivable,
+  blockedPaths,
+  createsLoop,
+  derivePipeline,
+  dueSpawns,
+  guessIcon,
+  guessTemplate,
+  isEventPath,
+  isoLocal,
+  journalPath,
+  milestoneContent,
+  missedTasks,
+  parseHabits,
+  parseJournal,
+  parseMilestone,
+  parsePrep,
+  serializeHabits,
+  serializeJournal,
+  type Chip,
+  type DayLog,
+  type Habit,
+  type Milestone,
+  type PipelineState,
+  type RolloverMode,
+} from '../core';
 import type { Capture, LocalDb, LocalFile } from '../storage/repo';
 import { cardStore } from './cards';
 import { showSnackbar } from './events';
@@ -153,7 +182,7 @@ export class TaskService {
 
   hasAi(): boolean {
     const id = this.getSettings().ai.triageProvider;
-    return !!id && keyVault.has(id) && this.getSettings().sorting !== 'offline-only';
+    return !!id && keyVault.has(id) && this.getSettings().sorting !== 'offline-only' && !this.getSettings().strictPrivacy;
   }
 
   // ---------- capture & triage ----------
@@ -161,7 +190,13 @@ export class TaskService {
   async capture(raw: string, source: Source, opts: { project?: string; snackbar?: boolean; today?: boolean; due?: string | null } = {}): Promise<CaptureResult | null> {
     if (!raw.trim()) return null;
     const c: Capture = { id: newId(), raw: raw.trim(), source, project: opts.project ?? INBOX, createdAt: Date.now(), ...(opts.due !== undefined ? { due: opts.due } : {}) };
-    if (opts.today && !parseQuickAdd(c.raw).due_date && !parseQuickAdd(c.raw).someday) c.raw = `${c.raw} today`;
+    const parsed = parseQuickAdd(c.raw);
+    if (opts.today && !parsed.due_date && !parsed.someday && c.due === undefined) {
+      // A repeating task added on Today starts on its first real day ("every 3rd Tuesday" isn't today).
+      const first = parsed.recurrence ? nextOccurrence(parsed.recurrence, null, new Date(Date.now() - 864e5)) : null;
+      if (first) c.due = first;
+      else c.raw = `${c.raw} today`;
+    }
     await this.db.captures.put(c);
     const snack = opts.snackbar ?? true;
     const key = `cap-${c.id}`;
@@ -193,7 +228,7 @@ export class TaskService {
     const rule = stage1(c.raw);
     let result: TriageResult | null = rule;
     let via = rule ? 'rule' : 'offline';
-    if (!result && s.sorting === 'ai-first') {
+    if (!result && s.sorting === 'ai-first' && !s.strictPrivacy) {
       if (!this.hasAi() || !isOnline()) return null;
       const fromLlm = await this.withSlot(() => this.llm(parsed.title));
       if (fromLlm === undefined) return null;
@@ -308,6 +343,10 @@ export class TaskService {
     if (event && mode === 'auto') void this.addToCalendar(t.path, true);
     else if (event && mode === 'ask') await cardStore.add({ kind: 'event', id: `ev-${t.id}`, path: t.path, taskId: t.id, title: t.title, when: `${t.due_date}${t.due_time ? ` ${t.due_time}` : ''}` });
     // "Plan food for tomorrow": could be today or tomorrow. Ask once, with the guess already applied.
+    const { looksLikeMilestone } = await import('../core');
+    if (t.due_date && looksLikeMilestone(t.title, t.due_date)) await cardStore.add({ kind: 'countdown', id: `cd-${t.id}`, path: t.path, taskId: t.id, title: t.title, date: t.due_date });
+    // 2-minute rule: the quickest kind of capture, typed in the app, offers "do it now".
+    if (this.getSettings().quickDo && c.source === 'typed' && t.estimated_minutes <= 5 && /^\s*(send|reply|pay|text|email|forward|confirm|sign|check|book|order|rsvp|ring|call)\b/i.test(t.title)) await cardStore.add({ kind: 'quickdo', id: `qd-${t.id}`, path: t.path, taskId: t.id, title: t.title });
     if (parsed.ambiguous && c.due === undefined) await cardStore.add({ kind: 'when', id: `when-${t.id}`, path: t.path, taskId: t.id, title: t.title, options: parsed.ambiguous });
     if (!t.recurrence) {
       const rec = suggestRec(t.title, (await this.db.kv.get<Record<string, string | null>>('repeatAnswers')) ?? {});
@@ -561,6 +600,12 @@ export class TaskService {
 
   private async writeTask(t: Task, history?: Omit<HistoryEvent, 't'>): Promise<void> {
     const prev = await this.db.files.get(t.path);
+    // S19 / D18: pipeline_state is a mirror for other tools, refreshed on every write.
+    const open = new Set(tasksFromFiles(await this.db.files.all()).filter((x) => x.status !== 'done').map((x) => x.id));
+    t = { ...t, pipeline_state: derivePipeline(t, open) };
+    const last = (await this.db.kv.get<Record<string, PipelineState>>('pipelineWritten')) ?? {};
+    last[t.id] = t.pipeline_state!;
+    await this.db.kv.set('pipelineWritten', last);
     await this.db.files.put({ path: t.path, content: serializeTask(t), rev: prev?.rev ?? null, dirty: true, deleted: false, mtime: Date.now() });
     if (history) await this.appendHistory(t.id, { t: Date.now(), ...history });
     this.onChange();
@@ -612,6 +657,10 @@ export class TaskService {
   async setStatus(path: string, status: Status, undo = true): Promise<Task | null> {
     const t = await this.get(path);
     if (!t || t.status === status) return t;
+    if (status === 'done' && blockedPaths(await this.allTasks()).has(path)) {
+      showSnackbar({ key: `blocked-${t.id}`, message: `“${t.title}” waits for another task first.` });
+      return t;
+    }
     const done = status === 'done';
     const next = await this.update(path, { status, completed_at: done ? new Date().toISOString() : null }, { skipTodayCheck: true, history: { type: done ? 'completed' : t.status === 'done' ? 'reopened' : 'status', from: t.status, to: status } });
     let copyPath: string | null = null;
@@ -918,6 +967,221 @@ export class TaskService {
     const cutoff = Date.now() - days * 86_400_000;
     const old = (await this.binEntries()).filter((e) => e.at < cutoff).map((e) => e.path);
     if (old.length) await this.deleteForever(old);
+  }
+
+  // ---------- round 3 ----------
+
+  /** S19: a hand edit of pipeline_state in another tool is applied to Hacer's own fields (D18). */
+  async applyExternalPipelines(): Promise<void> {
+    const tasks = await this.allTasks();
+    const open = new Set(tasks.filter((x) => x.status !== 'done').map((x) => x.id));
+    const last = (await this.db.kv.get<Record<string, PipelineState>>('pipelineWritten')) ?? {};
+    for (const t of tasks) {
+      if (!t.pipeline_state || t.pipeline_state === derivePipeline(t, open) || t.pipeline_state === last[t.id]) continue;
+      const patch = applyPipeline(t, t.pipeline_state);
+      await this.update(t.path, patch as TaskPatch, { skipTodayCheck: true, history: { type: 'edited', note: `pipeline_state set to ${t.pipeline_state} elsewhere` } });
+    }
+  }
+
+  async setCustomStatus(path: string, status: string | null): Promise<void> {
+    await this.update(path, { custom_status: status?.trim() || null }, { skipTodayCheck: true });
+  }
+
+  async statuses(): Promise<string[]> {
+    const f = await this.db.files.get('/_config/statuses.json');
+    try {
+      const list = f && !f.deleted ? (JSON.parse(f.content) as string[]) : null;
+      if (Array.isArray(list) && list.length) return list;
+    } catch {
+      /* default */
+    }
+    const { DEFAULT_STATUSES } = await import('../core');
+    return DEFAULT_STATUSES;
+  }
+
+  async saveStatuses(list: string[]): Promise<void> {
+    await this.writeFile('/_config/statuses.json', JSON.stringify([...new Set(list.map((x) => x.trim()).filter(Boolean))].slice(0, 12), null, 1));
+  }
+
+  private async writeFile(path: string, content: string): Promise<void> {
+    const prev = await this.db.files.get(path);
+    if (prev && !prev.deleted && prev.content === content) return;
+    await this.db.files.put({ path, content, rev: prev?.rev ?? null, dirty: true, deleted: false, mtime: Date.now() });
+    this.onChange();
+  }
+
+  /** S22: hide until a moment (null = wake now). */
+  async snoozeTask(path: string, until: Date | null): Promise<void> {
+    await this.update(path, { snoozed_until: until ? isoLocal(until) : null }, { skipTodayCheck: true, history: { type: 'snoozed', to: until ? isoLocal(until) : 'woken' } });
+  }
+
+  /** S24 */
+  async setBlockedBy(path: string, ids: string[]): Promise<boolean> {
+    const t = await this.get(path);
+    if (!t) return false;
+    const tasks = await this.allTasks();
+    if (ids.some((id) => id === t.id || createsLoop(tasks, t.id, id))) {
+      showSnackbar({ key: 'loop', message: 'That would make the two tasks wait for each other.' });
+      return false;
+    }
+    await this.update(path, { blocked_by: [...new Set(ids)] }, { skipTodayCheck: true });
+    return true;
+  }
+
+  /** Drop links to tasks that no longer exist, so nothing waits forever. */
+  async tidyDependencies(): Promise<void> {
+    const tasks = await this.allTasks();
+    const ids = new Set(tasks.map((t) => t.id));
+    for (const t of tasks) {
+      const keep = (t.blocked_by ?? []).filter((id) => ids.has(id));
+      if (keep.length !== (t.blocked_by ?? []).length) await this.update(t.path, { blocked_by: keep }, { skipTodayCheck: true, history: { type: 'edited', note: 'A task it waited for was deleted' } });
+    }
+  }
+
+  async setChips(path: string, chips: Chip[]): Promise<void> {
+    await this.update(path, { chips }, { skipTodayCheck: true });
+  }
+
+  /** S23: once per day across devices (/_config/rollover.json). Returns paths for the morning sheet. */
+  async runRollover(mode: RolloverMode): Promise<string[]> {
+    const today = todayStr();
+    const f = await this.db.files.get('/_config/rollover.json');
+    let state: { date: string; mode: string; moved: string[] } | null = null;
+    try {
+      state = f && !f.deleted ? JSON.parse(f.content) : null;
+    } catch {
+      state = null;
+    }
+    if (state?.date === today) return state.mode === 'morning' ? state.moved : [];
+    const missed = missedTasks(await this.allTasks());
+    const moved: string[] = [];
+    if (mode !== 'snowball')
+      for (const t of missed) {
+        const next = await this.update(t.path, mode === 'clean' ? { due_date: null, due_time: null, failed_execution: true } : { due_date: null, due_time: null }, { skipTodayCheck: true, history: { type: 'edited', note: mode === 'clean' ? 'Didn’t happen: moved to Later' : 'Didn’t happen: waiting for your decision' } });
+        if (next) moved.push(next.path);
+      }
+    await this.writeFile('/_config/rollover.json', JSON.stringify({ date: today, mode, moved }));
+    return mode === 'morning' ? moved : [];
+  }
+
+  /** Auto-archive done tasks older than N days. */
+  async autoArchive(days: number): Promise<void> {
+    for (const t of archivable(await this.allTasks(), days)) {
+      const folder = folderFor(t.project);
+      await this.moveFile(t.path, `/_Archive/${t.project}${t.path.slice(folder.length)}`);
+    }
+  }
+
+  // ---- S21 workflows and attachments ----
+
+  async workflowNames(): Promise<string[]> {
+    return (await this.db.files.all())
+      .filter((f) => !f.deleted && /^\/templates\/workflows\/[^/]+\.md$/i.test(f.path))
+      .map((f) => f.path.split('/').pop()!.replace(/\.md$/i, ''))
+      .sort();
+  }
+
+  async applyWorkflow(path: string, name: string): Promise<void> {
+    const t = await this.get(path);
+    const f = (await this.db.files.all()).find((x) => !x.deleted && x.path.toLowerCase() === `/templates/workflows/${name.toLowerCase()}.md`);
+    if (!t || !f) return;
+    const fill = (s: string) =>
+      s.replace(/\{\{title\}\}/g, t.title).replace(/\{\{due(?:([+-]\d+)d)?\}\}/g, (_, off?: string) => {
+        if (!t.due_date) return 'the due date';
+        const [y, m, d] = t.due_date.split('-').map(Number);
+        const x = new Date(y, m - 1, d + (off ? +off : 0));
+        return x.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+      });
+    const have = new Set(t.subtasks.map((s) => s.text.toLowerCase()));
+    const steps = f.content
+      .split('\n')
+      .map((l) => /^\s*[-*] \[[ xX]\] (.+)$/.exec(l)?.[1])
+      .filter((x): x is string => !!x)
+      .map(fill)
+      .filter((x) => !have.has(x.toLowerCase()));
+    await this.update(path, { subtasks: [...t.subtasks, ...steps.map((text) => ({ text, done: false }))] }, { skipTodayCheck: true, history: { type: 'edited', note: `Workflow: ${name}` } });
+  }
+
+  async saveWorkflow(path: string, name: string): Promise<void> {
+    const t = await this.get(path);
+    if (!t?.subtasks.length) return;
+    await this.writeFile(`/Templates/Workflows/${fileStem(name, 40)}.md`, `# ${name}\n\n${t.subtasks.map((s) => `- [ ] ${s.text}`).join('\n')}\n`);
+  }
+
+  /** Images are stored as base64 text next to the tasks, so they sync (and encrypt) like everything else. */
+  async addAttachment(taskId: string, name: string, dataUrl: string): Promise<string> {
+    const safe = fileStem(name.replace(/\.[^.]+$/, ''), 40) + (/\.(\w{2,4})$/.exec(name)?.[0] ?? '');
+    const path = `/_attachments/${taskId}/${safe}.b64`;
+    await this.writeFile(path, dataUrl);
+    return `attachment:${taskId}/${safe}`;
+  }
+
+  async attachmentUrl(ref: string): Promise<string | null> {
+    const f = await this.db.files.get(`/_attachments/${ref.replace(/^attachment:/, '')}.b64`);
+    return f && !f.deleted && f.content.startsWith('data:') ? f.content : null;
+  }
+
+  // ---- S25 habits ----
+
+  async habits(): Promise<Habit[]> {
+    const f = await this.db.files.get(HABITS_PATH);
+    return f && !f.deleted ? parseHabits(f.content) : [];
+  }
+
+  async saveHabits(list: Habit[]): Promise<void> {
+    await this.writeFile(HABITS_PATH, serializeHabits(list));
+  }
+
+  async journal(date = todayStr()): Promise<DayLog> {
+    const f = await this.db.files.get(journalPath(date));
+    return f && !f.deleted ? parseJournal(f.path, f.content) : { date, habits: {}, note: '' };
+  }
+
+  /** Tap: yes/no flips; counts add one step. `value` sets it exactly. Creates the day's file on first log (D29). */
+  async logHabit(h: Habit, opts: { value?: number | boolean; date?: string } = {}): Promise<void> {
+    const date = opts.date ?? todayStr();
+    const log = await this.journal(date);
+    const cur = log.habits[h.id];
+    const next = opts.value !== undefined ? opts.value : h.kind === 'bool' ? cur !== true : Number(cur ?? 0) + h.step;
+    log.habits = { ...log.habits, [h.id]: next };
+    await this.writeFile(journalPath(date), serializeJournal(log));
+  }
+
+  // ---- S26 milestones ----
+
+  async createMilestone(title: string, date: string, yearly: boolean): Promise<string> {
+    const path = `/Events/${fileStem(title, 60)}.md`;
+    await this.writeFile(path, milestoneContent({ title, date, yearly, icon: guessIcon(title), template: guessTemplate(title) }));
+    return path;
+  }
+
+  milestonesFrom(files: LocalFile[]): Milestone[] {
+    return files.filter((f) => !f.deleted && isEventPath(f.path)).map((f) => parseMilestone(f.path, f.content)).filter((m): m is Milestone => !!m);
+  }
+
+  async prepFor(m: Milestone): Promise<string> {
+    const f = m.template ? (await this.db.files.all()).find((x) => !x.deleted && x.path.toLowerCase() === `/templates/events/${m.template!.toLowerCase()}.md`) : null;
+    return f ? f.content : m.template ? (EVENT_TEMPLATES[m.template] ?? '') : '';
+  }
+
+  /** Creates prep tasks whose T-minus day has come; stable ids mean one copy across devices. */
+  async spawnEventTasks(): Promise<void> {
+    const files = await this.db.files.all();
+    const ids = new Set(tasksFromFiles(files, (p) => p.toLowerCase().endsWith('.md')).map((t) => t.id));
+    for (const m of this.milestonesFrom(files)) {
+      for (const sp of dueSpawns(m, parsePrep(await this.prepFor(m), m.title))) {
+        if (ids.has(sp.id)) continue;
+        const built = buildTask(sp.title, { ...classifyOffline(sp.title), urgency_score: sp.urgency }, { project: INBOX, taken: await this.taken(), source: 'template', nameById: this.nameById() });
+        if (!built) continue;
+        await this.writeTask({ ...built.task, id: sp.id, due_date: sp.due, notes: `For ${m.title} (${m.date}).` }, { type: 'created', via: `countdown ${m.title}` });
+        ids.add(sp.id);
+      }
+      // Yearly milestones roll to next year once they've passed.
+      if (m.yearly && m.storedDate < todayStr() && m.date !== m.storedDate) {
+        const f = files.find((x) => x.path === m.path)!;
+        await this.writeFile(m.path, f.content.replace(/^event_date:.*$/m, `event_date: "${m.date}"`));
+      }
+    }
   }
 
   // ---------- one-time layout migration (D9) ----------

@@ -2,7 +2,8 @@
 // The YAML subset is small on purpose: scalars, quoted strings, flow or block lists.
 // Files written by people or Zapier are parsed leniently; files we write are canonical.
 import { projectOf } from './paths';
-import { CATEGORIES, ENERGY, MINUTES, STATUSES, type Category, type Energy, type Minutes, type Status, type SubTask, type Task, type TaskMeta } from './types';
+import { blockOf, dumpListOfMaps, parseListOfMaps } from './yamlBlocks';
+import { CATEGORIES, ENERGY, MINUTES, PIPELINE, STATUSES, type Category, type Chip, type Energy, type Minutes, type PipelineState, type Status, type SubTask, type Task, type TaskMeta } from './types';
 
 
 const CHECK_RE = /^\s*[-*] \[( |x|X)\] (.*)$/;
@@ -137,8 +138,9 @@ const asTags = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typ
 // ---------- files ----------
 
 const SPEC_KEYS = ['id', 'title', 'status', 'estimated_minutes', 'urgency_score', 'category', 'tags', 'due_date', 'assignee'];
-const V3_KEYS = ['energy_level', 'recurrence', 'due_time', 'reminder', 'rank', 'calendar_event', 'completed_at'] as const;
-const KNOWN = new Set<string>([...SPEC_KEYS, ...V3_KEYS]);
+const V3_KEYS = ['energy_level', 'recurrence', 'due_time', 'reminder', 'rank', 'calendar_event', 'completed_at', 'pipeline_state', 'custom_status', 'snoozed_until', 'optimal_time'] as const;
+const KNOWN = new Set<string>([...SPEC_KEYS, ...V3_KEYS, 'blocked_by', 'failed_execution', 'chips']);
+const CHIP_TYPES = ['contact', 'meeting', 'file', 'url', 'place'];
 
 const FRONT_RE = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
 // Body lines older versions used before due_time / calendar_event existed (D14 migrates them).
@@ -213,6 +215,17 @@ export function parseTaskFile(path: string, content: string, fallbackId: () => s
     rank: asOpt(yaml.rank),
     calendar_event: asOpt(yaml.calendar_event) ?? legacyCal,
     completed_at: asOpt(yaml.completed_at),
+    pipeline_state: (PIPELINE as readonly string[]).includes(asString(yaml.pipeline_state)) ? (asString(yaml.pipeline_state) as PipelineState) : null,
+    custom_status: asOpt(yaml.custom_status),
+    snoozed_until: asOpt(yaml.snoozed_until),
+    optimal_time: (['morning', 'afternoon', 'evening'] as const).find((x) => x === asString(yaml.optimal_time)) ?? null,
+    blocked_by: asTags(yaml.blocked_by),
+    failed_execution: asString(yaml.failed_execution) === 'true',
+    chips: m
+      ? parseListOfMaps(blockOf(m[1], 'chips'))
+          .filter((c) => CHIP_TYPES.includes(String(c.type)) && typeof c.uri === 'string')
+          .map((c) => ({ type: c.type as Chip['type'], name: String(c.name ?? c.uri), uri: String(c.uri) }))
+      : [],
     path,
     project: projectOf(path),
     notes,
@@ -242,6 +255,9 @@ export function serializeTask(t: TaskMeta & { notes: string; subtasks: SubTask[]
     const v = t[k];
     if (v != null && v !== '') lines.push(`${k}: ${quote(String(v))}`);
   }
+  if (t.blocked_by?.length) lines.push(`blocked_by: [${t.blocked_by.map(quote).join(', ')}]`);
+  if (t.failed_execution) lines.push('failed_execution: true');
+  if (t.chips?.length) lines.push(...dumpListOfMaps('chips', t.chips.map((c) => ({ type: c.type, name: c.name, uri: c.uri }))));
   if (t.extra?.length) lines.push(...t.extra);
   lines.push('---');
   const body = joinBody(t.notes, t.subtasks);

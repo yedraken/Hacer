@@ -143,13 +143,16 @@ class TriageNativePlugin : Plugin() {
     @PluginMethod
     fun shareFile(call: PluginCall) {
         val name = call.getString("name") ?: "export.ics"
-        val file = File(context.cacheDir, name).apply { writeText(call.getString("content") ?: "") }
+        val content = call.getString("content") ?: ""
+        val file = File(context.cacheDir, name).apply {
+            if (call.getString("encoding") == "base64") writeBytes(android.util.Base64.decode(content, android.util.Base64.DEFAULT)) else writeText(content)
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val send = Intent(Intent.ACTION_SEND)
             .setType(call.getString("mime") ?: "text/calendar")
             .putExtra(Intent.EXTRA_STREAM, uri)
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        context.startActivity(Intent.createChooser(send, "Export calendar").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        context.startActivity(Intent.createChooser(send, "Share").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         call.resolve()
     }
 
@@ -378,5 +381,101 @@ class TriageNativePlugin : Plugin() {
         val wm = context.applicationContext.getSystemService(android.content.Context.WIFI_SERVICE) as WifiManager
         val ssid = wm.connectionInfo?.ssid?.trim('"') ?: return null
         return if (ssid.isEmpty() || ssid == "<unknown ssid>") null else ssid
+    }
+
+    // ---------- reset, nag mode, location (round 3) ----------
+
+    @PluginMethod
+    fun resetNative(call: PluginCall) {
+        Alarms.saveReminders(context, org.json.JSONArray(), false, false)
+        Alarms.saveDigests(context, org.json.JSONArray())
+        (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancelAll()
+        runCatching { com.google.android.gms.location.LocationServices.getGeofencingClient(context).removeGeofences(geofencePending()) }
+        for (name in listOf("hacer_alarms", "hacer_commands", "hacer_onething", "smarttriage_widget", "smarttriage_captures", "smarttriage_wake")) {
+            context.getSharedPreferences(name, android.content.Context.MODE_PRIVATE).edit().clear().apply()
+        }
+        context.stopService(Intent(context, WakeWordService::class.java))
+        context.stopService(Intent(context, QuickCaptureService::class.java))
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun fullScreenStatus(call: PluginCall) {
+        val nm = context.getSystemService(android.app.NotificationManager::class.java)
+        call.resolve(JSObject().put("granted", Build.VERSION.SDK_INT < 34 || nm.canUseFullScreenIntent()))
+    }
+
+    @PluginMethod
+    fun openFullScreenSettings(call: PluginCall) {
+        val i = if (Build.VERSION.SDK_INT >= 34) Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:" + context.packageName))
+        else Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+        runCatching { activity.startActivity(i) }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun openAppSettings(call: PluginCall) {
+        runCatching { activity.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + context.packageName))) }
+        call.resolve()
+    }
+
+    @PluginMethod
+    fun backgroundLocationStatus(call: PluginCall) {
+        val ok = Build.VERSION.SDK_INT < 29 || androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_BACKGROUND_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        call.resolve(JSObject().put("granted", ok))
+    }
+
+    @PluginMethod
+    fun currentLocation(call: PluginCall) {
+        if (getPermissionState("location") != PermissionState.GRANTED) {
+            requestPermissionForAlias("location", call, "locationPerms")
+            return
+        }
+        fetchLocation(call)
+    }
+
+    @PermissionCallback
+    private fun locationPerms(call: PluginCall) {
+        if (getPermissionState("location") != PermissionState.GRANTED) return call.reject("Location permission is off")
+        fetchLocation(call)
+    }
+
+    @Suppress("MissingPermission")
+    private fun fetchLocation(call: PluginCall) {
+        com.google.android.gms.location.LocationServices.getFusedLocationProviderClient(context)
+            .getCurrentLocation(com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY, null)
+            .addOnSuccessListener { loc -> if (loc == null) call.reject("No location") else call.resolve(JSObject().put("lat", loc.latitude).put("lng", loc.longitude)) }
+            .addOnFailureListener { call.reject(it.message ?: "No location") }
+    }
+
+    private fun geofencePending(): android.app.PendingIntent =
+        android.app.PendingIntent.getBroadcast(context, 4242, Intent(context, GeofenceReceiver::class.java), android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_MUTABLE)
+
+    @Suppress("MissingPermission")
+    @PluginMethod
+    fun setGeofences(call: PluginCall) {
+        val items = call.getArray("items") ?: JSArray()
+        val client = com.google.android.gms.location.LocationServices.getGeofencingClient(context)
+        client.removeGeofences(geofencePending())
+        val info = org.json.JSONObject()
+        val fences = (0 until items.length()).map { i ->
+            val o = items.getJSONObject(i)
+            info.put(o.getString("id"), org.json.JSONObject().put("path", o.getString("path")).put("title", o.getString("title")))
+            com.google.android.gms.location.Geofence.Builder()
+                .setRequestId(o.getString("id"))
+                .setCircularRegion(o.getDouble("lat"), o.getDouble("lng"), o.optDouble("radius", 150.0).toFloat())
+                .setExpirationDuration(com.google.android.gms.location.Geofence.NEVER_EXPIRE)
+                .setTransitionTypes(com.google.android.gms.location.Geofence.GEOFENCE_TRANSITION_ENTER)
+                .build()
+        }
+        Alarms.prefs(context).edit().putString("fences", info.toString()).apply()
+        val fine = androidx.core.content.ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        if (fences.isEmpty() || !fine) return call.resolve()
+        val req = com.google.android.gms.location.GeofencingRequest.Builder()
+            .setInitialTrigger(com.google.android.gms.location.GeofencingRequest.INITIAL_TRIGGER_ENTER)
+            .addGeofences(fences).build()
+        client.addGeofences(req, geofencePending())
+            .addOnSuccessListener { call.resolve() }
+            .addOnFailureListener { call.reject(it.message ?: "Couldn’t set location reminders") }
     }
 }

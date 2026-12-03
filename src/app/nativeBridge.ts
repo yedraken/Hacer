@@ -2,7 +2,7 @@
 import { systemNotify } from '../adapters/notify';
 import { platform } from '../adapters/platform';
 import type { SpeechSession } from '../adapters/speech';
-import { isDeepWork, isQuickWin, lockedTasks, nextOneThing, normalizeSpoken, todayStr, topQuickWins, widgetSnapshot, type Task } from '../core';
+import { isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, todayStr, topQuickWins, widgetSnapshot, type Task } from '../core';
 import { localDb } from '../storage/db';
 import type { Runtime } from './runtime';
 import { settings } from './settings';
@@ -131,7 +131,7 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
   localDb.files.subscribe((files) => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(async () => {
-      const tasks = tasksFromFiles(files);
+      const tasks = tasksFromFiles(files).filter((t) => !isSnoozed(t));
       const snap = widgetSnapshot(tasks, metasFromFiles(files), settings.get().focusLimit);
       const one = await oneThing(tasks, files);
       // The native side builds digests and widget "Done" from this snapshot while the app is closed.

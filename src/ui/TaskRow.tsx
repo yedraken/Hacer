@@ -1,7 +1,8 @@
 // One ruled line: checkbox · title + details · minutes. Swipe right = done; swipe left reveals
 // Today / Tomorrow / Someday / Delete; a long swipe left = Delegate (A16). Dragging uses the grip only (A23).
 import { useRef, useState, type HTMLAttributes } from 'react';
-import { agoLabel, createdAt, describeReminder, isDeepWork, isEvent, isQuickWin, isStarred, subtaskProgress, type DecayStage, type Task } from '../core';
+import { SIZE_LABEL, agoLabel, createdAt, describeReminder, isDeepWork, isEvent, isQuickWin, isStarred, optimalTime, subtaskProgress, type DecayStage, type Task } from '../core';
+import { ChipRow, StatusBadge } from './round3';
 import { Checkbox } from './Checkbox';
 import { AlarmClock, ArrowDown, ArrowUp, Bell, CalendarDays, GripVertical, ICON, Lock, Repeat, Star } from './icons';
 
@@ -29,6 +30,9 @@ export interface RowActions {
   onTomorrow?: () => void;
   onSomeday?: () => void;
   onDelegate?: () => void;
+  onSnooze?: () => void;
+  /** Hold or right-click the checkbox (S19). */
+  onStatus?: (x: number, y: number) => void;
 }
 
 interface Props extends RowActions {
@@ -43,6 +47,8 @@ interface Props extends RowActions {
   reminderDefault?: number | null;
   /** From @hello-pangea/dnd: the grip is the only drag handle. */
   dragHandle?: HTMLAttributes<HTMLElement> | null;
+  sizes?: boolean;
+  waitsFor?: string | null;
 }
 
 export function TaskRow(p: Props) {
@@ -53,6 +59,8 @@ export function TaskRow(p: Props) {
   const [dx, setDx] = useState(0);
   const [open, setOpen] = useState(false);
   const drag = useRef<{ x: number; y: number; active: boolean } | null>(null);
+  const holdT = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const tod = optimalTime(task);
   const due = dueLabel(task.due_date);
   const created = showCreated ? createdAt(task.id) : null;
   const prog = subtaskProgress(task);
@@ -71,6 +79,7 @@ export function TaskRow(p: Props) {
   const buttons: [string, (() => void) | undefined, string][] = [
     ['Today', p.onToday, 'text-ink'],
     ['Tomorrow', p.onTomorrow, 'text-ink'],
+    ['Snooze', p.onSnooze, 'text-ink'],
     ['Someday', p.onSomeday, 'text-ink'],
     ['Delete', p.onDelete, 'text-pen-red'],
   ];
@@ -108,7 +117,7 @@ export function TaskRow(p: Props) {
       )}
       <div
         className={`relative flex min-h-14 items-center gap-1 pr-1 ${selected ? 'bg-paper-2' : ''} ${dx || open ? 'bg-paper' : ''}`}
-        style={{ transform: open ? 'translateX(-17rem)' : dx ? `translateX(${dx}px)` : undefined, touchAction: 'pan-y', transition: drag.current?.active ? 'none' : 'transform 160ms ease' }}
+        style={{ transform: open ? 'translateX(-21rem)' : dx ? `translateX(${dx}px)` : undefined, touchAction: 'pan-y', transition: drag.current?.active ? 'none' : 'transform 160ms ease' }}
         onPointerDown={(e) => {
           if (e.pointerType !== 'mouse' && !(e.target as HTMLElement).closest('[data-grip]')) drag.current = { x: e.clientX, y: e.clientY, active: false };
         }}
@@ -117,7 +126,7 @@ export function TaskRow(p: Props) {
           if (!d) return;
           const mx = e.clientX - d.x;
           if (!d.active && Math.abs(mx) > 12 && Math.abs(mx) > Math.abs(e.clientY - d.y) * 1.5) d.active = true;
-          if (d.active) setDx(open ? Math.min(0, mx - 272) : mx);
+          if (d.active) setDx(open ? Math.min(0, mx - 336) : mx);
         }}
         onPointerUp={() => {
           const d = drag.current;
@@ -140,18 +149,40 @@ export function TaskRow(p: Props) {
           <span className="grid size-12 shrink-0 place-items-center text-pencil" title="Waits for the step before it" aria-label="Locked: do the step before first">
             <Lock {...ICON} size={16} />
           </span>
-        ) : decay >= 7 && task.status !== 'done' ? (
+        ) : (
+          <span
+            className="contents"
+            onContextMenu={(e) => {
+              if (!p.onStatus) return;
+              e.preventDefault();
+              p.onStatus(e.clientX, e.clientY);
+            }}
+            onPointerDown={(e) => {
+              if (!p.onStatus || e.pointerType === 'mouse') return;
+              const { clientX, clientY } = e;
+              holdT.current = setTimeout(() => {
+                if (navigator.vibrate) navigator.vibrate(15);
+                p.onStatus!(clientX, clientY);
+              }, 500);
+            }}
+            onPointerUp={() => holdT.current && clearTimeout(holdT.current)}
+            onPointerLeave={() => holdT.current && clearTimeout(holdT.current)}
+          >
+          {decay >= 7 && task.status !== 'done' ? (
           <span className="relative">
             <Checkbox checked={striking} onToggle={complete} label={`Complete ${task.title}`} accent={quick} />
             <span aria-label={`Untouched for ${decay}+ days`} className="pointer-events-none absolute -right-0.5 top-1 text-[12px] text-pen-red">⚠</span>
           </span>
         ) : (
           <Checkbox checked={striking || task.status === 'done'} onToggle={complete} label={`Complete ${task.title}`} accent={quick} />
+          )}
+          </span>
         )}
         <button type="button" className="flex min-h-14 min-w-0 flex-1 flex-col justify-center gap-0.5 text-left" onClick={(e) => (e.stopPropagation(), open ? setOpen(false) : p.onOpen())}>
           <span className={`flex items-center gap-1.5 truncate text-[16px] leading-snug ${deep || locked || decay >= 7 ? 'text-pencil' : 'text-ink'} ${striking ? 'strike' : ''}`}>
             {isStarred(task) && <Star {...ICON} size={14} className="shrink-0 fill-current text-ink" aria-label="Important" />}
             <span className="truncate">{task.title}</span>
+            <StatusBadge status={task.custom_status} />
           </span>
           <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] leading-tight text-pencil">
             {task.project !== 'Inbox' && <span className="truncate">{task.project}</span>}
@@ -164,6 +195,10 @@ export function TaskRow(p: Props) {
             )}
             {isEvent(task) && <CalendarDays {...ICON} size={13} aria-label="Event" />}
             {task.recurrence && <Repeat {...ICON} size={13} aria-label="Repeats" />}
+            {tod && <span title={tod === 'morning' ? 'Best in the morning' : 'Fine for the afternoon'} aria-label={tod === 'morning' ? 'Best in the morning' : 'Fine for the afternoon'}>{tod === 'morning' ? '☀' : '◐'}</span>}
+            {locked && p.waitsFor && <span>· waits for {p.waitsFor}</span>}
+            {due?.overdue && <span className="rounded bg-pen-red px-1 text-[11px] font-bold text-paper">Overdue</span>}
+            {task.chips?.length ? <ChipRow chips={task.chips} small /> : null}
             {remind && (
               <span className="flex items-center gap-0.5">
                 {task.reminder ? <AlarmClock {...ICON} size={13} aria-hidden /> : <Bell {...ICON} size={13} aria-hidden />}
@@ -198,6 +233,7 @@ export function TaskRow(p: Props) {
         )}
         {!suggestion && (
           <span data-testid="pill" className={`shrink-0 px-1.5 py-0.5 text-[14px] font-medium tabular-nums ${quick ? 'hl font-bold' : deep ? 'text-pencil' : 'text-ink-soft'}`}>
+            {p.sizes && SIZE_LABEL[task.estimated_minutes] ? <span className="mr-1 text-[11px] text-pencil">{SIZE_LABEL[task.estimated_minutes]}</span> : null}
             {task.estimated_minutes}m
           </span>
         )}

@@ -8,6 +8,7 @@ import { useApp } from './ctx';
 import { ChevronRight, ICON, Search } from './icons';
 import { Segmented, Sheet, Toggle, btn, ghost, input, note, section } from './kit';
 import { useMediaQuery, useSettings } from './hooks';
+import { HabitsSettings, ResetSection, Round3Settings } from './round3';
 import { AppearanceSection, CalendarSection, FocusSection, KeysSection, PlatformSection, SyncSection, VoiceSection } from './SettingsPanel';
 
 const h3 = 'text-[17px] font-semibold leading-tight text-ink';
@@ -121,6 +122,11 @@ function RemindersSection() {
       {platform === 'capacitor' && (
         <button type="button" className={`${ghost} self-start border border-rule`} onClick={async () => (await import('../adapters/nativePlugin')).TriageNative.openExactAlarmSettings()}>
           “Alarms & reminders” permission (rings on time)
+        </button>
+      )}
+      {platform === 'capacitor' && (
+        <button type="button" className={`${ghost} self-start border border-rule`} onClick={async () => (await import('../adapters/nativePlugin')).TriageNative.openFullScreenSettings()}>
+          Full-screen alarms for “must not miss” tasks
         </button>
       )}
       <p className={note}>Do Not Disturb is respected.</p>
@@ -256,12 +262,14 @@ const GROUPS: Group[] = [
   { id: 'ai', title: 'Sorting & AI', words: 'ai key keys provider groq openai anthropic offline sorting triage', render: () => (<><SortingSection /><KeysSection /></>) },
   { id: 'calendar', title: 'Calendar', words: 'calendar google samsung events ics feed export alert busy', render: (rt) => <CalendarSection rt={rt} /> },
   { id: 'today', title: 'Today & digest', words: 'today focus limit digest morning evening weekly review rollover someday incubator important', render: () => <TodaySection /> },
+  { id: 'habits', title: 'Habits', words: 'habit streak journal water workout meditate', render: () => <HabitsSettings /> },
+  { id: 'flow', title: 'Rollover, statuses & privacy', words: 'rollover overdue snowball clean slate morning archive status wheel privacy strict images 2-minute sizes xs', render: () => <Round3Settings /> },
   { id: 'reminders', title: 'Reminders', words: 'reminder buzz alarm notification vibrate lock screen', render: () => <RemindersSection /> },
   { id: 'contexts', title: 'Contexts, energy & Zen', words: 'context home work wifi energy peak slump zen mute', render: () => <ContextsSection /> },
   { id: 'voice', title: 'Voice', words: 'voice mic catchphrase wake speech', render: () => <VoiceSection /> },
   { id: 'sync', title: 'Sync & encryption', words: 'sync dropbox google drive encryption passphrase cloud', render: (rt) => <SyncSection rt={rt} /> },
   { id: 'device', title: platform === 'capacitor' ? 'Android extras' : platform === 'tauri' ? 'Windows' : 'Apps', words: 'android widget notification windows hotkey tray autostart', render: () => <PlatformSection /> },
-  { id: 'data', title: 'Data', words: 'bin trash deleted tour example', render: () => <DataSection /> },
+  { id: 'data', title: 'Data & reset', words: 'bin trash deleted tour example reset erase export clear', render: () => (<><DataSection /><ResetSection /></>) },
   { id: 'about', title: 'About', words: 'about privacy', render: () => <AboutSection /> },
 ];
 

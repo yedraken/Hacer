@@ -60,6 +60,20 @@
         "skipTaskbar": true,
         "visible": false,
         "focus": false
+      },
+      {
+        "label": "nag",
+        "title": "Reminder",
+        "url": "index.html#/nag",
+        "width": 420,
+        "height": 180,
+        "decorations": false,
+        "alwaysOnTop": true,
+        "resizable": false,
+        "skipTaskbar": false,
+        "visible": false,
+        "center": true,
+        "focus": true
       }
     ],
     "security": {

@@ -6,7 +6,8 @@
     "main",
     "quickadd",
     "listening",
-    "onething"
+    "onething",
+    "nag"
   ],
   "permissions": [
     "core:default",
@@ -15,6 +16,7 @@
     "core:window:allow-set-focus",
     "notification:default",
     "opener:default",
-    "core:window:allow-start-dragging"
+    "core:window:allow-start-dragging",
+    "core:window:allow-set-fullscreen"
   ]
 }

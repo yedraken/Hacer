@@ -13,6 +13,8 @@ export interface AppCtx {
   metas: Record<string, ProjectMeta>;
   logs: Map<string, HistoryEvent[]>;
   locked: Set<string>;
+  /** Including snoozed tasks. */
+  allTasks: Task[];
   hasAi: boolean;
   openTask: (t: Task | string) => void;
   delegate: (t: Task, step?: number) => void;

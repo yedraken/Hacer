@@ -8,16 +8,21 @@ import { Checkbox } from './Checkbox';
 import { Pause, Play, ICON, X } from './icons';
 import { btn, ghost, h2, note } from './kit';
 import { pushBack } from './backStack';
+import { speak, useHabits } from './round3';
+import { habitNudge } from '../app/digest';
 
-function Overlay({ children, onClose, label, testId }: { children: React.ReactNode; onClose: () => void; label: string; testId: string }) {
-  useEffect(() => pushBack(onClose), [onClose]);
+function Overlay({ children, onClose, label, testId, locked }: { children: React.ReactNode; onClose: () => void; label: string; testId: string; locked?: boolean }) {
+  // S24 focus lock: the back button does nothing; Done or Interrupt are the only ways out.
+  useEffect(() => pushBack(locked ? () => {} : onClose), [onClose, locked]);
   return (
     <div role="dialog" aria-modal="true" aria-label={label} data-testid={testId} className="fixed inset-0 z-50 overflow-y-auto bg-paper" style={{ paddingTop: 'env(safe-area-inset-top)' }}>
       <div className="mx-auto flex max-w-xl flex-col gap-4 px-5 pb-16 pt-3">
-        <div className="flex justify-end">
-          <button type="button" aria-label="Close" className="grid size-12 place-items-center rounded-full hover:bg-paper-2" onClick={onClose}>
-            <X {...ICON} />
-          </button>
+        <div className="flex min-h-12 justify-end">
+          {!locked && (
+            <button type="button" aria-label="Close" className="grid size-12 place-items-center rounded-full hover:bg-paper-2" onClick={onClose}>
+              <X {...ICON} />
+            </button>
+          )}
         </div>
         {children}
       </div>
@@ -38,8 +43,26 @@ export function FocusTimer({ task, onClose }: { task: Task; onClose: () => void 
     return () => clearInterval(t);
   }, [running]);
   useEffect(() => {
-    if (left === 0 && navigator.vibrate) navigator.vibrate([300, 100, 300]);
+    if (left !== 0) return;
+    if (navigator.vibrate) navigator.vibrate([300, 100, 300]);
+    chime();
   }, [left]);
+  useEffect(() => {
+    // Windows: full screen while focusing.
+    let win: { setFullscreen(v: boolean): Promise<void> } | null = null;
+    void import('../adapters/platform').then(async ({ platform }) => {
+      if (platform !== 'tauri') return;
+      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      win = getCurrentWindow() as unknown as { setFullscreen(v: boolean): Promise<void> };
+      await win.setFullscreen(true).catch(() => {});
+    });
+    return () => void win?.setFullscreen(false).catch(() => {});
+  }, []);
+  const interrupt = async () => {
+    const why = prompt('What pulled you away? (optional)') ?? '';
+    await rt.service.appendHistory(task.id, { t: Date.now(), type: 'focus', minutes: Math.max(1, Math.round((spent.current + (running ? (Date.now() - started.current) / 60_000 : 0)))), note: why ? `Interrupted: ${why}` : 'Interrupted' });
+    onClose();
+  };
   const stop = async (done: boolean) => {
     spent.current += running ? (Date.now() - started.current) / 60_000 : 0;
     const minutes = Math.max(1, Math.round(spent.current));
@@ -48,7 +71,7 @@ export function FocusTimer({ task, onClose }: { task: Task; onClose: () => void 
     onClose();
   };
   return (
-    <Overlay onClose={() => void stop(false)} label="Focus timer" testId="focus-timer">
+    <Overlay onClose={() => void stop(false)} label="Focus timer" testId="focus-timer" locked>
       <p className={note}>Focus</p>
       <h2 className="text-[28px] font-semibold leading-tight text-ink">{task.title}</h2>
       <p className="text-center text-[64px] font-semibold tabular-nums text-ink" aria-live="off">
@@ -70,12 +93,32 @@ export function FocusTimer({ task, onClose }: { task: Task; onClose: () => void 
         <button type="button" className={btn} onClick={() => void stop(true)}>
           Done
         </button>
-        <button type="button" className={ghost} onClick={() => void stop(false)}>
-          Skip
+        <button type="button" className={ghost} onClick={() => void interrupt()}>
+          Interrupt
         </button>
       </div>
     </Overlay>
   );
+}
+
+/** A short two-note chime (no sound file needed). */
+function chime() {
+  try {
+    const ctx = new AudioContext();
+    [660, 880].forEach((f, i) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, ctx.currentTime + i * 0.35);
+      g.gain.exponentialRampToValueAtTime(0.3, ctx.currentTime + i * 0.35 + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.35 + 0.6);
+      o.connect(g).connect(ctx.destination);
+      o.start(ctx.currentTime + i * 0.35);
+      o.stop(ctx.currentTime + i * 0.35 + 0.7);
+    });
+  } catch {
+    /* no audio */
+  }
 }
 
 function Markdownish({ text }: { text: string }) {
@@ -136,6 +179,9 @@ export function FocusOverlay({ onClose }: { onClose: () => void }) {
   const [timer, setTimer] = useState<Task | null>(null);
   const { rt } = useApp();
   useEffect(() => void morningBriefing(tasks).then(setBrief), [tasks]);
+  const { habits, logs: hlogs } = useHabits();
+  const [nudge, setNudge] = useState('');
+  useEffect(() => void habitNudge(habits, hlogs).then(setNudge), [habits, hlogs]);
   const plan = useMemo(() => planToday({ tasks, locked, limit: Math.max(5, s.focusLimit) }), [tasks, locked, s.focusLimit]);
   const pool = [...plan.fixed, ...plan.due, ...plan.suggested];
   const deep = pool.find(isDeepWork) ?? pool.find((t) => t.estimated_minutes >= 30);
@@ -148,6 +194,12 @@ export function FocusOverlay({ onClose }: { onClose: () => void }) {
     <Overlay onClose={onClose} label="Focus mode" testId="focus-overlay">
       <h2 className={h2}>Your briefing</h2>
       {brief ? <Markdownish text={brief.text} /> : <p className={note}>Writing your briefing…</p>}
+      {nudge && <p className="rounded-lg bg-paper-2 p-3 text-[15px] text-ink">{nudge}</p>}
+      {brief && (
+        <button type="button" className={`${ghost} self-start border border-rule`} onClick={() => speak(`${brief.text}\n${nudge}`)}>
+          🔊 Read it to me
+        </button>
+      )}
       {deep && (
         <div className="rounded-xl border-2 border-ink bg-card p-4">
           <p className={note}>Deep Work</p>

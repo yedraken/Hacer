@@ -7,7 +7,9 @@ export type Card =
   | { kind: 'repeat'; id: string; path: string; taskId: string; title: string; rec: string; reason: 'words' | 'ai' | 'history' }
   | { kind: 'delegated'; id: string; path: string; taskId: string; title: string }
   | { kind: 'rollover'; id: string; date: string; paths: string[] }
-  | { kind: 'when'; id: string; path: string; taskId: string; title: string; options: { label: string; due: string }[] };
+  | { kind: 'when'; id: string; path: string; taskId: string; title: string; options: { label: string; due: string }[] }
+  | { kind: 'countdown'; id: string; path: string; taskId: string; title: string; date: string }
+  | { kind: 'quickdo'; id: string; path: string; taskId: string; title: string };
 
 const KEY = 'cards';
 let cards: Card[] = [];

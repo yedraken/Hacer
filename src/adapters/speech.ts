@@ -173,6 +173,7 @@ function pickMime(): { mime: string; ext: string } {
 export const recorderEngine: SpeechEngine = {
   name: 'recorder',
   async start() {
+    if (settings.get().strictPrivacy) throw new Error('Strict privacy is on: only on-device voice is used.');
     if (!sttAvailable(settings.get().ai)) throw new VoiceNoEngineError();
     if (!isOnline()) throw new VoiceOfflineError();
     let stream: MediaStream;
@@ -221,7 +222,7 @@ export const windowsEngine: SpeechEngine = {
           return await invoke<string>('native_record_stop_text');
         } catch (e) {
           if (String(e) !== 'no-local') throw new Error(String(e));
-          if (!sttAvailable(settings.get().ai)) throw new VoiceNoEngineError();
+          if (settings.get().strictPrivacy || !sttAvailable(settings.get().ai)) throw new VoiceNoEngineError();
           if (!isOnline()) throw new VoiceOfflineError();
           const wav = await invoke<ArrayBuffer>('native_record_take_wav');
           return transcribe(new Blob([wav], { type: 'audio/wav' }), 'voice.wav', settings.get().ai);

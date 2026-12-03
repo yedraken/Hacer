@@ -108,7 +108,7 @@ export interface EnergyHours {
   peak: [string, string]; // "09:00", "12:00"
   slump: [string, string];
 }
-export const DEFAULT_ENERGY_HOURS: EnergyHours = { peak: ['09:00', '12:00'], slump: ['14:00', '16:00'] };
+export const DEFAULT_ENERGY_HOURS: EnergyHours = { peak: ['09:00', '12:00'], slump: ['13:00', '16:00'] }; // D23: slump from 13:00
 
 const inWindow = (now: Date, [a, b]: [string, string]) => {
   const t = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;

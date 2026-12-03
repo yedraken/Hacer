@@ -35,6 +35,10 @@ export function createLocalDb(name: string): LocalDb {
       remove: async (id) => void (await db.captures.delete(id)),
       subscribe: (cb) => live(() => db.captures.orderBy('createdAt').toArray(), cb),
     },
+    destroy: async () => {
+      db.close();
+      await Dexie.delete(name);
+    },
     kv: {
       get: async <T,>(key: string) => (await db.kv.get(key))?.value as T | undefined,
       set: async (key, value) => void (await db.kv.put({ key, value })),

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { backlinkIndex, bodyOf, isNoteFile, linkSuggestions, noteTitle, parseLinks, resolveLink, toNote, type Linkable } from '../core';
 import { useApp } from './ctx';
+import { Markdown } from './round3';
 import { Sheet, ghost, input, note } from './kit';
 
 export function useLinkables(): Linkable[] {
@@ -120,9 +121,7 @@ export function NoteEditor({ path, onClose }: { path: string; onClose: () => voi
       }
     >
       {preview ? (
-        <div className="text-[16px] leading-relaxed text-ink">
-          <LinkedText text={bodyOf(text)} project={project} />
-        </div>
+        <NotePreview text={bodyOf(text)} project={project} />
       ) : (
         <>
           <textarea
@@ -178,5 +177,23 @@ export function NoteEditor({ path, onClose }: { path: string; onClose: () => voi
       </div>
       <Backlinks title={title} />
     </Sheet>
+  );
+}
+
+function NotePreview({ text, project }: { text: string; project: string }) {
+  const app = useApp();
+  const items = useLinkables();
+  return (
+    <Markdown
+      text={text}
+      onLink={async (target) => {
+        const hit = resolveLink(target, items, project)[0];
+        if (hit) {
+          const t = app.tasks.find((x) => x.path === hit.path);
+          if (t) app.openTask(t);
+          else app.openNote(hit.path);
+        } else app.openNote(await app.rt.service.createNote(project, target));
+      }}
+    />
   );
 }

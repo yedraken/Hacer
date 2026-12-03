@@ -48,4 +48,6 @@ export interface LocalDb {
   files: FileStore;
   captures: CaptureStore;
   kv: KeyValue;
+  /** Delete the whole local database (reset). */
+  destroy(): Promise<void>;
 }

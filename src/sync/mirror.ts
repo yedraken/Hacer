@@ -1,7 +1,7 @@
 // Mirrors the local file store with the cloud folder, one file per task (spec §1–2).
 // Conflicts use Dropbox revs: an upload names the rev it was based on, so nothing is overwritten
 // silently. When both sides changed, the newer edit wins.
-import { DROPS, isHistoryPath, mergeLogs } from '../core';
+import { DROPS, isHistoryPath, isJournalPath, mergeJournals, mergeLogs } from '../core';
 import type { FileStore, KeyValue, LocalFile } from '../storage/repo';
 import { ConflictError, NotFoundError, StorageAuthError, type RemoteEntry, type StorageAdapter } from '../storage/storageAdapter';
 import { LockedError } from './crypto';
@@ -34,11 +34,11 @@ const FOLDERS_KEY = 'dbx_folders';
 const DEBOUNCE_MS = 3_000;
 const RETRY_MS = [5_000, 15_000, 60_000, 300_000];
 
-const isDrop = (p: string) => p.toLowerCase().startsWith(`/${DROPS.toLowerCase()}/`);
+const isDrop = (p: string) => p.toLowerCase().startsWith(`/${DROPS.toLowerCase()}/`) || p.toLowerCase().startsWith('/drop_folder/');
 // Task and note files, per-project settings, history logs and the bin index.
 const isTask = (p: string) => {
   const l = p.toLowerCase();
-  return !isDrop(p) && (l.endsWith('.md') || l.endsWith('/_project.yaml') || isHistoryPath(p) || l === '/_trash/_index.json');
+  return !isDrop(p) && (l.endsWith('.md') || l.endsWith('/_project.yaml') || isHistoryPath(p) || l === '/_trash/_index.json' || (l.startsWith('/_config/') && /\.(json|ya?ml)$/.test(l)) || (l.startsWith('/_attachments/') && /\.b64$/.test(l)));
 };
 const idOf = (content: string) => /^id:\s*["']?([^"'\s]+)/m.exec(content)?.[1] ?? null;
 
@@ -215,10 +215,11 @@ export class Mirror {
       await this.o.files.put({ ...f, rev, dirty: false });
     } catch (e) {
       if (!(e instanceof ConflictError)) throw e;
-      if (isHistoryPath(f.path)) {
-        // History logs merge: union of both sides' lines.
+      if (isHistoryPath(f.path) || isJournalPath(f.path)) {
+        // History logs merge as a union of lines; daily journals habit by habit (S25).
         const theirs = await this.o.adapter.download(f.path);
-        const merged = mergeLogs(await this.codec.decode(theirs.content), f.content);
+        const theirText = await this.codec.decode(theirs.content);
+        const merged = isJournalPath(f.path) ? mergeJournals(theirText, f.content) : mergeLogs(theirText, f.content);
         const { rev } = await this.o.adapter.upload(f.path, await this.codec.encode(merged), theirs.rev);
         await this.o.files.put({ ...f, content: merged, rev, dirty: false });
         return;

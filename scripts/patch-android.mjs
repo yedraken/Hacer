@@ -36,6 +36,7 @@ if (!gradle.includes('vosk-android')) {
       "    implementation 'androidx.glance:glance-appwidget:1.1.1'",
       "    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'",
       "    implementation 'com.google.android.gms:play-services-auth:21.2.0'",
+      "    implementation 'com.google.android.gms:play-services-location:21.3.0'",
     ].join('\n'),
   );
 }
@@ -104,7 +105,7 @@ const addOnce = (marker, insertBefore, text) => {
 addOnce('android.permission.RECORD_AUDIO', '<application', '<uses-permission android:name="android.permission.RECORD_AUDIO" />\n    <uses-permission android:name="android.permission.VIBRATE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />\n    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />\n    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />\n    <queries>\n        <intent><action android:name="android.speech.RecognitionService" /></intent>\n    </queries>\n\n    ');
 
 // Reminders, digests, calendar writes, Wi-Fi contexts (A11, A12.1, A20, §4.1).
-addOnce('android.permission.WRITE_CALENDAR', '<application', '<uses-permission android:name="android.permission.READ_CALENDAR" />\n    <uses-permission android:name="android.permission.WRITE_CALENDAR" />\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <queries>\n        <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="mailto" /></intent>\n    </queries>\n\n    ');
+addOnce('android.permission.WRITE_CALENDAR', '<application', '<uses-permission android:name="android.permission.READ_CALENDAR" />\n    <uses-permission android:name="android.permission.WRITE_CALENDAR" />\n    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />\n    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />\n    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />\n    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />\n    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />\n    <queries>\n        <intent><action android:name="android.intent.action.SENDTO" /><data android:scheme="mailto" /></intent>\n    </queries>\n\n    ');
 
 // Android 11+ package visibility: let "Add to calendar" find the calendar app.
 addOnce('android.intent.action.INSERT', '<application', '<queries>\n        <intent>\n            <action android:name="android.intent.action.INSERT" />\n            <data android:mimeType="vnd.android.cursor.dir/event" />\n        </intent>\n    </queries>\n\n    ');
@@ -174,6 +175,7 @@ addOnce(
   `    <receiver android:name=".ReminderReceiver" android:exported="false" />
         <receiver android:name=".ActionReceiver" android:exported="false" />
         <receiver android:name=".DigestReceiver" android:exported="false" />
+        <receiver android:name=".GeofenceReceiver" android:exported="false" />
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

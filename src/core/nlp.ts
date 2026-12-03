@@ -196,7 +196,18 @@ function parseRepeat(s: string): { s: string; rec: string | null; timeHint: stri
     const day = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(other[1].slice(0, 3).toLowerCase());
     return { s: s.slice(0, other.index) + ' ' + s.slice(other.index + other[0].length), rec: 'every:2w', timeHint: null, firstDay: day };
   }
+  const ORDN: Record<string, number> = { first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, fifth: 5, '5th': 5, last: -1 };
+  const ordRe = '(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last)';
+  const nth = new RegExp(`\\s(?:(?:on\\s+)?(?:the|every|each)\\s+)?${ordRe}\\s+(${DAY_WORD})(?:\\s+(?:and|&)\\s+(?:the\\s+)?${ordRe}\\s+(${DAY_WORD}))?(?:\\s+of\\s+(?:the|each|every)\\s+month|\\s+(?:monthly|each month|every month))?\\b`, 'i').exec(s);
+  if (nth && (/\b(every|each|month)\b/i.test(nth[0]))) {
+    const pick = (o: string, d: string) => `${ORDN[o.toLowerCase()]}${d.slice(0, 3).toLowerCase()}`;
+    const picks = [pick(nth[1], nth[2]), ...(nth[3] ? [pick(nth[3], nth[4])] : [])];
+    return { s: s.slice(0, nth.index) + ' ' + s.slice(nth.index + nth[0].length), rec: `monthly:${picks.join(',')}`, timeHint: null, firstDay: null };
+  }
   const rules: [RegExp, (m: RegExpExecArray) => string][] = [
+    [/\s(?:on\s+)?the\s+first\s+weekday\s+of\s+(?:the|each|every)\s+month\b/i, () => 'monthly:1wd'],
+    [/\s(?:every|each)\s+(\d{1,2}|two|three|four|six)\s+months\b|\squarterly\b/i, (m) => `every:${({ two: 2, three: 3, four: 4, six: 6 } as Record<string, number>)[(m[1] ?? '').toLowerCase()] ?? (m[1] ? +m[1] : 3)}mo`],
+    [/\s(?:every|each)\s+year\b|\syearly\b|\sannually\b/i, () => 'yearly'],
     [/\s(?:every|each)\s+weekend\b|\son\s+weekends\b/i, () => 'weekly:sat,sun'],
     // "gym on Mondays", "Tuesdays and Thursdays": plural days mean every week.
     [/\s(?:on\s+)?((?:mon|tues|wednes|thurs|fri|satur|sun)days(?:\s*(?:,|and|&)\s*(?:mon|tues|wednes|thurs|fri|satur|sun)days)*)\b/i, (m) => `weekly:${m[1].toLowerCase().split(/\s*(?:,|and|&)\s*/).map((d) => d.slice(0, 3)).join(',')}`],
@@ -271,7 +282,7 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     return sp + name[0].toUpperCase() + name.slice(1);
   });
   // +Project or +Project/Sub
-  s = s.replace(/\s\+([\p{L}\p{N}_-]+(?:\/[\p{L}\p{N}_-]+)*)/u, (_, p: string) => {
+  s = s.replace(/\s\+(\p{L}[\p{L}\p{N}_-]*(?:\/[\p{L}\p{N}_-]+)*)/u, (_, p: string) => {
     project = p;
     return ' ';
   });

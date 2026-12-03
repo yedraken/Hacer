@@ -84,3 +84,19 @@ export async function decayLine(t: Task, days: number): Promise<string> {
   await localDb.kv.set(key, line);
   return line;
 }
+
+/** S25: one-sentence habit nudge, using the addendum's instruction with your numbers filled in. */
+export async function habitNudge(habits: import('../core').Habit[], logs: Map<string, import('../core').DayLog>): Promise<string> {
+  if (!habits.length) return '';
+  const { streak, missedRun, localNudge } = await import('../core');
+  const key = `nudge-${todayStr()}`;
+  const cached = await localDb.kv.get<string>(key);
+  if (cached) return cached;
+  const best = habits.map((h) => ({ h, s: streak(h, logs).current })).sort((a, b) => b.s - a.s)[0];
+  const worst = habits.map((h) => ({ h, m: missedRun(h, logs) })).sort((a, b) => b.m - a.m)[0];
+  const parts = [best?.s ? `The user is on a ${best.s}-day streak for ${best.h.name.toLowerCase()}` : '', worst?.m ? `${best?.s ? 'but' : 'The user'} missed ${worst.h.name.toLowerCase()} for ${worst.m} days` : ''].filter(Boolean);
+  const ai = parts.length ? await chatText(`${parts.join(', ')}. Write a one-sentence encouraging nudge.`, 'Write it now.', settings.get().ai) : null;
+  const line = ai ?? localNudge(habits, logs);
+  await localDb.kv.set(key, line);
+  return line;
+}

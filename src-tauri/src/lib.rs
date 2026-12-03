@@ -62,6 +62,33 @@ fn set_one_thing(app: AppHandle, path: String, title: String, detail: String) {
     let _ = app.emit_to("onething", "one-thing", one);
 }
 
+struct NagState(Mutex<OneThing>);
+
+/// "Must not miss" reminders (nag mode): an always-on-top window that loops a sound until Done or Snooze.
+#[tauri::command]
+fn show_nag(app: AppHandle, path: String, title: String, body: String) -> Result<(), String> {
+    let nag = OneThing { path, title, detail: body };
+    *app.state::<NagState>().0.lock().unwrap() = nag.clone();
+    let w = app.get_webview_window("nag").ok_or("no nag window")?;
+    let _ = app.emit_to("nag", "nag", nag);
+    w.center().map_err(|e| e.to_string())?;
+    w.show().map_err(|e| e.to_string())?;
+    let _ = w.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+fn get_nag(app: AppHandle) -> OneThing {
+    app.state::<NagState>().0.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn hide_nag(app: AppHandle) {
+    if let Some(w) = app.get_webview_window("nag") {
+        let _ = w.hide();
+    }
+}
+
 #[tauri::command]
 fn get_one_thing(app: AppHandle) -> OneThing {
     app.state::<OneThingState>().0.lock().unwrap().clone()
@@ -270,6 +297,7 @@ pub fn run() {
                 .build(),
         )
         .manage(voice::Recorder::default())
+        .manage(NagState(Mutex::new(OneThing { path: String::new(), title: String::new(), detail: String::new() })))
         .manage(OneThingState(Mutex::new(OneThing { path: String::new(), title: "Nothing for now".into(), detail: String::new() })))
         .manage(wake::Wake::default())
         .manage(Hotkeys { quick_add: Mutex::new(None), voice: Mutex::new(None), failures: Mutex::new(vec![]), voice_down: Mutex::new(None) })
@@ -278,6 +306,9 @@ pub fn run() {
             set_hotkeys,
             take_hotkey_failures,
             set_one_thing,
+            show_nag,
+            get_nag,
+            hide_nag,
             get_one_thing,
             set_autostart,
             show_toast,

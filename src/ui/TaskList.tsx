@@ -1,7 +1,9 @@
 // A list of task rows with Smart / My order (A23): drag the grip (touch: press and hold, then drag),
 // or Alt+↑ / Alt+↓ on a focused row. Dragging in Smart mode switches the list to My order.
 import { DragDropContext, Draggable, Droppable, type DropResult } from '@hello-pangea/dnd';
-import { useMemo } from 'react';
+import { useMemo, useState } from 'react';
+import { SnoozeMenu, StatusWheel } from './round3';
+import { Sheet } from './kit';
 import { showSnackbar } from '../app/events';
 import { settings } from '../app/settings';
 import { compareRank, compareTasks, decayStage, lastTouched, rankAll, rankForIndex, todayStr, tomorrowStr, type Task } from '../core';
@@ -46,7 +48,10 @@ interface Props {
 
 export function TaskList({ tasks, listKey, testId, sequence, suggestions, onKeep, onSkip }: Props) {
   const app = useApp();
-  const { rt, s, logs, locked } = app;
+  const { rt, s, logs, locked, tasks: all } = app;
+  const [wheel, setWheel] = useState<{ t: Task; x: number; y: number } | null>(null);
+  const [snoozing, setSnoozing] = useState<Task | null>(null);
+  const byId = useMemo(() => new Map(all.map((t) => [t.id, t] as const)), [all]);
   const mode: SortMode = listKey ? (s.sortModes[listKey] ?? 'smart') : 'smart';
   const shown = useMemo(() => (listKey ? sortTasks(tasks, mode) : tasks), [tasks, mode, listKey]);
   const svc = rt.service;
@@ -90,19 +95,39 @@ export function TaskList({ tasks, listKey, testId, sequence, suggestions, onKeep
       onTomorrow={() => void svc.update(t.path, { due_date: tomorrowStr() }, { skipTodayCheck: true })}
       onSomeday={() => void svc.toSomeday(t.path)}
       onDelegate={() => app.delegate(t)}
+      onSnooze={() => setSnoozing(t)}
+      onStatus={(x, y) => setWheel({ t, x, y })}
+      sizes={s.tshirtSizes}
+      waitsFor={(t.blocked_by ?? []).map((id) => byId.get(id)).find((b) => b && b.status !== 'done')?.title ?? null}
     />
+  );
+  const overlays = (
+    <>
+      {wheel && <StatusWheel task={wheel.t} x={wheel.x} y={wheel.y} onClose={() => setWheel(null)} />}
+      {snoozing && (
+        <Sheet title={`Snooze “${snoozing.title}”`} onClose={() => setSnoozing(null)}>
+          <p className="mb-2 text-[14px] text-ink-soft">Hidden everywhere until then, and back in your lists on time.</p>
+          <SnoozeMenu task={snoozing} onDone={() => setSnoozing(null)} />
+        </Sheet>
+      )}
+    </>
   );
 
   if (!listKey || sequence)
     return (
-      <ul data-testid={testId} className="flex flex-col">
-        {shown.map((t, i) => (
-          <div key={t.path}>{row(t, i)}</div>
-        ))}
-      </ul>
+      <>
+        <ul data-testid={testId} className="flex flex-col">
+          {shown.map((t, i) => (
+            <div key={t.path}>{row(t, i)}</div>
+          ))}
+        </ul>
+        {overlays}
+      </>
     );
 
   return (
+    <>
+    {overlays}
     <DragDropContext onDragEnd={onDragEnd}>
       <Droppable droppableId={listKey}>
         {(drop) => (
@@ -130,5 +155,6 @@ export function TaskList({ tasks, listKey, testId, sequence, suggestions, onKeep
         )}
       </Droppable>
     </DragDropContext>
+    </>
   );
 }

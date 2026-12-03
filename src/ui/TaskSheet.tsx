@@ -24,7 +24,9 @@ import { Checkbox } from './Checkbox';
 import { useApp } from './ctx';
 import { AlarmClock, ArrowDown, ArrowUp, CalendarPlus, ICON, Loader2, Mail, Plus, Repeat, Share2, Sparkles, Sprout, Star, Trash2, X } from './icons';
 import { SectionTitle, Segmented, Sheet, chip, input, note } from './kit';
-import { Backlinks, LinkedText } from './NoteEditor';
+import { Backlinks, useLinkables } from './NoteEditor';
+import { ChipEditor, Markdown, SnoozeMenu, StatusBadge, WaitsFor, useStatuses } from './round3';
+import { SIZE_LABEL, resolveLink } from '../core';
 
 const STATUS_LABEL = { todo: 'To do', doing: 'Doing', done: 'Done' } as const;
 const REPEATS: [string, string][] = [
@@ -106,6 +108,44 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
   const starred = t.tags.includes(IMPORTANT_TAG);
   const remind = describeReminder(t, s.reminders.defaultBefore);
   const log = logs.get(t.id) ?? [];
+  const statuses = useStatuses();
+  const linkables = useLinkables();
+  const [workflows, setWorkflows] = useState<string[]>([]);
+  useEffect(() => void service.workflowNames().then(setWorkflows), [service]);
+  const openLink = async (target: string) => {
+    const hits = resolveLink(target, linkables, t.project);
+    const hit = hits[0];
+    if (hit) {
+      const task = tasks.find((x) => x.path === hit.path);
+      if (task) app.openTask(task);
+      else app.openNote(hit.path);
+    } else app.openNote(await service.createNote(t.project, target));
+  };
+  const attach = (file: File) => {
+    if (file.size > 3_000_000) return alert('Images up to 3 MB.');
+    const r = new FileReader();
+    r.onload = async () => {
+      const ref = await service.addAttachment(t.id, file.name, String(r.result));
+      setNow({ notes: `${t.notes}${t.notes ? '\n\n' : ''}![${file.name}](${ref})` });
+    };
+    r.readAsDataURL(file);
+  };
+  const nag = t.tags.includes('nag');
+  const here = t.tags.includes('remind-here');
+  const rememberHere = async () => {
+    const { platform: pl } = await import('../adapters/platform');
+    let pos: { lat: number; lng: number } | null = null;
+    if (pl === 'capacitor') {
+      const { TriageNative } = await import('../adapters/nativePlugin');
+      pos = await TriageNative.currentLocation().catch(() => null);
+      const { granted } = await TriageNative.backgroundLocationStatus().catch(() => ({ granted: false }));
+      if (!granted && confirm('To remind you when you arrive, Android needs location “Allow all the time” for Hacer. Open settings?')) await TriageNative.openAppSettings();
+    }
+    if (!pos) return alert('Couldn’t get your location.');
+    const name = prompt('Name this place', 'Here') || 'Here';
+    const chips = [...(t.chips ?? []).filter((c) => c.type !== 'place'), { type: 'place' as const, name, uri: `geo:${pos.lat.toFixed(5)},${pos.lng.toFixed(5)}?q=${encodeURIComponent(name)}&r=150` }];
+    setNow({ chips, tags: [...new Set([...t.tags, 'remind-here'])] }, true);
+  };
 
   const setReminder = async (value: string | null) => {
     setNow({ reminder: value }, true);
@@ -141,8 +181,13 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
     >
       <div className="flex items-start gap-1">
         <Checkbox checked={t.status === 'done'} onToggle={() => void service.setStatus(pathRef.current, t.status === 'done' ? 'todo' : 'done').then(() => t.status !== 'done' && close())} label="Done" />
-        <textarea aria-label="Title" rows={1} className="min-h-12 flex-1 resize-none bg-transparent py-2.5 text-[20px] font-semibold leading-snug text-ink focus:outline-none" value={t.title} onChange={(e) => setText({ title: e.target.value.replace(/\n/g, ' ') })} onBlur={flush} />
+        <textarea aria-label="Title" rows={1} className="min-h-12 flex-1 resize-none [field-sizing:content] break-words bg-transparent py-2.5 text-[20px] font-semibold leading-snug text-ink focus:outline-none" value={t.title} onChange={(e) => setText({ title: e.target.value.replace(/\n/g, ' ') })} onBlur={flush} />
       </div>
+      {(t.chips?.length || t.custom_status) ? (
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <StatusBadge status={t.custom_status} />
+        </div>
+      ) : null}
       <Segmented
         label="Task tab"
         value={tab}
@@ -202,6 +247,37 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
             </div>
           </Field>
 
+          <Field label="Status">
+            <div className="flex flex-wrap gap-1">
+              {statuses.map((st) => (
+                <button key={st} type="button" className={chip(t.custom_status === st)} onClick={() => setNow({ custom_status: t.custom_status === st ? null : st }, true)}>
+                  {st}
+                </button>
+              ))}
+            </div>
+          </Field>
+
+          <Field label="Links, contacts, files">
+            <ChipEditor task={t} />
+          </Field>
+
+          <Field label={t.snoozed_until ? `Snoozed until ${new Date(t.snoozed_until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : 'Snooze (hide until)'}>
+            <SnoozeMenu task={t} />
+          </Field>
+
+          <Field label="Waits for">
+            <WaitsFor task={t} />
+          </Field>
+
+          <div className="flex flex-wrap gap-1">
+            <button type="button" className={chip(nag)} onClick={() => setNow({ tags: nag ? t.tags.filter((x) => x !== 'nag') : [...t.tags, 'nag'] }, true)}>
+              {nag ? '✓ ' : ''}Must not miss (full-screen alarm)
+            </button>
+            <button type="button" className={chip(here)} onClick={() => void (here ? setNow({ tags: t.tags.filter((x) => x !== 'remind-here'), chips: (t.chips ?? []).filter((c) => c.type !== 'place') }, true) : rememberHere())}>
+              {here ? '✓ Reminds you here' : 'Remind me when I’m here'}
+            </button>
+          </div>
+
           <Field label="Repeat">
             <div className="flex items-center gap-2">
               <Repeat {...ICON} size={18} className="text-pencil" />
@@ -215,6 +291,11 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
               </select>
             </div>
           </Field>
+
+          <label className="flex min-h-10 cursor-pointer items-center gap-2 text-[14px] text-ink-soft">
+            <input type="file" accept="image/*" className="sr-only" onChange={(e) => e.target.files?.[0] && attach(e.target.files[0])} />
+            📎 Add an image to the notes
+          </label>
 
           <Field label="Steps">
             <ul className="flex flex-col" data-testid="subtasks">
@@ -263,6 +344,21 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
               <Plus {...ICON} size={18} className="mx-3 text-pencil" />
               <input className="min-h-12 flex-1 bg-transparent text-[16px] placeholder:text-pencil focus:outline-none" placeholder="Add a step" value={newStep} onChange={(e) => setNewStep(e.target.value)} aria-label="New step" />
             </form>
+            <div className="flex flex-wrap gap-1">
+              {workflows.map((w) => (
+                <button key={w} type="button" className={chip(false)} onClick={() => void service.applyWorkflow(pathRef.current, w)}>
+                  + {w}
+                </button>
+              ))}
+              {t.subtasks.length > 0 && (
+                <button type="button" className={chip(false)} onClick={() => {
+                  const n = prompt('Save these steps as a workflow called', t.title);
+                  if (n) void service.saveWorkflow(pathRef.current, n).then(() => service.workflowNames().then(setWorkflows));
+                }}>
+                  Save as workflow
+                </button>
+              )}
+            </div>
             {hasAi && (
               <button type="button" disabled={breaking} className="flex min-h-12 items-center gap-2 self-start rounded-lg px-3 text-[15px] text-ink hover:bg-paper-2" onClick={async () => (setBreaking(true), await service.breakdown(pathRef.current), setBreaking(false))}>
                 {breaking ? <Loader2 {...ICON} size={18} className="animate-spin" /> : <Sparkles {...ICON} size={18} />} Break it down
@@ -274,9 +370,9 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
             {editNotes ? (
               <textarea className={`${input} min-h-28 py-2`} value={t.notes} placeholder="Details, links, [[Note name]]…" onChange={(e) => setText({ notes: e.target.value })} onBlur={() => (flush(), t.notes && setEditNotes(false))} autoFocus={!!initial.notes} />
             ) : (
-              <button type="button" className="min-h-12 rounded-lg border border-rule bg-card p-3 text-left text-[15px] leading-relaxed text-ink" onClick={(e) => !(e.target as HTMLElement).closest('button button') && setEditNotes(true)}>
-                <LinkedText text={t.notes} project={t.project} />
-              </button>
+              <div role="button" tabIndex={0} className="min-h-12 cursor-text rounded-lg border border-rule bg-card p-3 text-left" onClick={(e) => !(e.target as HTMLElement).closest('a,button') && setEditNotes(true)} onKeyDown={(e) => e.key === 'Enter' && setEditNotes(true)}>
+                <Markdown text={t.notes} onLink={(x) => void openLink(x)} />
+              </div>
             )}
           </Field>
 
@@ -285,7 +381,7 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
               <div className="flex flex-wrap gap-1">
                 {MINUTES.map((m) => (
                   <button key={m} type="button" className={chip(t.estimated_minutes === m)} onClick={() => setNow({ estimated_minutes: m })}>
-                    {m}
+                    {s.tshirtSizes ? `${SIZE_LABEL[m]} · ${m}` : m}
                   </button>
                 ))}
               </div>

@@ -205,6 +205,8 @@ export async function breakdownWithLlm(title: string, description: string, s: Ai
 
 /** Free-text reply (Stage 3 digest, delegation email, decay nudge). Null when no AI is set up or it fails. */
 export async function chatText(system: string, user: string, s: AiSettings): Promise<string | null> {
+  const { settings } = await import('../app/settings');
+  if (settings.get().strictPrivacy) return null; // strict privacy: nothing leaves the device
   const id = s.triageProvider;
   if (!id || !keyVault.has(id)) return null;
   try {

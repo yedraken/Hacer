@@ -7,7 +7,11 @@ export type Rec =
   | { kind: 'weekdays' }
   | { kind: 'weekly'; days: number[] } // 0 = Sunday; empty = same weekday as the task's date
   | { kind: 'monthly'; day: number | null } // null = same day of month as the task's date
-  | { kind: 'every'; n: number; unit: 'd' | 'w' };
+  | { kind: 'every'; n: number; unit: 'd' | 'w' }
+  | { kind: 'everyMonths'; n: number }
+  | { kind: 'nth'; picks: { n: number; day: number }[] } // n = 1..5, or -1 for last
+  | { kind: 'firstWeekday' }
+  | { kind: 'yearly'; month: number; day: number };
 
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -26,6 +30,17 @@ export function parseRec(s: string | null | undefined): Rec | null {
   }
   m = /^monthly:(\d{1,2})$/.exec(v);
   if (m && +m[1] >= 1 && +m[1] <= 31) return { kind: 'monthly', day: +m[1] };
+  m = /^yearly:(\d{2})-(\d{2})$/.exec(v);
+  if (m) return { kind: 'yearly', month: +m[1] - 1, day: +m[2] };
+  if (v === 'yearly') return { kind: 'yearly', month: -1, day: -1 };
+  if (v === 'monthly:1wd') return { kind: 'firstWeekday' };
+  m = /^monthly:((?:-?\d[a-z]{3},?)+)$/.exec(v);
+  if (m) {
+    const picks = m[1].split(',').filter(Boolean).map((p) => ({ n: parseInt(p, 10), day: DAY_KEYS.indexOf(p.replace(/^-?\d/, '')) }));
+    if (picks.every((p) => p.day >= 0 && p.n !== 0 && p.n >= -1 && p.n <= 5)) return { kind: 'nth', picks };
+  }
+  m = /^every:(\d{1,2})mo$/.exec(v);
+  if (m && +m[1] >= 1) return { kind: 'everyMonths', n: +m[1] };
   m = /^every:(\d{1,3})([dw])$/.exec(v);
   if (m && +m[1] >= 1) return { kind: 'every', n: +m[1], unit: m[2] as 'd' | 'w' };
   return null;
@@ -43,6 +58,14 @@ export function formatRec(r: Rec): string {
       return r.day ? `monthly:${r.day}` : 'monthly';
     case 'every':
       return `every:${r.n}${r.unit}`;
+    case 'everyMonths':
+      return `every:${r.n}mo`;
+    case 'nth':
+      return `monthly:${r.picks.map((p) => `${p.n}${DAY_KEYS[p.day]}`).join(',')}`;
+    case 'firstWeekday':
+      return 'monthly:1wd';
+    case 'yearly':
+      return r.month < 0 ? 'yearly' : `yearly:${String(r.month + 1).padStart(2, '0')}-${String(r.day).padStart(2, '0')}`;
   }
 }
 
@@ -63,6 +86,14 @@ export function describeRec(s: string | null | undefined): string {
       return r.day ? `Repeats monthly on the ${ord(r.day)}` : 'Repeats monthly';
     case 'every':
       return r.n === 1 ? `Repeats every ${r.unit === 'd' ? 'day' : 'week'}` : `Repeats every ${r.n} ${r.unit === 'd' ? 'days' : 'weeks'}`;
+    case 'everyMonths':
+      return r.n === 1 ? 'Repeats monthly' : `Repeats every ${r.n} months`;
+    case 'nth':
+      return `Repeats on the ${r.picks.map((p) => `${p.n === -1 ? 'last' : ord(p.n)} ${DAY_NAMES[p.day]}`).join(' and ')} of the month`;
+    case 'firstWeekday':
+      return 'Repeats on the first weekday of the month';
+    case 'yearly':
+      return r.month < 0 ? 'Repeats yearly' : `Repeats yearly on ${r.day} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][r.month]}`;
   }
 }
 
@@ -77,8 +108,35 @@ function monthDay(y: number, m: number, day: number): Date {
   return new Date(y, m, Math.min(day, last));
 }
 
+function nthOfMonth(d: Date): { n: number; last: boolean } {
+  const n = Math.floor((d.getDate() - 1) / 7) + 1;
+  const last = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 7).getMonth() !== d.getMonth();
+  return { n, last };
+}
+
 function matches(r: Rec, d: Date, anchor: Date): boolean {
   switch (r.kind) {
+    case 'everyMonths': {
+      const months = (d.getFullYear() - anchor.getFullYear()) * 12 + d.getMonth() - anchor.getMonth();
+      return months >= 0 && months % r.n === 0 && monthDay(d.getFullYear(), d.getMonth(), anchor.getDate()).getDate() === d.getDate();
+    }
+    case 'nth': {
+      const { n, last } = nthOfMonth(d);
+      return r.picks.some((p) => p.day === d.getDay() && (p.n === n || (p.n === -1 && last)));
+    }
+    case 'firstWeekday': {
+      if (d.getDay() === 0 || d.getDay() === 6) return false;
+      for (let i = 1; i < d.getDate(); i++) {
+        const x = new Date(d.getFullYear(), d.getMonth(), i).getDay();
+        if (x !== 0 && x !== 6) return false;
+      }
+      return true;
+    }
+    case 'yearly': {
+      const month = r.month < 0 ? anchor.getMonth() : r.month;
+      const day = r.month < 0 ? anchor.getDate() : r.day;
+      return d.getMonth() === month && monthDay(d.getFullYear(), month, day).getDate() === d.getDate();
+    }
     case 'daily':
       return true;
     case 'weekdays':
@@ -120,6 +178,7 @@ export function nextOccurrence(rec: string, prevDue: string | null, today: Date 
   const start = addDays(today, 1);
   for (let i = 0; i < 800; i++) {
     const d = addDays(start, i);
+    if (i === 799 && r.kind === 'yearly') break;
     if (matches(r, d, anchor)) return ymd(d);
   }
   return null;
@@ -150,6 +209,14 @@ export function rrule(rec: string, anchorYmd: string): string | null {
       return `FREQ=MONTHLY;BYMONTHDAY=${r.day ?? a.getDate()}`;
     case 'every':
       return `FREQ=${r.unit === 'd' ? 'DAILY' : 'WEEKLY'};INTERVAL=${r.n}`;
+    case 'everyMonths':
+      return `FREQ=MONTHLY;INTERVAL=${r.n}`;
+    case 'nth':
+      return `FREQ=MONTHLY;BYDAY=${r.picks.map((p) => `${p.n}${by[p.day]}`).join(',')}`;
+    case 'firstWeekday':
+      return 'FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1';
+    case 'yearly':
+      return 'FREQ=YEARLY';
   }
 }
 

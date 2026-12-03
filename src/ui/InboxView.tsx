@@ -9,13 +9,19 @@ import { Empty, SectionTitle, Sheet, chip } from './kit';
 import { SortMenu, TaskList } from './TaskList';
 import { useCaptures } from './hooks';
 import { incubatorFromFiles } from '../app/taskService';
-import { listText } from '../core';
+import { derivePipeline, isSnoozed, listText } from '../core';
+import { MatrixView, SnoozeMenu } from './round3';
 
-type Smart = 'planned' | 'important' | 'waiting' | 'someday' | null;
+type Smart = 'planned' | 'important' | 'waiting' | 'someday' | 'blocked' | 'later' | 'snoozed' | null;
 
 export function InboxView() {
   const app = useApp();
-  const { tasks, s, files } = app;
+  const { tasks, s, files, allTasks, locked } = app;
+  const [matrix, setMatrix] = useState(false);
+  const openIds = useMemo(() => new Set(allTasks.filter((t) => t.status !== 'done').map((t) => t.id)), [allTasks]);
+  const blocked = tasks.filter((t) => t.status !== 'done' && (locked.has(t.path) || derivePipeline(t, openIds) === 'blocked'));
+  const later = tasks.filter((t) => t.status !== 'done' && derivePipeline(t, openIds) === 'later');
+  const snoozed = allTasks.filter((t) => t.status !== 'done' && isSnoozed(t));
   const captures = useCaptures();
   const [smart, setSmart] = useState<Smart>(null);
   const open = tasks.filter((t) => t.status !== 'done');
@@ -41,20 +47,35 @@ export function InboxView() {
         <button type="button" className={chip(false)} data-testid="chip-someday" onClick={() => setSmart('someday')}>
           Someday {someday.length}
         </button>
+        <button type="button" className={chip(false)} data-testid="chip-blocked" onClick={() => setSmart('blocked')}>
+          Blocked {blocked.length}
+        </button>
+        <button type="button" className={chip(false)} data-testid="chip-later" onClick={() => setSmart('later')}>
+          Later {later.length}
+        </button>
+        {snoozed.length > 0 && (
+          <button type="button" className={chip(false)} data-testid="chip-snoozed" onClick={() => setSmart('snoozed')}>
+            Snoozed {snoozed.length}
+          </button>
+        )}
+        <button type="button" className={chip(false)} data-testid="chip-matrix" onClick={() => setMatrix(true)}>
+          Matrix
+        </button>
       </div>
       <Cards />
       {captures.length > 0 && <Waiting captures={captures} />}
       <SectionTitle right={<SortMenu listKey="inbox" />}>Inbox · {inbox.length}</SectionTitle>
       {inbox.length ? <TaskList tasks={[...inbox.filter(isQuickWin), ...inbox.filter((t) => !isQuickWin(t))]} listKey="inbox" testId="inbox-list" /> : <Empty>Inbox zero. Nice.</Empty>}
-      {smart && <SmartList kind={smart} planned={planned} important={important} waiting={waiting} someday={someday} onClose={() => setSmart(null)} />}
+      {smart && <SmartList kind={smart} planned={planned} important={important} waiting={smart === 'blocked' ? blocked : smart === 'later' ? later : smart === 'snoozed' ? snoozed : waiting} someday={someday} onClose={() => setSmart(null)} />}
+      {matrix && <MatrixView onClose={() => setMatrix(false)} />}
     </div>
   );
 }
 
 function SmartList({ kind, planned, important, waiting, someday, onClose }: { kind: Exclude<Smart, null>; planned: ReturnType<typeof plannedGroups>; important: Task[]; waiting: Task[]; someday: Task[]; onClose: () => void }) {
   const app = useApp();
-  const title = { planned: 'Planned', important: 'Important', waiting: 'Waiting for', someday: 'Someday' }[kind];
-  const all = kind === 'planned' ? planned.flatMap((g) => g.tasks) : kind === 'important' ? important : kind === 'waiting' ? waiting : someday;
+  const title = { planned: 'Planned', important: 'Important', waiting: 'Waiting for', someday: 'Someday', blocked: 'Blocked', later: 'Later', snoozed: 'Snoozed' }[kind];
+  const all = kind === 'planned' ? planned.flatMap((g) => g.tasks) : kind === 'important' ? important : kind === 'someday' ? someday : waiting;
   return (
     <Sheet
       title={title}
@@ -97,10 +118,20 @@ function SmartList({ kind, planned, important, waiting, someday, onClose }: { ki
         ) : (
           <Empty>Someday ideas land here: add +someday when you capture.</Empty>
         )
+      ) : kind === 'snoozed' ? (
+        all.map((t) => (
+          <div key={t.path} className="border-b border-rule py-2">
+            <button type="button" className="text-left text-[16px] text-ink" onClick={() => app.openTask(t)}>
+              {t.title}
+            </button>
+            <p className="text-[13px] text-pencil">until {new Date(t.snoozed_until!).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</p>
+            <SnoozeMenu task={t} />
+          </div>
+        ))
       ) : all.length ? (
         <TaskList tasks={all} listKey={kind} />
       ) : (
-        <Empty>{kind === 'important' ? 'Star a task (★ or end it with *) to see it here.' : 'Nothing delegated right now.'}</Empty>
+        <Empty>{kind === 'important' ? 'Star a task (★ or end it with *) to see it here.' : kind === 'blocked' ? 'Nothing is waiting on anything.' : kind === 'later' ? 'Nothing parked for later.' : 'Nothing delegated right now.'}</Empty>
       )}
     </Sheet>
   );

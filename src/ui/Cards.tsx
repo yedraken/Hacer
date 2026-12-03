@@ -24,7 +24,8 @@ export function Cards({ only }: { only?: Card['kind'][] }) {
   const all = useCards().filter((c) => !only || only.includes(c.kind));
   // One repeat question at a time, so the list doesn't fill up with them.
   const lastRepeat = [...all].reverse().find((c) => c.kind === 'repeat');
-  const cards = all.filter((c) => c.kind !== 'repeat' || c === lastRepeat);
+  // Countdown and quick-do cards are drawn by Round3Cards.
+  const cards = all.filter((c) => c.kind !== 'countdown' && c.kind !== 'quickdo' && (c.kind !== 'repeat' || c === lastRepeat));
   const { rt } = useApp();
   const svc = rt.service;
   const [who, setWho] = useState('');
@@ -131,6 +132,7 @@ export function Cards({ only }: { only?: Card['kind'][] }) {
               </div>
             </form>
           );
+        if (c.kind !== 'rollover') return null;
         return (
           <div key={c.id} className={wrap} data-testid="rollover-card">
             <p className="text-[15px] text-ink">

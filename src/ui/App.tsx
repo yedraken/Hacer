@@ -5,7 +5,8 @@ import { keyVault } from '../ai/keyVault';
 import { initAndroid, initTauriMain, oneThing, type CaptureRequest } from '../app/nativeBridge';
 import { settings } from '../app/settings';
 import { logsFromFiles, metasFromFiles, tasksFromFiles } from '../app/taskService';
-import { lockedTasks, overdueCount, zenShouldBeOn, type Task } from '../core';
+import { blockedPaths, isSnoozed, lockedTasks, overdueCount, zenShouldBeOn, type Task } from '../core';
+import { HabitRow, RolloverSheet } from './round3';
 import { localDb } from '../storage/db';
 import type { LocalFile } from '../storage/repo';
 import { initBackButton, pushBack } from './backStack';
@@ -71,10 +72,18 @@ export function App() {
   const tabRef = useRef(tab);
   tabRef.current = tab;
 
-  const tasks = useMemo(() => (files ? tasksFromFiles(files) : []), [files]);
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => setTick((x) => x + 1), 60_000); // snoozed tasks wake on time
+    return () => clearInterval(t);
+  }, []);
+  const allTasks = useMemo(() => (files ? tasksFromFiles(files) : []), [files]);
+  // S22: snoozed tasks are hidden everywhere until their time.
+  const tasks = useMemo(() => allTasks.filter((t) => !isSnoozed(t)), [allTasks, tick]);
+  const [rollover, setRollover] = useState<string[] | null>(null);
   const metas = useMemo(() => (files ? metasFromFiles(files) : {}), [files]);
   const logs = useMemo(() => (files ? logsFromFiles(files) : new Map()), [files]);
-  const locked = useMemo(() => lockedTasks(tasks, metas), [tasks, metas]);
+  const locked = useMemo(() => new Set([...lockedTasks(tasks, metas), ...blockedPaths(allTasks)]), [tasks, allTasks, metas]);
   const hasAi = !!s.ai.triageProvider && configured.includes(s.ai.triageProvider) && keyVault.has(s.ai.triageProvider) && s.sorting !== 'offline-only';
 
   const openTask = useCallback((t: Task | string) => setTask(typeof t === 'string' ? (tasks.find((x) => x.path === t || x.id === t) ?? null) : t), [tasks]);
@@ -112,6 +121,18 @@ export function App() {
       }),
     ];
     if (!settings.get().tourDone) setTour(true);
+    // S23: once a day, after the first sync attempt, so another device's run is seen first.
+    const roll = () =>
+      void rt.service.runRollover(settings.get().rolloverMode).then(async (paths) => {
+        const key = `rollSeen-${new Date().toDateString()}`;
+        if (paths.length && !(await localDb.kv.get<boolean>(key))) {
+          await localDb.kv.set(key, true);
+          setRollover(paths);
+        }
+      });
+    const rollT = setTimeout(roll, 4000);
+    const rollI = setInterval(roll, 15 * 60_000);
+    offs.push(() => (clearTimeout(rollT), clearInterval(rollI)));
     return () => offs.forEach((f) => f());
   }, [rt]);
 
@@ -161,6 +182,7 @@ export function App() {
     metas,
     logs,
     locked,
+    allTasks,
     hasAi,
     openTask,
     delegate: (t, step) => setDelegating({ t, step }),
@@ -264,7 +286,7 @@ export function App() {
                 <Settings {...ICON} />
               </button>
             </header>
-            <main className="px-3 pb-36 pt-3">
+            <main className={`px-3 pt-3 ${tab === 'today' ? 'pb-60' : 'pb-36'}`}>
               {tab === 'today' ? <TodayView /> : tab === 'inbox' ? <InboxView /> : tab === 'calendar' ? <CalendarView /> : tab === 'projects' ? <ProjectsView /> : <ReviewView />}
             </main>
           </div>
@@ -276,7 +298,7 @@ export function App() {
               aria-label="New task (hold to talk)"
               data-testid="add-task"
               className="fixed right-4 z-30 grid size-16 place-items-center rounded-full bg-ink text-paper shadow-lg active:scale-95"
-              style={{ bottom: 'calc(4.5rem + env(safe-area-inset-bottom))' }}
+              style={{ bottom: `calc(${tab === 'today' ? '10rem' : '4.5rem'} + env(safe-area-inset-bottom))` }}
               onClick={() => setAdding({})}
               onContextMenu={(e) => e.preventDefault()}
               onPointerDown={(e) => {
@@ -289,6 +311,7 @@ export function App() {
               <Plus {...ICON} size={28} />
             </button>
             <div className="fixed inset-x-0 bottom-0 z-30 border-t border-rule bg-paper/95 backdrop-blur" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
+              {tab === 'today' && <HabitRow pinned />}
               {nav}
             </div>
           </>
@@ -312,6 +335,7 @@ export function App() {
             }}
           />
         )}
+        {rollover && <RolloverSheet paths={rollover} onClose={() => setRollover(null)} />}
         {showSettings && <SettingsPage rt={rt} onClose={() => setShowSettings(false)} />}
         {tour && <Tour onClose={() => (setTour(false), void settings.update({ tourDone: true }))} onAdd={() => setAdding({})} onTab={setTab} />}
       </div>

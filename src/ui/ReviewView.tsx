@@ -7,6 +7,7 @@ import { incubatorFromFiles } from '../app/taskService';
 import { useApp } from './ctx';
 import { Empty, SectionTitle, Sheet, btn, chip, ghost, input, note } from './kit';
 import { TaskList } from './TaskList';
+import { HabitsOverview } from './round3';
 
 export function ReviewView() {
   const { tasks, logs } = useApp();
@@ -46,7 +47,9 @@ export function ReviewView() {
       <button type="button" className={`${btn} mt-4 w-full`} onClick={() => setGuided(true)} data-testid="start-review">
         Start weekly review · about 5 min
       </button>
+      <HabitsOverview />
       <Someday />
+      <DidntHappen />
       <Activity />
       <button type="button" className={`${ghost} mt-4 w-full border border-rule`} onClick={() => setBin(true)} data-testid="open-bin">
         Recently deleted
@@ -228,5 +231,20 @@ function Bin({ onClose }: { onClose: () => void }) {
         </button>
       )}
     </Sheet>
+  );
+}
+
+function DidntHappen() {
+  const { tasks } = useApp();
+  const [open, setOpen] = useState(false);
+  const failed = tasks.filter((t) => t.failed_execution && t.status !== 'done');
+  if (!failed.length) return null;
+  return (
+    <div>
+      <button type="button" className="mt-4 min-h-12 text-[15px] text-ink underline" onClick={() => setOpen(!open)}>
+        Didn’t happen ({failed.length})
+      </button>
+      {open && <TaskList tasks={failed} listKey={null} />}
+    </div>
   );
 }

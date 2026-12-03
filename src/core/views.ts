@@ -36,11 +36,11 @@ export function topQuickWins(tasks: Task[], n = 3): Task[] {
 export function projectsOf(tasks: Task[], folders: string[] = []): string[] {
   const fromFolders = folders
     .map((f) => f.replace(/^\/+/, ''))
-    .filter((f) => !/^(inbox_drops|incubator|templates|_|\.)/i.test(f))
+    .filter((f) => !/^(inbox_drops|drop_folder|incubator|templates|journals|events|_|\.)/i.test(f))
     .map((f) => (f.toLowerCase().startsWith('projects/') ? f.slice(9) : f.toLowerCase() === 'projects' ? '' : f))
     .filter(Boolean);
   const set = new Set(['Inbox', ...fromFolders, ...tasks.map((t) => t.project)]);
-  for (const x of [...set]) if (/^(inbox_drops|incubator|templates)/i.test(x) || x.startsWith('_')) set.delete(x);
+  for (const x of [...set]) if (/^(inbox_drops|drop_folder|incubator|templates|journals|events)/i.test(x) || x.startsWith('_')) set.delete(x);
   return [...set].sort((a, b) => (a === 'Inbox' ? -1 : b === 'Inbox' ? 1 : a.localeCompare(b)));
 }
 

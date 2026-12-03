@@ -14,6 +14,7 @@ import { Empty, SectionTitle, chip } from './kit';
 import { TaskList } from './TaskList';
 import { useMediaQuery } from './hooks';
 import { dueLabel } from './TaskRow';
+import { DoneToday, HabitRow, HorizonBar, Round3Cards } from './round3';
 
 export function useBusy(day = new Date()): CalendarBusy[] {
   const { tasks } = useApp();
@@ -66,6 +67,7 @@ export function TodayView() {
   const digest = now.getHours() < 12 ? composeDigest('morning', tasks, logs, busy, now, locked) : null;
   const top = shown.find((t) => t.estimated_minutes <= 5) ?? shown[0];
   const xl = useMediaQuery('(min-width: 1280px)');
+  const desk = useMediaQuery('(min-width: 900px)');
   const soon = tasks
     .filter((t) => t.status !== 'done' && t.due_date && t.due_date > todayStr(now))
     .sort((a, b) => (a.due_date! + (a.due_time ?? '') < b.due_date! + (b.due_time ?? '') ? -1 : 1))
@@ -74,6 +76,7 @@ export function TodayView() {
 
   return (
     <div data-testid="today">
+      <HorizonBar />
       <div className="mb-2 flex flex-wrap items-center gap-1">
         {s.contexts.map((c) => (
           <button key={c.name} type="button" className={chip(ctx?.name === c.name)} onClick={() => void settings.update({ activeContext: ctx?.name === c.name ? null : c.name, contextUntil: ctx?.name === c.name ? null : Date.now() + 4 * 3_600_000 })}>
@@ -106,6 +109,8 @@ export function TodayView() {
       )}
       <div className={xl ? 'grid grid-cols-[minmax(0,1fr)_20rem] items-start gap-10' : ''}>
       <div className="min-w-0">
+      {desk && <HabitRow />}
+      <Round3Cards />
       <Cards />
       {plan.fixed.length > 0 && !xl && (
         <>
@@ -136,6 +141,7 @@ export function TodayView() {
       ) : (
         <Empty action={{ label: 'Add a task', onClick: () => window.dispatchEvent(new CustomEvent('new-task')) }}>Nothing planned for today. Add something, or pull one in from the Inbox.</Empty>
       )}
+      <DoneToday />
       {saved.length > 0 && (
         <button type="button" className="mt-2 min-h-12 w-full rounded-md text-left text-[14px] text-ink-soft hover:bg-paper-2" onClick={() => setShowSaved(!showSaved)} data-testid="saved-for-morning">
           {showSaved ? '▾' : '▸'} Saved for tomorrow morning ({saved.length})

@@ -37,6 +37,31 @@ export interface TaskMeta {
   calendar_event?: string | null;
   /** ISO date-time of completion. */
   completed_at?: string | null;
+  // ---- round 3 ----
+  /** S19 mirror for other tools: inbox | today | blocked | later | done (D18). */
+  pipeline_state?: PipelineState | null;
+  /** S19 status wheel: "Left voicemail". */
+  custom_status?: string | null;
+  /** S22: hidden until this moment (ISO with offset). */
+  snoozed_until?: string | null;
+  /** S24: ids of tasks that must be done first. */
+  blocked_by?: string[];
+  /** S23 clean slate. */
+  failed_execution?: boolean;
+  /** S24: morning | afternoon | evening, only when set by hand (D23). */
+  optimal_time?: 'morning' | 'afternoon' | 'evening' | null;
+  /** S20 */
+  chips?: Chip[];
+}
+
+export const PIPELINE = ['inbox', 'today', 'blocked', 'later', 'done'] as const;
+export type PipelineState = (typeof PIPELINE)[number];
+
+export type ChipType = 'contact' | 'meeting' | 'file' | 'url' | 'place';
+export interface Chip {
+  type: ChipType;
+  name: string;
+  uri: string;
 }
 
 export interface SubTask {
@@ -75,4 +100,8 @@ export const TRASH = '_Trash';
 export const HISTORY = '_history';
 export const ARCHIVE = '_Archive';
 export const IMPORTANT_TAG = 'important';
+export const JOURNALS = 'Journals';
+export const EVENTS = 'Events';
+export const CONFIG = '_config';
+export const ATTACHMENTS = '_attachments';
 export const MAX_TITLE = 280;

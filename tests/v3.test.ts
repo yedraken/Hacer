@@ -275,3 +275,57 @@ describe('ambiguous dates get a quick check', () => {
     expect(p('call Sam at 9am').ambiguous!.map((o) => o.label)).toEqual(['Tomorrow', 'Today']);
   });
 });
+
+import { blockedPaths, derivePipeline, habitSummary, horizon, isSnoozed, mergeJournals, parseHabits, parseJournal, parseMilestone, dueSpawns, parsePrep, EVENT_TEMPLATES, serializeHabits, streak, suggestChips, zip } from '../src/core';
+
+describe('round 3', () => {
+  it('chips round-trip in YAML', () => {
+    const t = { ...task({}), chips: [{ type: 'contact' as const, name: 'Sarah', uri: 'tel:+123456789' }, { type: 'meeting' as const, name: 'Sync', uri: 'https://zoom.us/j/123' }] };
+    const back = parseTaskFile('/Inbox/T.md', serializeTask(t), () => 'x');
+    expect(back.chips).toEqual(t.chips);
+  });
+  it('pipeline mirror and dependencies', () => {
+    expect(derivePipeline(task({ due_date: '2026-12-03' }), new Set(), NOW)).toBe('today');
+    expect(derivePipeline(task({}), new Set(), NOW)).toBe('inbox');
+    const a = task({ id: 'a', path: '/a' });
+    const b = task({ id: 'b', path: '/b', blocked_by: ['a'] });
+    expect([...blockedPaths([a, b])]).toEqual(['/b']);
+    expect(blockedPaths([{ ...a, status: 'done' }, b]).size).toBe(0);
+  });
+  it('snooze', () => {
+    expect(isSnoozed({ snoozed_until: '2026-12-04T09:00:00+00:00' }, NOW)).toBe(true);
+    expect(isSnoozed({ snoozed_until: '2026-12-02T09:00:00+00:00' }, NOW)).toBe(false);
+  });
+  it('nth weekday recurrence', () => {
+    expect(p('book club every 3rd tuesday').recurrence).toBe('monthly:3tue');
+    expect(p('pay card the last friday of the month').recurrence).toBe('monthly:-1fri');
+    expect(nextOccurrence('monthly:3tue', '2026-11-17', NOW)).toBe('2026-12-15');
+    expect(nextOccurrence('monthly:-1fri', null, NOW)).toBe('2026-12-25');
+    expect(nextOccurrence('every:3mo', '2026-11-10', NOW)).toBe('2027-02-10');
+    expect(nextOccurrence('yearly:02-15', null, NOW)).toBe('2027-02-15');
+  });
+  it('habits: streaks, merge, summary', () => {
+    const habits = parseHabits(serializeHabits([{ id: 'workout', name: 'Workout', icon: '💪', kind: 'bool', target: 1, unit: '', step: 1, days: [0, 1, 2, 3, 4, 5, 6] }]));
+    expect(habits[0].id).toBe('workout');
+    const logs = new Map<string, ReturnType<typeof parseJournal>>();
+    for (const d of ['2026-11-30', '2026-12-01', '2026-12-02']) logs.set(d, { date: d, habits: { workout: true }, note: '' });
+    expect(streak(habits[0], logs, NOW).current).toBe(3);
+    expect(habitSummary(habits, logs, NOW)).toBe('Workout: 3-day streak');
+    const merged = parseJournal('/Journals/2026-12-03.md', mergeJournals('---\ndate: "2026-12-03"\nhabits:\n  water: 32\n  workout: false\n---\n', '---\ndate: "2026-12-03"\nhabits:\n  water: 64\n  workout: true\n---\n'));
+    expect(merged.habits).toEqual({ water: 64, workout: true });
+  });
+  it('milestones: horizon and T-minus spawns', () => {
+    const m = parseMilestone('/Events/Moms_60th_Birthday.md', '---\ntype: "milestone"\nevent_date: "2026-12-12"\nrecurrence: "yearly"\nauto_trigger_tasks: true\nicon: "🎂"\n---\n', NOW)!;
+    expect(m.template).toBe('Birthday');
+    expect(horizon([m], NOW)[0].label).toBe('9 days');
+    const steps = parsePrep(EVENT_TEMPLATES.Birthday, m.title);
+    expect(dueSpawns(m, steps, NOW).length).toBe(0);
+    expect(dueSpawns(m, steps, new Date(2026, 11, 5)).map((x) => x.id)).toEqual(['ev-moms-60th-birthday-2026-0']);
+  });
+  it('chip suggestions and zip', () => {
+    const c = suggestChips('join https://zoom.us/j/123 or call +44 7700 900123');
+    expect(c.map((x) => x.type)).toEqual(['meeting', 'contact']);
+    const z = zip([{ name: 'a.md', content: 'hi' }]);
+    expect(z[0]).toBe(0x50);
+  });
+});

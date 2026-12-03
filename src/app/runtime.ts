@@ -72,6 +72,10 @@ async function boot(secondary: boolean): Promise<Runtime> {
   const tidy = async () => {
     await service.migrateLayout();
     await service.purgeBin();
+    await service.applyExternalPipelines();
+    await service.tidyDependencies();
+    await service.autoArchive(settings.get().archiveDoneDays);
+    await service.spawnEventTasks();
   };
   await tidy().catch((e) => console.warn('layout', e));
 

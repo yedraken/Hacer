@@ -93,6 +93,18 @@ export interface AppSettings {
   deviceId: string;
   /** Windows: start with Windows into the tray (A11). */
   autostart: boolean;
+  // ---- round 3 ----
+  rolloverMode: 'snowball' | 'morning' | 'clean';
+  /** Done tasks move to /_Archive after this many days (0 = never). */
+  archiveDoneDays: 0 | 7 | 30;
+  /** D21 */
+  loadWebImages: boolean;
+  /** One switch: offline sorting, on-device voice only, no AI briefing. */
+  strictPrivacy: boolean;
+  /** 2-minute rule prompt for the quickest captures. */
+  quickDo: boolean;
+  /** Show XS/S/M/L/XL beside minutes (D27). */
+  tshirtSizes: boolean;
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -135,6 +147,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tourDone: false,
   deviceId: '',
   autostart: true,
+  rolloverMode: 'snowball',
+  archiveDoneDays: 30,
+  loadWebImages: false,
+  strictPrivacy: false,
+  quickDo: false,
+  tshirtSizes: true,
 };
 
 let current: AppSettings = DEFAULT_SETTINGS;

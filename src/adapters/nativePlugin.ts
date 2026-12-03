@@ -17,7 +17,17 @@ export interface TriageNativePlugin {
   /** Opens the phone's calendar app with a new event filled in (Samsung Calendar, Google Calendar…). */
   addToCalendar(o: { title: string; description: string; begin: number; end: number; allDay: boolean }): Promise<void>;
   /** Shares a file (e.g. the .ics export) through Android's share sheet. */
-  shareFile(o: { name: string; mime: string; content: string }): Promise<void>;
+  shareFile(o: { name: string; mime: string; content: string; encoding?: 'base64' }): Promise<void>;
+  /** Reset level 2: cancel alarms and notifications, clear native stores and queues. */
+  resetNative(): Promise<void>;
+  /** Nag mode (D33): can this app show full-screen alarms? */
+  fullScreenStatus(): Promise<{ granted: boolean }>;
+  openFullScreenSettings(): Promise<void>;
+  /** Location reminders (D32). */
+  setGeofences(o: { items: { id: string; path: string; title: string; lat: number; lng: number; radius: number }[] }): Promise<void>;
+  currentLocation(): Promise<{ lat: number; lng: number } | null>;
+  backgroundLocationStatus(): Promise<{ granted: boolean }>;
+  openAppSettings(): Promise<void>;
   /** Google sign-in for Drive sync via Play services; returns a short-lived access token. */
   googleAuthorize(o: { scope: string }): Promise<{ accessToken: string }>;
   /** Snapshot the home-screen widget reads (spec §9). */
@@ -31,7 +41,7 @@ export interface TriageNativePlugin {
   calendarInstances(o: { begin: number; end: number }): Promise<{ events: { id: number; title: string; begin: number; end: number; allDay: boolean }[] }>;
 
   // ---- reminders (A20) and digests (A11): AlarmManager, re-registered after reboot ----
-  scheduleReminders(o: { items: { id: string; path: string; title: string; body: string; at: number }[]; insistent: boolean; hideOnLockScreen: boolean }): Promise<void>;
+  scheduleReminders(o: { items: { id: string; path: string; title: string; body: string; at: number; nag?: boolean }[]; insistent: boolean; hideOnLockScreen: boolean }): Promise<void>;
   scheduleDigests(o: { digests: { id: string; name: string; time: string; days: number[]; type: string; enabled: boolean }[] }): Promise<void>;
   /** "Alarms & reminders" permission (Android 12+). */
   exactAlarmStatus(): Promise<{ granted: boolean }>;

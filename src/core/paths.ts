@@ -1,9 +1,9 @@
 // Folder layout (schema v3): /Inbox, /Projects/<name>, /Incubator, /Templates/<name>,
 // /Inbox_Drops, /_Trash, /_history, /_Archive. Project folders made before v3 sit at the root
 // (/Work/...) and are read as projects until the one-time migration moves them under /Projects.
-import { ARCHIVE, DROPS, HISTORY, INBOX, INCUBATOR, PROJECTS, TEMPLATES, TRASH } from './types';
+import { ARCHIVE, DROPS, EVENTS, HISTORY, INBOX, INCUBATOR, JOURNALS, PROJECTS, TEMPLATES, TRASH } from './types';
 
-export type Area = 'inbox' | 'project' | 'incubator' | 'templates' | 'drops' | 'trash' | 'history' | 'archive' | 'system' | 'legacy';
+export type Area = 'inbox' | 'project' | 'incubator' | 'templates' | 'drops' | 'trash' | 'history' | 'archive' | 'journals' | 'events' | 'system' | 'legacy';
 
 const lowerFirst = (path: string) => path.replace(/^\/+/, '').split('/')[0]?.toLowerCase() ?? '';
 
@@ -19,6 +19,9 @@ export function areaOf(path: string): Area {
   if (first === TRASH.toLowerCase()) return 'trash';
   if (first === HISTORY.toLowerCase()) return 'history';
   if (first === ARCHIVE.toLowerCase()) return 'archive';
+  if (first === JOURNALS.toLowerCase()) return 'journals';
+  if (first === EVENTS.toLowerCase()) return 'events';
+  if (first === 'drop_folder') return 'drops'; // D26: also accepted
   if (first.startsWith('_') || first.startsWith('.')) return 'system';
   return 'legacy';
 }

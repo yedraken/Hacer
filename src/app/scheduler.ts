@@ -76,16 +76,32 @@ export function startScheduler(rt: Runtime): void {
     const s = settings.get();
     const reminders = upcomingReminders(await reminderTasks(), now, { defaultBefore: s.reminders.defaultBefore, horizonMs: 8 * 24 * HOUR });
 
+    const nagPaths = new Set(tasks.filter((t) => t.tags.includes('nag')).map((t) => t.path));
     if (platform === 'capacitor') {
       const { TriageNative } = await import('../adapters/nativePlugin');
-      await TriageNative.scheduleReminders({ items: reminders.slice(0, 200), insistent: s.reminders.insistent, hideOnLockScreen: s.reminders.hideOnLockScreen }).catch(() => {});
+      await TriageNative.scheduleReminders({ items: reminders.slice(0, 200).map((r) => ({ ...r, nag: nagPaths.has(r.path) })), insistent: s.reminders.insistent, hideOnLockScreen: s.reminders.hideOnLockScreen }).catch(() => {});
       await TriageNative.scheduleDigests({ digests: s.digests }).catch(() => {});
+      // D32: "remind me when I'm here" tasks become geofences.
+      const fences = tasks
+        .filter((t) => t.status !== 'done' && t.tags.includes('remind-here'))
+        .map((t) => {
+          const c = (t.chips ?? []).find((x) => x.type === 'place');
+          const m = c && /^geo:(-?[\d.]+),(-?[\d.]+)(?:\?.*?r=(\d+))?/.exec(c.uri);
+          return m ? { id: t.id, path: t.path, title: t.title, lat: +m[1], lng: +m[2], radius: m[3] ? +m[3] : 150 } : null;
+        })
+        .filter((x): x is NonNullable<typeof x> => !!x)
+        .slice(0, 90);
+      await TriageNative.setGeofences({ items: fences }).catch(() => {});
     } else {
       for (const r of reminders) {
         const delay = r.at - Date.now();
         if (delay > 24 * HOUR) continue;
         timers.push(setTimeout(async () => {
           if (await fired(`r:${r.path}@${r.at}`)) return;
+          if (platform === 'tauri' && nagPaths.has(r.path)) {
+            const { invoke } = await import('@tauri-apps/api/core');
+            if (await invoke('show_nag', { path: r.path, title: r.title, body: r.body }).then(() => true, () => false)) return;
+          }
           await notify({ id: `r-${r.id}`, title: r.title, body: r.body, kind: 'reminder', path: r.path });
         }, Math.max(0, delay)));
       }
