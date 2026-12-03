@@ -3,7 +3,7 @@
 // (/Work/...) and are read as projects until the one-time migration moves them under /Projects.
 import { ARCHIVE, DROPS, EVENTS, HISTORY, INBOX, INCUBATOR, JOURNALS, PROJECTS, TEMPLATES, TRASH } from './types';
 
-export type Area = 'inbox' | 'project' | 'incubator' | 'templates' | 'drops' | 'trash' | 'history' | 'archive' | 'journals' | 'events' | 'system' | 'legacy';
+export type Area = 'inbox' | 'project' | 'incubator' | 'templates' | 'drops' | 'trash' | 'history' | 'archive' | 'journals' | 'events' | 'private' | 'system' | 'legacy';
 
 const lowerFirst = (path: string) => path.replace(/^\/+/, '').split('/')[0]?.toLowerCase() ?? '';
 
@@ -21,7 +21,8 @@ export function areaOf(path: string): Area {
   if (first === ARCHIVE.toLowerCase()) return 'archive';
   if (first === JOURNALS.toLowerCase()) return 'journals';
   if (first === EVENTS.toLowerCase()) return 'events';
-  if (first === 'drop_folder') return 'drops'; // D26: also accepted
+  if (first === 'drop_folder') return 'drops';
+  if (first === 'private_notes') return 'private'; // S32: encrypted scratchpad, never tasks // D26: also accepted
   if (first.startsWith('_') || first.startsWith('.')) return 'system';
   return 'legacy';
 }
@@ -56,7 +57,7 @@ export function isActiveTaskPath(path: string): boolean {
 /** Someday/maybe vault (A18). */
 export const isIncubatorPath = (path: string) => areaOf(path) === 'incubator' && path.toLowerCase().endsWith('.md');
 export const isTemplatePath = (path: string) => areaOf(path) === 'templates';
-export const isProjectFolderName = (name: string) => !!name && !['inbox', 'projects', 'incubator', 'templates', 'inbox_drops'].includes(name.toLowerCase()) && !name.startsWith('_') && !name.startsWith('.');
+export const isProjectFolderName = (name: string) => !!name && !['inbox', 'projects', 'incubator', 'templates', 'inbox_drops', 'private_notes'].includes(name.toLowerCase()) && !name.startsWith('_') && !name.startsWith('.');
 
 /** Where a legacy root project file moves to under /Projects. Null if it's not a legacy path. */
 export function migratedPath(path: string): string | null {

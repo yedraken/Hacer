@@ -16,7 +16,7 @@ import { CaptureSheet } from './CaptureSheet';
 import { Ctx, type AppCtx } from './ctx';
 import { FocusOverlay, ZenOverlay } from './FocusMode';
 import { useCaptures, useConfiguredProviders, useMediaQuery, useRuntime, useSettings, useSyncStatus, useTheme } from './hooks';
-import { BarChart3, CalendarDays, Cloud, CloudOff, Ear, FolderKanban, ICON, Inbox, Loader2, Lock, Plus, Settings, Sun } from './icons';
+import { BarChart3, CalendarDays, Cloud, CloudOff, Ear, FolderKanban, ICON, Inbox, Loader2, Lock, PenLine, Plus, Settings, Sparkles, Sun } from './icons';
 import { InboxView } from './InboxView';
 import { NoteEditor } from './NoteEditor';
 import { ProjectPage, ProjectsView } from './ProjectsView';
@@ -27,6 +27,10 @@ import { Snackbar } from './Snackbar';
 import { TaskSheet } from './TaskSheet';
 import { TodayView } from './TodayView';
 import { Tour } from './Tour';
+import { AssistantPanel, VoiceNoteSheet } from './Assistant';
+import { PrivateNotesPage, QuickNote } from './PrivateNotes';
+import { assistant } from '../app/assistant';
+import { privateNotes } from '../app/privateNotes';
 import { useWake } from './useWake';
 
 const PAPER = { ruled: 'paper', dotted: 'paper-dotted', plain: 'paper-plain' } as const;
@@ -81,6 +85,11 @@ export function App() {
   // S22: snoozed tasks are hidden everywhere until their time.
   const tasks = useMemo(() => allTasks.filter((t) => !isSnoozed(t)), [allTasks, tick]);
   const [rollover, setRollover] = useState<string[] | null>(null);
+  // S32 / S33
+  const [assistantOpen, setAssistantOpen] = useState<null | 'chat' | 'voice'>(null);
+  const [voiceNote, setVoiceNote] = useState<string | null>(null);
+  const [quickNote, setQuickNote] = useState<null | { path: string | null }>(null);
+  const [privateOpen, setPrivateOpen] = useState(false);
   const metas = useMemo(() => (files ? metasFromFiles(files) : {}), [files]);
   const logs = useMemo(() => (files ? logsFromFiles(files) : new Map()), [files]);
   const locked = useMemo(() => new Set([...lockedTasks(tasks, metas), ...blockedPaths(allTasks)]), [tasks, allTasks, metas]);
@@ -112,14 +121,30 @@ export function App() {
       }),
       on('start-tour', () => setTour(true)),
       on('new-task', () => setAdding({})),
+      on('open-assistant', () => setAssistantOpen('chat')),
+      on('quick-note', () => setQuickNote({ path: null })),
+      on('voice-transcript', (e) => void assistant.addVoice((e as CustomEvent<string>).detail)),
       on('keydown', (e) => {
         const k = e as KeyboardEvent;
+        // S33: Ctrl+/ summons the assistant over any view; Alt+N opens a private quick note.
+        if (k.key === '/' && (k.ctrlKey || k.metaKey)) {
+          k.preventDefault();
+          setAssistantOpen((o) => (o ? null : 'chat'));
+          return;
+        }
+        if (k.altKey && !k.ctrlKey && (k.key === 'n' || k.key === 'N' || k.code === 'KeyN')) {
+          k.preventDefault();
+          setQuickNote({ path: null });
+          return;
+        }
         if (k.key === 'n' && !(k.target as HTMLElement).closest('input,textarea,select') && !k.metaKey && !k.ctrlKey) {
           k.preventDefault();
           setAdding({});
         }
       }),
     ];
+    privateNotes.attach(rt.service);
+    assistant.attach(rt.service, (id) => setVoiceNote(id));
     if (!settings.get().tourDone) setTour(true);
     // S23: once a day, after the first sync attempt, so another device's run is seen first.
     const roll = () =>
@@ -230,6 +255,17 @@ export function App() {
                 <Plus {...ICON} size={18} /> New task <kbd className="ml-auto rounded border border-paper/30 px-1.5 text-[11px] opacity-80">N</kbd>
               </button>
               {nav}
+              <div className="flex flex-col">
+                <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setAssistantOpen('chat')} data-testid="open-assistant">
+                  <Sparkles {...ICON} size={18} /> Assistant <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px] text-pencil">Ctrl /</kbd>
+                </button>
+                <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setQuickNote({ path: null })} data-testid="open-quick-note">
+                  <PenLine {...ICON} size={18} /> Quick note <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px] text-pencil">Alt N</kbd>
+                </button>
+                <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setPrivateOpen(true)} data-testid="open-private-notes">
+                  <Lock {...ICON} size={18} /> Private notes
+                </button>
+              </div>
               {projectNames.length > 0 && (
                 <div className="mt-2 min-h-0 flex-1 overflow-y-auto">
                   <p className="px-3 pb-1 text-[12px] font-semibold uppercase tracking-wide text-pencil">Projects</p>
@@ -282,6 +318,9 @@ export function App() {
                   {sync === 'syncing' ? <Loader2 {...ICON} className="animate-spin" /> : sync === 'idle' ? <Cloud {...ICON} /> : sync === 'locked' ? <Lock {...ICON} /> : <CloudOff {...ICON} />}
                 </button>
               )}
+              <button type="button" aria-label="Assistant" data-testid="open-assistant" className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2" onClick={() => setAssistantOpen('chat')}>
+                <Sparkles {...ICON} />
+              </button>
               <button type="button" aria-label="Settings" data-testid="open-settings" className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2" onClick={() => setShowSettings(true)}>
                 <Settings {...ICON} />
               </button>
@@ -293,6 +332,17 @@ export function App() {
         )}
         {!wide && (
           <>
+            <button
+              type="button"
+              aria-label="Quick private note"
+              data-testid="quick-note-fab"
+              className="fixed right-6 z-30 grid size-12 place-items-center rounded-full border border-rule bg-card text-ink shadow-md active:scale-95"
+              style={{ bottom: `calc(${tab === 'today' ? '15rem' : '9.5rem'} + env(safe-area-inset-bottom))` }}
+              onClick={() => setQuickNote({ path: null })}
+              onContextMenu={(e) => (e.preventDefault(), setPrivateOpen(true))}
+            >
+              <PenLine {...ICON} />
+            </button>
             <button
               type="button"
               aria-label="New task (hold to talk)"
@@ -317,6 +367,10 @@ export function App() {
           </>
         )}
         <Snackbar />
+        {assistantOpen && <AssistantPanel tab={assistantOpen} onClose={() => setAssistantOpen(null)} onVoice={(id) => setVoiceNote(id)} />}
+        {voiceNote && <VoiceNoteSheet key={voiceNote} id={voiceNote} onClose={() => setVoiceNote(null)} />}
+        {privateOpen && <PrivateNotesPage onClose={() => setPrivateOpen(false)} onOpen={(path) => (setPrivateOpen(false), setQuickNote({ path }))} />}
+        {quickNote && <QuickNote key={quickNote.path ?? 'new'} path={quickNote.path} onClose={() => setQuickNote(null)} onAll={() => (setQuickNote(null), setPrivateOpen(true))} />}
         {adding && <CaptureSheet onClose={() => setAdding(null)} today={tab === 'today'} startVoice={adding.voice} project={project ?? undefined} />}
         {project && <ProjectPage project={project} onClose={() => setProject(null)} />}
         {note && <NoteEditor key={note} path={note} onClose={() => setNote(null)} />}

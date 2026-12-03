@@ -96,7 +96,16 @@ async function send(url: string, init: RequestInit, timeoutMs: number): Promise<
   return res;
 }
 
-async function chatOnce(id: ProviderId, s: AiSettings, user: string, system = SYSTEM_PROMPT, json = true): Promise<string | null> {
+export interface ChatMessage {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+function chatOnce(id: ProviderId, s: AiSettings, user: string, system = SYSTEM_PROMPT, json = true): Promise<string | null> {
+  return chatMessages(id, s, system, [{ role: 'user', content: user }], json);
+}
+
+async function chatMessages(id: ProviderId, s: AiSettings, system: string, messages: ChatMessage[], json: boolean, maxTokens = 400, timeoutMs = TIMEOUT_MS): Promise<string | null> {
   const p = resolveProvider(id, s);
   const key = keyVault.reveal(id);
   if (!p || !key) throw new AiNotConfiguredError(id);
@@ -112,9 +121,9 @@ async function chatOnce(id: ProviderId, s: AiSettings, user: string, system = SY
           'anthropic-version': '2023-06-01',
           'anthropic-dangerous-direct-browser-access': 'true',
         },
-        body: JSON.stringify({ model: p.model, max_tokens: 400, temperature: 0, system, messages: [{ role: 'user', content: user }] }),
+        body: JSON.stringify({ model: p.model, max_tokens: maxTokens, temperature: 0, system, messages }),
       },
-      TIMEOUT_MS,
+      timeoutMs,
     );
     if (!res.ok) return null;
     const j = await res.json().catch(() => null);
@@ -129,16 +138,13 @@ async function chatOnce(id: ProviderId, s: AiSettings, user: string, system = SY
       body: JSON.stringify({
         model: p.model,
         temperature: 0,
-        max_tokens: 400,
+        max_tokens: maxTokens,
         // json_object mode only allows objects, so it is off for the breakdown (a JSON array).
         ...(p.info.jsonMode && json ? { response_format: { type: 'json_object' } } : {}),
-        messages: [
-          { role: 'system', content: system },
-          { role: 'user', content: user }, // user text never goes into the system prompt
-        ],
+        messages: [{ role: 'system', content: system }, ...messages], // user text never goes into the system prompt
       }),
     },
-    TIMEOUT_MS,
+    timeoutMs,
   );
   if (!res.ok) return null;
   const j = await res.json().catch(() => null);
@@ -215,4 +221,18 @@ export async function chatText(system: string, user: string, s: AiSettings): Pro
   } catch {
     return null;
   }
+}
+
+/**
+ * S33 assistant and voice sorting: a conversation that must come back as JSON.
+ * Throws the usual Ai* errors so the panel can say what went wrong; strict privacy blocks it.
+ */
+export async function chatJson(system: string, messages: ChatMessage[], s: AiSettings): Promise<string> {
+  const { settings } = await import('../app/settings');
+  if (settings.get().strictPrivacy) throw new AiNotConfiguredError('strict privacy');
+  const id = s.triageProvider;
+  if (!id || !keyVault.has(id)) throw new AiNotConfiguredError('no provider');
+  const text = await chatMessages(id, s, system, messages, true, 1600, 60_000);
+  if (!text) throw new AiUnavailableError('empty reply');
+  return text;
 }

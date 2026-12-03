@@ -24,3 +24,5 @@ export * from './events';
 export * from './zip';
 export * from './yamlBlocks';
 export { addDays, at, day0, daysBetween, hhmm, parseYmd } from './dates';
+export * from './assistant';
+export * from './privateNotes';

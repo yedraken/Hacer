@@ -10,6 +10,7 @@ import { MicButton, formatElapsed } from './MicButton';
 import { dueLabel } from './TaskRow';
 import { useVoice } from './useVoice';
 import { pushBack } from './backStack';
+import { assistant, shouldSortVoice } from '../app/assistant';
 
 export function Preview({ text, pick, onPick }: { text: string; pick?: string | null; onPick?: (due: string) => void }) {
   const p = useMemo(() => (text.trim() ? parseQuickAdd(text) : null), [text]);
@@ -61,7 +62,8 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
   const [bottom, setBottom] = useState(0);
   const ref = useRef<HTMLInputElement>(null);
   const voice = useVoice((t) => {
-    void rt.service.capture(normalizeSpoken(t), 'voice', { project, today });
+    if (shouldSortVoice(rt.service, t)) void assistant.addVoice(t);
+    else void rt.service.capture(normalizeSpoken(t), 'voice', { project, today });
     onClose();
   });
   useEffect(() => pushBack(onClose), [onClose]);

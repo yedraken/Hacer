@@ -9,6 +9,7 @@ import { ChevronRight, ICON, Search } from './icons';
 import { Segmented, Sheet, Toggle, btn, ghost, input, note, section } from './kit';
 import { useMediaQuery, useSettings } from './hooks';
 import { HabitsSettings, ResetSection, Round3Settings } from './round3';
+import { AssistantSettings } from './Assistant';
 import { AppearanceSection, CalendarSection, FocusSection, KeysSection, PlatformSection, SyncSection, VoiceSection } from './SettingsPanel';
 
 const h3 = 'text-[17px] font-semibold leading-tight text-ink';
@@ -264,6 +265,7 @@ const GROUPS: Group[] = [
   { id: 'today', title: 'Today & digest', words: 'today focus limit digest morning evening weekly review rollover someday incubator important', render: () => <TodaySection /> },
   { id: 'habits', title: 'Habits', words: 'habit streak journal water workout meditate', render: () => <HabitsSettings /> },
   { id: 'flow', title: 'Rollover, statuses & privacy', words: 'rollover overdue snowball clean slate morning archive status wheel privacy strict images 2-minute sizes xs', render: () => <Round3Settings /> },
+  { id: 'assistant', title: 'Assistant & private notes', words: 'assistant chat ai deepseek voice notes transcript sort private notes scratchpad password fingerprint hello', render: () => <AssistantSettings /> },
   { id: 'reminders', title: 'Reminders', words: 'reminder buzz alarm notification vibrate lock screen', render: () => <RemindersSection /> },
   { id: 'contexts', title: 'Contexts, energy & Zen', words: 'context home work wifi energy peak slump zen mute', render: () => <ContextsSection /> },
   { id: 'voice', title: 'Voice', words: 'voice mic catchphrase wake speech', render: () => <VoiceSection /> },

@@ -40,3 +40,5 @@ strip = true
 # Toasts with buttons (Done / Snooze / Tomorrow) and the reminder scenario (A11, A20).
 [target.'cfg(windows)'.dependencies]
 tauri-winrt-notification = "0.7"
+# Windows Hello for private notes (S32).
+windows = { version = "0.58", features = ["Foundation", "Security_Credentials_UI", "Win32_Foundation", "Win32_System_WinRT"] }

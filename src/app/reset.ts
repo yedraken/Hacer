@@ -20,6 +20,7 @@ export async function resetDevice(rt: Runtime | null): Promise<void> {
   await googleAuth.signOut().catch(() => {});
   await secrets.remove(SECRET_DROPBOX).catch(() => {});
   await secrets.remove('google_tokens').catch(() => {});
+  await secrets.remove('private_notes_key').catch(() => {});
   if (platform === 'capacitor') {
     const { TriageNative } = await import('../adapters/nativePlugin');
     await TriageNative.resetNative().catch(() => {});

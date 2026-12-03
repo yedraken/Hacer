@@ -89,6 +89,45 @@ fn hide_nag(app: AppHandle) {
     }
 }
 
+/// S32: Windows Hello (face, fingerprint or PIN) before private notes open.
+#[cfg(windows)]
+#[tauri::command]
+async fn hello_verify(app: AppHandle, reason: String) -> Result<bool, String> {
+    use windows::core::{factory, HSTRING};
+    use windows::Foundation::IAsyncOperation;
+    use windows::Security::Credentials::UI::{UserConsentVerificationResult, UserConsentVerifier};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
+    let w = app.get_webview_window("main").ok_or("no window")?;
+    let hwnd = HWND(w.hwnd().map_err(|e| e.to_string())?.0 as _);
+    let interop = factory::<UserConsentVerifier, IUserConsentVerifierInterop>().map_err(|e| e.to_string())?;
+    let op: IAsyncOperation<UserConsentVerificationResult> = unsafe { interop.RequestVerificationForWindowAsync(hwnd, &HSTRING::from(reason)) }.map_err(|e| e.to_string())?;
+    let r = op.get().map_err(|e| e.to_string())?;
+    Ok(r == UserConsentVerificationResult::Verified)
+}
+
+#[cfg(windows)]
+#[tauri::command]
+async fn hello_available() -> bool {
+    use windows::Security::Credentials::UI::{UserConsentVerifier, UserConsentVerifierAvailability};
+    UserConsentVerifier::CheckAvailabilityAsync()
+        .and_then(|op| op.get())
+        .map(|a| a == UserConsentVerifierAvailability::Available)
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+async fn hello_verify(_reason: String) -> Result<bool, String> {
+    Ok(false)
+}
+
+#[cfg(not(windows))]
+#[tauri::command]
+async fn hello_available() -> bool {
+    false
+}
+
 #[tauri::command]
 fn get_one_thing(app: AppHandle) -> OneThing {
     app.state::<OneThingState>().0.lock().unwrap().clone()
@@ -307,6 +346,8 @@ pub fn run() {
             take_hotkey_failures,
             set_one_thing,
             show_nag,
+            hello_verify,
+            hello_available,
             get_nag,
             hide_nag,
             get_one_thing,

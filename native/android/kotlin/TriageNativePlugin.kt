@@ -478,4 +478,36 @@ class TriageNativePlugin : Plugin() {
             .addOnSuccessListener { call.resolve() }
             .addOnFailureListener { call.reject(it.message ?: "Couldn’t set location reminders") }
     }
+
+    // ---------- S32 private notes: fingerprint / face / device PIN ----------
+
+    private fun authenticators(): Int =
+        if (Build.VERSION.SDK_INT >= 30) androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_STRONG or androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        else androidx.biometric.BiometricManager.Authenticators.BIOMETRIC_WEAK or androidx.biometric.BiometricManager.Authenticators.DEVICE_CREDENTIAL
+
+    @PluginMethod
+    fun biometricStatus(call: PluginCall) {
+        val ok = androidx.biometric.BiometricManager.from(context).canAuthenticate(authenticators()) == androidx.biometric.BiometricManager.BIOMETRIC_SUCCESS
+        call.resolve(JSObject().put("available", ok))
+    }
+
+    @PluginMethod
+    fun biometricVerify(call: PluginCall) {
+        val reason = call.getString("reason") ?: "Unlock private notes"
+        activity.runOnUiThread {
+            val prompt = androidx.biometric.BiometricPrompt(activity, androidx.core.content.ContextCompat.getMainExecutor(context), object : androidx.biometric.BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: androidx.biometric.BiometricPrompt.AuthenticationResult) {
+                    call.resolve(JSObject().put("ok", true))
+                }
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    call.resolve(JSObject().put("ok", false).put("error", errString.toString()))
+                }
+            })
+            val info = androidx.biometric.BiometricPrompt.PromptInfo.Builder()
+                .setTitle(reason)
+                .setAllowedAuthenticators(authenticators())
+                .build()
+            runCatching { prompt.authenticate(info) }.onFailure { call.resolve(JSObject().put("ok", false).put("error", it.message)) }
+        }
+    }
 }

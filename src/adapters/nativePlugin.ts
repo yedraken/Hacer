@@ -20,6 +20,8 @@ export interface TriageNativePlugin {
   shareFile(o: { name: string; mime: string; content: string; encoding?: 'base64' }): Promise<void>;
   /** Reset level 2: cancel alarms and notifications, clear native stores and queues. */
   resetNative(): Promise<void>;
+  biometricStatus(): Promise<{ available: boolean }>;
+  biometricVerify(o: { reason: string }): Promise<{ ok: boolean; error?: string }>;
   /** Nag mode (D33): can this app show full-screen alarms? */
   fullScreenStatus(): Promise<{ granted: boolean }>;
   openFullScreenSettings(): Promise<void>;

@@ -38,7 +38,7 @@ const isDrop = (p: string) => p.toLowerCase().startsWith(`/${DROPS.toLowerCase()
 // Task and note files, per-project settings, history logs and the bin index.
 const isTask = (p: string) => {
   const l = p.toLowerCase();
-  return !isDrop(p) && (l.endsWith('.md') || l.endsWith('/_project.yaml') || isHistoryPath(p) || l === '/_trash/_index.json' || (l.startsWith('/_config/') && /\.(json|ya?ml)$/.test(l)) || (l.startsWith('/_attachments/') && /\.b64$/.test(l)));
+  return !isDrop(p) && (l.endsWith('.md') || l.endsWith('/_project.yaml') || isHistoryPath(p) || l === '/_trash/_index.json' || (l.startsWith('/_config/') && /\.(json|ya?ml)$/.test(l)) || (l.startsWith('/_attachments/') && /\.b64$/.test(l)) || (l.startsWith('/private_notes/') && (l.endsWith('.md.enc') || l.endsWith('/_vault.json'))));
 };
 const idOf = (content: string) => /^id:\s*["']?([^"'\s]+)/m.exec(content)?.[1] ?? null;
 
@@ -233,11 +233,17 @@ export class Mirror {
           await this.o.files.put({ path: f.path, content: theirContent, rev: theirs0.rev, dirty: false, deleted: false, mtime: Date.now() });
           return;
         }
+        if (/\/_vault\.json$/i.test(f.path)) {
+          // Private notes set up on two devices before they synced: the first vault wins.
+          await this.o.files.put({ path: f.path, content: theirContent, rev: theirs0.rev, dirty: false, deleted: false, mtime: Date.now() });
+          return;
+        }
         // Another device created a different file with the same name: keep both.
         const taken = new Set((await this.o.files.all()).map((x) => x.path.toLowerCase()));
+        const numbered = (n: number) => f.path.replace(/(\.md\.enc|\.[^./]+)?$/i, (ext) => ` (${n})${ext}`);
         let n = 2;
-        let alt = f.path.replace(/\.md$/i, ` (${n}).md`);
-        while (taken.has(alt.toLowerCase()) || this.remoteMeta.has(alt.toLowerCase())) alt = f.path.replace(/\.md$/i, ` (${++n}).md`);
+        let alt = numbered(n);
+        while (taken.has(alt.toLowerCase()) || this.remoteMeta.has(alt.toLowerCase())) alt = numbered(++n);
         await this.o.files.remove(f.path);
         const { rev } = await this.o.adapter.upload(alt, body, null);
         await this.o.files.put({ ...f, path: alt, rev, dirty: false });

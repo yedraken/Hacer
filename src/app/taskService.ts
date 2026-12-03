@@ -68,6 +68,7 @@ import {
   EVENT_TEMPLATES,
   HABITS_PATH,
   applyPipeline,
+  type TaskFields,
   archivable,
   blockedPaths,
   createsLoop,
@@ -1008,6 +1009,70 @@ export class TaskService {
     if (prev && !prev.deleted && prev.content === content) return;
     await this.db.files.put({ path, content, rev: prev?.rev ?? null, dirty: true, deleted: false, mtime: Date.now() });
     this.onChange();
+  }
+
+  // ---------- S32 / S33 raw file access (private notes, assistant undo) ----------
+
+  async readRaw(path: string): Promise<string | null> {
+    const f = await this.db.files.get(path);
+    return f && !f.deleted ? f.content : null;
+  }
+
+  /** Write a file as-is, or delete it (null). Used to undo assistant changes and store private notes. */
+  async writeRaw(path: string, content: string | null): Promise<void> {
+    if (content === null) await this.markDeleted(path);
+    else await this.writeFile(path, content);
+  }
+
+  async livePaths(): Promise<Set<string>> {
+    return new Set((await this.db.files.all()).filter((f) => !f.deleted).map((f) => f.path));
+  }
+
+  /** S33: a task made from structured fields (assistant, sorted voice note). */
+  async createStructured(f: TaskFields & { title: string; subtasks?: string[] }, via: string): Promise<Task | null> {
+    const project = f.pipeline_state === 'someday' ? INCUBATOR : f.pipeline_state === 'inbox' ? INBOX : (f.project ?? INBOX);
+    const guess = classifyOffline(f.title, await this.learned());
+    const built = buildTask(f.title, { ...guess, ...(f.estimated_minutes ? { estimated_minutes: f.estimated_minutes } : {}), ...(f.urgency_score ? { urgency_score: f.urgency_score } : {}), ...(f.energy_level ? { energy_level: f.energy_level } : {}) }, { project, taken: await this.taken(), source: 'assistant', nameById: this.nameById() });
+    if (!built) return null;
+    const due = f.due_date !== undefined ? f.due_date : f.pipeline_state === 'today' ? todayStr() : null;
+    const tags = [...new Set([...built.task.tags, ...(f.tags ?? []), ...(f.starred ? [IMPORTANT_TAG] : [])])];
+    const t: Task = { ...built.task, due_date: due, due_time: f.due_time ?? null, tags, notes: f.notes ?? '', subtasks: (f.subtasks ?? []).map((text) => ({ text, done: false })) };
+    await this.writeTask(t, { type: 'created', via });
+    return t;
+  }
+
+  /** S33: apply assistant fields to an existing task. */
+  async patchFromFields(path: string, f: TaskFields): Promise<Task | null> {
+    const t = await this.get(path);
+    if (!t) return null;
+    const patch: TaskPatch = {};
+    if (f.title) patch.title = f.title;
+    if (f.due_date !== undefined) patch.due_date = f.due_date;
+    if (f.due_time !== undefined) patch.due_time = f.due_time;
+    if (f.estimated_minutes) patch.estimated_minutes = f.estimated_minutes;
+    if (f.urgency_score) patch.urgency_score = f.urgency_score;
+    if (f.energy_level !== undefined) patch.energy_level = f.energy_level;
+    if (f.notes) patch.notes = t.notes ? `${t.notes}\n\n${f.notes}` : f.notes;
+    let tags = f.tags ? [...new Set([...t.tags, ...f.tags])] : t.tags;
+    if (f.starred !== undefined) tags = f.starred ? [...new Set([...tags, IMPORTANT_TAG])] : tags.filter((x) => x !== IMPORTANT_TAG);
+    if (tags !== t.tags) patch.tags = tags;
+    if (f.pipeline_state === 'someday') patch.project = INCUBATOR;
+    else if (f.pipeline_state) {
+      const p = applyPipeline(t, f.pipeline_state);
+      if (f.due_date === undefined && 'due_date' in p) patch.due_date = p.due_date;
+      if (p.project) patch.project = p.project;
+      if (p.status && p.status !== t.status) patch.status = p.status;
+    }
+    if (f.project && f.pipeline_state !== 'someday' && f.pipeline_state !== 'inbox') patch.project = f.project;
+    return this.update(path, patch, { skipTodayCheck: true, history: { type: 'edited', via: 'assistant' } });
+  }
+
+  async appendSteps(path: string, steps: string[]): Promise<Task | null> {
+    const t = await this.get(path);
+    if (!t) return null;
+    const have = new Set(t.subtasks.map((x) => x.text.toLowerCase()));
+    const add = steps.filter((x) => !have.has(x.toLowerCase())).map((text) => ({ text, done: false }));
+    return this.update(path, { subtasks: [...t.subtasks, ...add] }, { skipTodayCheck: true });
   }
 
   /** S22: hide until a moment (null = wake now). */

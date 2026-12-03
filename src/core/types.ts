@@ -89,7 +89,7 @@ export interface TriageResult {
   recurrence?: string | null;
 }
 
-export type Source = 'typed' | 'voice' | 'share' | 'hotkey' | 'drop' | 'widget' | 'tile' | 'notification' | 'wake' | 'import' | 'template' | 'recurrence';
+export type Source = 'typed' | 'voice' | 'share' | 'hotkey' | 'drop' | 'widget' | 'tile' | 'notification' | 'wake' | 'import' | 'template' | 'recurrence' | 'assistant';
 
 export const INBOX = 'Inbox';
 export const DROPS = 'Inbox_Drops';

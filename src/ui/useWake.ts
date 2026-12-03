@@ -5,6 +5,7 @@ import { showSnackbar } from '../app/events';
 import type { Runtime } from '../app/runtime';
 import { cleanPhrase, phraseProblem, type WakeSettings } from '../app/settings';
 import { normalizeSpoken } from '../core';
+import { assistant, shouldSortVoice } from '../app/assistant';
 
 export function useWake(rt: Runtime | null, wake: WakeSettings) {
   const [hearing, setHearing] = useState(false);
@@ -12,6 +13,7 @@ export function useWake(rt: Runtime | null, wake: WakeSettings) {
   useEffect(() => {
     if (!rt) return;
     const add = (text: string) => {
+      if (text.trim() && shouldSortVoice(rt.service, text)) return void assistant.addVoice(text);
       const t = normalizeSpoken(text);
       if (t) void rt.service.capture(t, 'voice');
     };

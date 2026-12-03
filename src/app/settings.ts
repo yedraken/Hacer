@@ -105,6 +105,10 @@ export interface AppSettings {
   quickDo: boolean;
   /** Show XS/S/M/L/XL beside minutes (D27). */
   tshirtSizes: boolean;
+  /** S33: assistant changes apply straight away (each with Undo). Off = it proposes, you tap Apply. */
+  assistantAutoApply: boolean;
+  /** Voice: long dictation is sorted by AI into actions (long), every recording is (always), or never (off). */
+  voiceSort: 'long' | 'always' | 'off';
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -153,6 +157,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   strictPrivacy: false,
   quickDo: false,
   tshirtSizes: true,
+  assistantAutoApply: true,
+  voiceSort: 'long',
 };
 
 let current: AppSettings = DEFAULT_SETTINGS;
