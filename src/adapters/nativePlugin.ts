@@ -18,6 +18,8 @@ export interface TriageNativePlugin {
   addToCalendar(o: { title: string; description: string; begin: number; end: number; allDay: boolean }): Promise<void>;
   /** Shares a file (e.g. the .ics export) through Android's share sheet. */
   shareFile(o: { name: string; mime: string; content: string }): Promise<void>;
+  /** Google sign-in for Drive sync via Play services; returns a short-lived access token. */
+  googleAuthorize(o: { scope: string }): Promise<{ accessToken: string }>;
   /** Snapshot the home-screen widget reads (spec §9). */
   updateWidget(o: { json: string }): Promise<void>;
   addListener(event: 'capture', cb: () => void): Promise<PluginListenerHandle>;

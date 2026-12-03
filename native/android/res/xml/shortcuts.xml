@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Launcher long-press shortcut: "Voice task" (spec §7.2). -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="voice_task"
+        android:enabled="true"
+        android:icon="@drawable/ic_tile_mic"
+        android:shortcutShortLabel="@string/shortcut_voice_short"
+        android:shortcutLongLabel="@string/shortcut_voice_long">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="smarttriage://capture?mode=voice" />
+    </shortcut>
+</shortcuts>

@@ -69,7 +69,7 @@ npm run dev
 **Google Drive:**
 1. Enable the Drive API.
 2. Create a **Web** OAuth client with your origin as an authorised JavaScript origin, and a **Desktop** client for Windows (it uses the loopback port 53683).
-3. For Android, add an Android OAuth client with your package name and SHA-1. Sign-in uses `@codetrix-studio/capacitor-google-auth`.
+3. For Android, add an Android OAuth client with your package name and SHA-1. Sign-in uses Google Play services' AuthorizationClient (built into the app's own plugin).
 4. The default scope is `drive.file`: the app only sees its own "Triage" folder. Zapier drops need the broader `drive` scope.
 
 **Offline speech model** (catchphrase on Windows and Android): download `vosk-model-small-en-us-0.15` and unzip it:

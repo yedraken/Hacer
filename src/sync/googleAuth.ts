@@ -102,13 +102,13 @@ async function tokenRequest(body: Record<string, string>): Promise<Tok> {
   return { access_token: j.access_token, refresh_token: j.refresh_token, expires_at: Date.now() + (j.expires_in - 60) * 1000 };
 }
 
-// ---------- Android: Google Play services via @codetrix-studio/capacitor-google-auth ----------
+// ---------- Android: Google Play services (AuthorizationClient, in the app's own plugin) ----------
 
-async function androidAuth(silent: boolean): Promise<Tok> {
-  const { GoogleAuth } = await import('@codetrix-studio/capacitor-google-auth');
-  await GoogleAuth.initialize({ clientId: GOOGLE.webClientId, scopes: ['profile', GOOGLE.scope], grantOfflineAccess: true });
-  const a = silent ? await GoogleAuth.refresh() : (await GoogleAuth.signIn()).authentication;
-  return { access_token: a.accessToken, expires_at: Date.now() + 50 * 60 * 1000 };
+async function androidAuth(): Promise<Tok> {
+  const { TriageNative } = await import('../adapters/nativePlugin');
+  // Shows Google's consent sheet the first time; afterwards returns a fresh token silently.
+  const { accessToken } = await TriageNative.googleAuthorize({ scope: GOOGLE.scope });
+  return { access_token: accessToken, expires_at: Date.now() + 50 * 60 * 1000 };
 }
 
 // ---------- public ----------
@@ -120,7 +120,7 @@ export const googleAuth = {
   async signIn(): Promise<void> {
     if (platform === 'web') await save(await webToken('consent'));
     else if (platform === 'tauri') await save(await desktopToken());
-    else await save(await androidAuth(false));
+    else await save(await androidAuth());
   },
   async accessToken(): Promise<string> {
     const t = await load();
@@ -130,7 +130,7 @@ export const googleAuth = {
       const fresh = await tokenRequest({ grant_type: 'refresh_token', refresh_token: t.refresh_token });
       await save({ ...fresh, refresh_token: t.refresh_token });
     } else if (platform === 'capacitor') {
-      await save(await androidAuth(true));
+      await save(await androidAuth());
     } else {
       await save(await webToken('')); // silent if the user already consented
     }
@@ -142,7 +142,6 @@ export const googleAuth = {
   async signOut(): Promise<void> {
     const t = tok;
     if (platform === 'web' && t && window.google) window.google.accounts.oauth2.revoke(t.access_token);
-    if (platform === 'capacitor') await import('@codetrix-studio/capacitor-google-auth').then(({ GoogleAuth }) => GoogleAuth.signOut()).catch(() => {});
     await save(null);
   },
 };

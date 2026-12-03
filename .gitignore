@@ -4,5 +4,5 @@ dev-dist
 .env
 src-tauri/target
 src-tauri/gen
-android
+/android/
 *.log

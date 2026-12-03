@@ -35,6 +35,7 @@ if (!gradle.includes('vosk-android')) {
       "    implementation 'net.java.dev.jna:jna:5.13.0@aar'",
       "    implementation 'androidx.glance:glance-appwidget:1.1.1'",
       "    implementation 'org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1'",
+      "    implementation 'com.google.android.gms:play-services-auth:21.2.0'",
     ].join('\n'),
   );
 }
