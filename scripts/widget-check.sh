@@ -46,5 +46,7 @@ for want in "+ Task" "Tasks" "2 of 5" "Ramble"; do echo "$UI3" | grep -qF "$want
 
 echo "===== logcat ====="
 adb logcat -d | grep -E "HacerProbe|HacerWidget|AppWidgetHostView|Glance|AndroidRuntime|FATAL|PendingIntent" | head -120
+echo "===== errors ====="
+adb logcat -d | grep -iE "exception|remoteviews|appwidget|glance|too large|transaction" | grep -viE "uiautomator|JobScheduler|GraphicsEnvironment" | head -80
 [ $FAIL = 0 ] && echo "WIDGETS_OK"
 exit $FAIL
