@@ -65,7 +65,7 @@ private fun Tile(label: String, sub: String?, action: Action, filled: Boolean, m
 private fun sizes(vararg wh: Pair<Int, Int>) = SizeMode.Responsive(wh.map { DpSize(it.first.dp, it.second.dp) }.toSet())
 
 class QuickAddWidget : GlanceAppWidget() {
-    override val sizeMode = sizes(60 to 60, 180 to 60)
+    override val sizeMode = SizeMode.Single
     override val stateDefinition = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -92,7 +92,7 @@ class QuickAddWidgetReceiver : GlanceAppWidgetReceiver() {
 // ---------- Task list (scrollable) ----------
 
 class TaskListWidget : GlanceAppWidget() {
-    override val sizeMode = sizes(180 to 180, 250 to 250, 250 to 400)
+    override val sizeMode = SizeMode.Single
     override val stateDefinition = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -139,7 +139,7 @@ class TaskListWidgetReceiver : GlanceAppWidgetReceiver() {
 // ---------- Progress ----------
 
 class ProgressWidget : GlanceAppWidget() {
-    override val sizeMode = sizes(180 to 110, 250 to 110, 250 to 170)
+    override val sizeMode = SizeMode.Single
     override val stateDefinition = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -197,7 +197,7 @@ class ProgressWidgetReceiver : GlanceAppWidgetReceiver() {
 // ---------- Ramble ----------
 
 class RambleWidget : GlanceAppWidget() {
-    override val sizeMode = sizes(110 to 60, 180 to 60, 180 to 120)
+    override val sizeMode = SizeMode.Single
     override val stateDefinition = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
