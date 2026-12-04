@@ -92,6 +92,8 @@ pub struct VoiceCheck {
     seconds: f32,
     peak: f32,
     model: bool,
+    /// Why the offline model isn't available, with the folders it looked in.
+    model_detail: String,
     text: Option<String>,
     error: Option<String>,
 }
@@ -99,7 +101,7 @@ pub struct VoiceCheck {
 #[tauri::command]
 pub async fn voice_check(app: tauri::AppHandle, seconds: u64) -> VoiceCheck {
     let host = cpal::default_host();
-    let mut out = VoiceCheck { device: String::new(), rate: 0, channels: 0, format: String::new(), seconds: 0.0, peak: 0.0, model: false, text: None, error: None };
+    let mut out = VoiceCheck { device: String::new(), rate: 0, channels: 0, format: String::new(), seconds: 0.0, peak: 0.0, model: false, model_detail: String::new(), text: None, error: None };
     match host.default_input_device() {
         None => out.error = Some("No microphone found".into()),
         Some(d) => {
@@ -128,7 +130,10 @@ pub async fn voice_check(app: tauri::AppHandle, seconds: u64) -> VoiceCheck {
                         out.model = true;
                         out.text = Some(t);
                     }
-                    Err(e) if e == "no-local" => out.model = false,
+                    Err(e) if e == "no-local" => {
+                        out.model = false;
+                        out.model_detail = model_problem(&app);
+                    }
                     Err(e) => out.error = Some(e),
                 }
             }
@@ -140,6 +145,16 @@ pub async fn voice_check(app: tauri::AppHandle, seconds: u64) -> VoiceCheck {
 #[cfg(feature = "wake")]
 fn local_text(app: &tauri::AppHandle, pcm: &[f32]) -> Result<String, String> {
     crate::wake::transcribe(app, &to_i16(pcm))
+}
+
+#[cfg(feature = "wake")]
+fn model_problem(app: &tauri::AppHandle) -> String {
+    crate::wake::model_problem(app)
+}
+
+#[cfg(not(feature = "wake"))]
+fn model_problem(_app: &tauri::AppHandle) -> String {
+    "This build was made without offline speech.".into()
 }
 
 #[cfg(not(feature = "wake"))]

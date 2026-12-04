@@ -82,6 +82,13 @@ jobs:
           $conf = "{`"bundle`":{`"resources`":{`"resources/vosk-model/`":`"resources/vosk-model/`",$($dlls -join ',')}}}"
           Set-Content wake.conf.json $conf
           npx tauri build --features wake --config wake.conf.json
+      - name: Check the speech model is in the app
+        shell: pwsh
+        run: |
+          $m = Get-ChildItem src-tauri\target\release -Recurse -Filter final.mdl | Select-Object -First 1
+          if (-not $m) { Write-Error "Speech model (am\final.mdl) is missing from the build"; exit 1 }
+          Write-Host "Model at $($m.FullName)"
+          Get-ChildItem src-tauri\target\release\bundle -Recurse -Include *.msi,*.exe | ForEach-Object { Write-Host "$($_.Name) $([math]::Round($_.Length/1MB)) MB" }
       - uses: actions/upload-artifact@v4
         with:
           name: hacer-windows

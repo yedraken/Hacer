@@ -10,6 +10,7 @@ interface Check {
   seconds: number;
   peak: number;
   model: boolean;
+  model_detail?: string;
   text: string | null;
   error: string | null;
 }
@@ -19,7 +20,11 @@ function verdict(c: Check): { ok: boolean; message: string } {
   if (c.seconds < 1) return { ok: false, message: 'Almost no audio arrived. Another app may be holding the microphone.' };
   if (c.peak < 0.002)
     return { ok: false, message: 'Hacer got silence. Windows is probably blocking desktop apps: Settings → Privacy & security → Microphone → turn on “Let desktop apps access your microphone”. Also check the input device and its volume in Settings → System → Sound.' };
-  if (!c.model) return { ok: false, message: 'This copy of Hacer has no offline speech model. Reinstall from the latest Windows build, or add a speech-to-text key in Settings → Sorting & AI.' };
+  if (!c.model)
+    return {
+      ok: false,
+      message: `The microphone works, but the offline speech model didn’t load. ${c.model_detail ? `(${c.model_detail}) ` : ''}Install the newest Windows build over this one; or use your own speech-to-text key in Settings → Sorting & AI.`,
+    };
   if (!c.text) return { ok: c.peak > 0.02, message: c.peak < 0.02 ? 'Sound came through but very quietly, and no words were recognised. Raise the input volume or speak closer.' : 'Sound came through, but no English words were recognised. The offline model is English (US); speak clearly, or add a speech-to-text key for other languages and accents.' };
   return { ok: true, message: 'Working. That’s what the offline model heard.' };
 }
@@ -34,7 +39,7 @@ export function VoiceCheck() {
       const { invoke } = await import('@tauri-apps/api/core');
       setRes(await invoke<Check>('voice_check', { seconds: 4 }));
     } catch (e) {
-      setRes({ device: '', rate: 0, channels: 0, format: '', seconds: 0, peak: 0, model: false, text: null, error: String(e) });
+      setRes({ device: '', rate: 0, channels: 0, format: '', seconds: 0, peak: 0, model: false, model_detail: '', text: null, error: String(e) });
     } finally {
       setBusy(false);
     }

@@ -53,8 +53,7 @@ pub fn wake_start(app: AppHandle, phrase: String, background: bool) -> Result<()
         let _ = r.handle.join();
     }
     let phrase = phrase.trim().to_lowercase();
-    let model_dir = app.path().resource_dir().map_err(|e| e.to_string())?.join("resources").join("vosk-model");
-    let model = Model::new(model_dir.to_string_lossy()).ok_or("Speech model missing. See README: Vosk model.")?;
+    let model = model(&app).ok_or_else(|| model_problem(&app))?;
     let (stop_tx, stop_rx) = mpsc::channel::<()>();
     let app2 = app.clone();
 
@@ -125,17 +124,120 @@ pub fn wake_stop(app: AppHandle) {
     }
 }
 
-/// The speech model, loaded once (loading it takes a second or two).
-static MODEL: std::sync::OnceLock<Option<Model>> = std::sync::OnceLock::new();
+/// The speech model, loaded once it works (loading takes a second or two). A failed load is retried
+/// next time, so a fix (or a model dropped into the app's data folder) takes effect without a restart.
+static MODEL: Mutex<Option<&'static Model>> = Mutex::new(None);
+static MODEL_ERR: Mutex<String> = Mutex::new(String::new());
 
-pub fn model_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
-    Ok(app.path().resource_dir().map_err(|e| e.to_string())?.join("resources").join("vosk-model"))
+/// Windows paths from Tauri can carry the `\\?\` prefix, which Vosk (Kaldi) can't open.
+fn plain(p: std::path::PathBuf) -> std::path::PathBuf {
+    let stripped = p.to_string_lossy().strip_prefix(r"\\?\").filter(|r| !r.starts_with("UNC")).map(str::to_owned);
+    match stripped {
+        Some(rest) => std::path::PathBuf::from(rest),
+        None => p,
+    }
+}
+
+fn is_model(p: &std::path::Path) -> bool {
+    p.join("am").join("final.mdl").is_file() || p.join("conf").join("model.conf").is_file()
+}
+
+/// Where the model may be: bundled with the app, next to the exe, or put in the app's data folder by hand.
+fn find_model(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    let mut roots: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(r) = app.path().resource_dir() {
+        roots.push(plain(r));
+    }
+    if let Some(d) = std::env::current_exe().ok().and_then(|e| e.parent().map(|d| d.to_path_buf())) {
+        roots.push(plain(d));
+    }
+    if let Ok(d) = app.path().app_data_dir() {
+        roots.push(plain(d));
+    }
+    for root in &roots {
+        for rel in ["resources/vosk-model", "vosk-model", "_up_/resources/vosk-model", "resources"] {
+            let p = root.join(rel);
+            if is_model(&p) {
+                return Ok(p);
+            }
+        }
+        // A model folder unpacked one or two levels down (e.g. vosk-model/vosk-model-small-en-us-0.15).
+        for dir in ["resources/vosk-model", "vosk-model", "resources"] {
+            if let Ok(rd) = std::fs::read_dir(root.join(dir)) {
+                for e in rd.flatten() {
+                    if is_model(&e.path()) {
+                        return Ok(e.path());
+                    }
+                }
+            }
+        }
+    }
+    let looked: Vec<String> = roots.iter().map(|r| r.display().to_string()).collect();
+    Err(format!("No speech model folder found. Looked in: {}", looked.join(" ; ")))
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let dst = to.join(e.file_name());
+        if e.file_type()?.is_dir() {
+            copy_dir(&e.path(), &dst)?;
+        } else {
+            std::fs::copy(e.path(), dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// Vosk opens files with narrow (ANSI) paths, so a folder like C:\Users\José\… can't be read.
+/// Copy the model once to a plain-ASCII folder and load it from there.
+fn ascii_copy(p: &std::path::Path) -> Option<std::path::PathBuf> {
+    if p.to_str().map_or(false, |s| s.is_ascii()) {
+        return None;
+    }
+    let base = ["PUBLIC", "ProgramData", "SystemDrive"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .map(|b| if b.ends_with(':') { format!("{b}\\") } else { b })
+        .find(|b| b.is_ascii())?;
+    let dst = std::path::PathBuf::from(base).join("Hacer").join("vosk-model");
+    if !is_model(&dst) {
+        copy_dir(p, &dst).ok()?;
+    }
+    Some(dst)
+}
+
+fn load(p: &std::path::Path) -> Option<&'static Model> {
+    Model::new(p.to_string_lossy()).map(|m| &*Box::leak(Box::new(m)))
 }
 
 fn model(app: &AppHandle) -> Option<&'static Model> {
-    MODEL
-        .get_or_init(|| model_path(app).ok().and_then(|p| Model::new(p.to_string_lossy())))
-        .as_ref()
+    let mut slot = MODEL.lock().unwrap();
+    if let Some(m) = *slot {
+        return Some(m);
+    }
+    let res = find_model(app).and_then(|p| {
+        load(&p)
+            .or_else(|| ascii_copy(&p).and_then(|q| load(&q)))
+            .ok_or_else(|| format!("The speech model in {} is there but couldn't be loaded (damaged, or a path Vosk can't read).", p.display()))
+    });
+    match res {
+        Ok(m) => {
+            *slot = Some(m);
+            MODEL_ERR.lock().unwrap().clear();
+            Some(m)
+        }
+        Err(e) => {
+            *MODEL_ERR.lock().unwrap() = e;
+            None
+        }
+    }
+}
+
+/// Why the model couldn't be loaded last time (empty if it loaded or wasn't tried yet).
+pub fn model_problem(_app: &AppHandle) -> String {
+    MODEL_ERR.lock().unwrap().clone()
 }
 
 /// Hold-to-talk on this PC: the whole recording through the full Vosk model. Offline, no key needed.
