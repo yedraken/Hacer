@@ -45,6 +45,7 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import org.json.JSONObject
+import kotlinx.coroutines.launch
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.glance.appwidget.state.updateAppWidgetState
 import androidx.glance.currentState
@@ -154,6 +155,14 @@ object WidgetData {
      * widget looked frozen); writing a new revision into Glance state does, and update() starts one
      * if none is running.
      */
+    /**
+     * From a widget tap: redraw after the tap's own handling has finished. Redrawing the tapped
+     * widget from inside its ActionCallback recomposed it, but the result never reached the screen.
+     */
+    fun refreshSoon(context: Context) {
+        context.sendBroadcast(android.content.Intent(context, WidgetRefreshReceiver::class.java))
+    }
+
     suspend fun refresh(context: Context) {
         val mgr = GlanceAppWidgetManager(context)
         val rev = System.currentTimeMillis()
@@ -323,7 +332,7 @@ class WidgetDone : ActionCallback {
         CommandQueue.add(context, "done", path)
         WidgetData.markHandled(context, path)
         WidgetData.setLast(context, "done", path, parameters[TITLE] ?: "")
-        WidgetData.refresh(context)
+        WidgetData.refreshSoon(context)
     }
 }
 
@@ -334,7 +343,7 @@ class WidgetTomorrow : ActionCallback {
         CommandQueue.add(context, "moveTomorrow", path)
         WidgetData.markHandled(context, path)
         WidgetData.setLast(context, "moveTomorrow", path, parameters[TITLE] ?: "")
-        WidgetData.refresh(context)
+        WidgetData.refreshSoon(context)
     }
 }
 
@@ -345,7 +354,7 @@ class WidgetUndo : ActionCallback {
         if (!CommandQueue.removePending(context, type, path)) CommandQueue.add(context, if (type == "done") "reopen" else "today", path)
         WidgetData.unmark(context, path)
         WidgetData.setLast(context, null)
-        WidgetData.refresh(context)
+        WidgetData.refreshSoon(context)
     }
 }
 
@@ -367,4 +376,19 @@ fun ALL_WIDGETS(): List<Pair<GlanceAppWidget, Class<out GlanceAppWidget>>> = lis
 suspend fun hasWidgets(context: Context): Boolean {
     val m = GlanceAppWidgetManager(context)
     return ALL_WIDGETS().any { (_, cls) -> runCatching { m.getGlanceIds(cls).isNotEmpty() }.getOrDefault(false) }
+}
+
+/** Redraws every widget, outside any widget's own tap handling (see WidgetData.refreshSoon). */
+class WidgetRefreshReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: android.content.Intent) {
+        val pending = goAsync()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            try {
+                kotlinx.coroutines.delay(150)
+                WidgetData.refresh(context)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
 }

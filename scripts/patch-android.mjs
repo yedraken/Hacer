@@ -213,6 +213,7 @@ const widgetReceiver = (cls, label, info) => `    <receiver android:name=".${cls
             <meta-data android:name="android.appwidget.provider" android:resource="@xml/${info}" />
         </receiver>
     `;
+addOnce('WidgetRefreshReceiver', '</application>', `    <receiver android:name=".WidgetRefreshReceiver" android:exported="false" />\n    `);
 addOnce('QuickAddWidgetReceiver', '</application>', widgetReceiver('QuickAddWidgetReceiver', 'Hacer: Add task', 'quick_add_widget_info'));
 addOnce('TaskListWidgetReceiver', '</application>', widgetReceiver('TaskListWidgetReceiver', 'Hacer: Task list', 'task_list_widget_info'));
 addOnce('ProgressWidgetReceiver', '</application>', widgetReceiver('ProgressWidgetReceiver', 'Hacer: Progress', 'progress_widget_info'));

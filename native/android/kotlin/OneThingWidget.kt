@@ -100,7 +100,7 @@ class OneThingDone : ActionCallback {
         CommandQueue.add(context, "done", path)
         OneThingWidget.markHandled(context, path)
         WidgetData.setLast(context, "done", path, "")
-        WidgetData.refresh(context)
+        WidgetData.refreshSoon(context)
     }
 }
 
