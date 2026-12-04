@@ -77,7 +77,7 @@
       }
     ],
     "security": {
-      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://api.groq.com https://api.deepseek.com https://api.openai.com https://openrouter.ai https://api.mistral.ai https://api.anthropic.com https://api.dropboxapi.com https://content.dropboxapi.com https://notify.dropboxapi.com https://www.googleapis.com https://oauth2.googleapis.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' blob:"
+      "csp": "default-src 'self'; connect-src 'self' ipc: http://ipc.localhost https://api.groq.com https://api.deepseek.com https://api.openai.com https://openrouter.ai https://api.mistral.ai https://api.anthropic.com https://api.dropboxapi.com https://content.dropboxapi.com https://notify.dropboxapi.com https://www.googleapis.com https://oauth2.googleapis.com https://api.github.com; img-src 'self' data:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; media-src 'self' blob:"
     }
   },
   "bundle": {

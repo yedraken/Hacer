@@ -5,6 +5,7 @@ import { CATEGORIES, MINUTES, importantTasks, isQuickWin, parseQuickAdd, planned
 import type { Capture } from '../storage/repo';
 import { Cards } from './Cards';
 import { useApp } from './ctx';
+import { DoneTail } from './DoneTail';
 import { Empty, SectionTitle, Sheet, chip } from './kit';
 import { SortMenu, TaskList } from './TaskList';
 import { useCaptures } from './hooks';
@@ -66,6 +67,7 @@ export function InboxView() {
       {captures.length > 0 && <Waiting captures={captures} />}
       <SectionTitle right={<SortMenu listKey="inbox" />}>Inbox · {inbox.length}</SectionTitle>
       {inbox.length ? <TaskList tasks={[...inbox.filter(isQuickWin), ...inbox.filter((t) => !isQuickWin(t))]} listKey="inbox" testId="inbox-list" /> : <Empty>Inbox zero. Nice.</Empty>}
+      <DoneTail belongs={(t) => t.project === 'Inbox' && !t.due_date} />
       {smart && <SmartList kind={smart} planned={planned} important={important} waiting={smart === 'blocked' ? blocked : smart === 'later' ? later : smart === 'snoozed' ? snoozed : waiting} someday={someday} onClose={() => setSmart(null)} />}
       {matrix && <MatrixView onClose={() => setMatrix(false)} />}
     </div>

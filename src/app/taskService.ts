@@ -96,6 +96,7 @@ import {
   type PipelineState,
   type RolloverMode,
 } from '../core';
+import { recordingStore, undoHistory } from './undoHistory';
 import type { Capture, LocalDb, LocalFile } from '../storage/repo';
 import { cardStore } from './cards';
 import { showSnackbar } from './events';
@@ -181,7 +182,18 @@ export class TaskService {
     private onChange: () => void,
     private triageHere = true,
     private nameById: () => boolean = () => false,
-  ) {}
+  ) {
+    // "Undo later": the main window records every file change it makes (see undoHistory).
+    if (triageHere) {
+      const files = recordingStore(db.files, db.kv);
+      this.db = new Proxy(db, { get: (t, k) => (k === 'files' ? files : Reflect.get(t, k)) });
+    }
+  }
+
+  /** Undo any recorded action, even an old one. */
+  async undoAction(id: string): Promise<{ ok: boolean; changedSince: number }> {
+    return undoHistory.undo(id, (p, c) => this.writeRaw(p, c), (p) => this.readRaw(p));
+  }
 
   hasAi(): boolean {
     const id = this.getSettings().ai.triageProvider;

@@ -125,6 +125,7 @@ export function HelpSection() {
             <li>Hold (or right-click) a task’s box: status wheel, e.g. “Left voicemail”.</li>
             <li>Hold +: start talking. Hold a habit: see it in full.</li>
             <li>Pen button (or <K>Alt</K> + <K>N</K>): a private, encrypted note that never becomes a task.</li>
+            <li>Undo history (Settings → Undo history{' '}or <K>Ctrl</K> + <K>Z</K>): every change on this device, any of them can be undone later.</li>
             <li>Search (🔍, or <K>Ctrl</K> + <K>K</K>): finds tasks, steps, notes and projects as you type. Start with # or @ to filter everything by a tag or a person. On a computer, just start typing anywhere.</li>
             {desk && (
               <li>
@@ -174,7 +175,7 @@ export function HelpSection() {
       <div className="flex flex-col gap-2">
         <h3 className={h3}>If something isn’t working</h3>
         <Fold title="Sync does nothing">
-          <p>Settings → Sync → Connect. If it says this build has no key, choose “Use my own Dropbox app key” and follow the steps (about 2 minutes). On Android, Dropbox signs in with a code you paste back.</p>
+          <p>Settings → Sync shows when it last synced and how many changes are waiting. Dropbox, Google Drive or a GitHub repository (with a token) all work. Settings → Sync → Connect. If it says this build has no key, choose “Use my own Dropbox app key” and follow the steps (about 2 minutes). On Android, Dropbox signs in with a code you paste back.</p>
         </Fold>
         <Fold title="Voice says it needs the internet">
           <p>On Windows, the installer includes offline voice. On Android, download your language under Google › Settings › Voice › Offline speech recognition.</p>

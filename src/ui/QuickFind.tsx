@@ -25,6 +25,7 @@ const PLACES: { label: string; tab?: Tab; settings?: string; words: string }[] =
   { label: 'Settings › Sorting & AI', settings: 'ai', words: 'settings ai keys api deepseek openai sorting' },
   { label: 'Settings › Habits', settings: 'habits', words: 'settings habits' },
   { label: 'Settings › Reminders', settings: 'reminders', words: 'settings reminders alarm notifications' },
+  { label: 'Undo history', settings: 'history', words: 'undo history recent changes revert mistake' },
   { label: 'Settings › Help & setups', settings: 'help', words: 'settings help guide setups presets' },
   { label: 'Settings › Import, export & reset', settings: 'data', words: 'settings import export csv spreadsheet excel todoist backup reset' },
 ];

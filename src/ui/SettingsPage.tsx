@@ -12,6 +12,7 @@ import { HabitsSettings, ResetSection, Round3Settings } from './round3';
 import { AssistantSettings } from './Assistant';
 import { HelpSection } from './Help';
 import { SpreadsheetSection } from './Spreadsheet';
+import { UndoHistoryList } from './UndoHistory';
 import { AppearanceSection, CalendarSection, FocusSection, KeysSection, PlatformSection, SyncSection, VoiceSection } from './SettingsPanel';
 
 const h3 = 'text-[17px] font-semibold leading-tight text-ink';
@@ -257,7 +258,7 @@ const GROUPS: Group[] = [
   { id: 'appearance', title: 'Appearance', words: 'theme dark night light paper lines dotted plain created ago', render: () => <AppearanceSection /> },
   { id: 'ai', title: 'Sorting & AI', words: 'ai key keys provider groq openai anthropic offline sorting triage', render: () => (<><SortingSection /><KeysSection /></>) },
   { id: 'calendar', title: 'Calendar', words: 'calendar google samsung events ics feed export alert busy', render: (rt) => <CalendarSection rt={rt} /> },
-  { id: 'today', title: 'Today & digest', words: 'today focus limit digest morning evening weekly review rollover someday incubator important', render: () => <TodaySection /> },
+  { id: 'today', title: 'Today & digest', words: 'today focus limit digest morning evening weekly review rollover someday incubator important done finished completed crossed out strike keep visible clear', render: () => <TodaySection /> },
   { id: 'habits', title: 'Habits', words: 'habit streak journal water workout meditate', render: () => <HabitsSettings /> },
   { id: 'flow', title: 'Rollover, statuses & privacy', words: 'rollover overdue snowball clean slate morning archive status wheel privacy strict images 2-minute sizes xs', render: () => <Round3Settings /> },
   { id: 'assistant', title: 'Assistant & private notes', words: 'assistant chat ai deepseek voice notes transcript sort private notes scratchpad password fingerprint hello', render: () => <AssistantSettings /> },
@@ -266,6 +267,7 @@ const GROUPS: Group[] = [
   { id: 'voice', title: 'Voice', words: 'voice mic catchphrase wake speech', render: () => <VoiceSection /> },
   { id: 'sync', title: 'Sync & encryption', words: 'sync dropbox google drive encryption passphrase cloud', render: (rt) => <SyncSection rt={rt} /> },
   { id: 'device', title: platform === 'capacitor' ? 'Android extras' : platform === 'tauri' ? 'Windows' : 'Apps', words: 'android widget notification windows hotkey tray autostart', render: () => <PlatformSection /> },
+  { id: 'history', title: 'Undo history', words: 'undo history recent changes revert restore later mistake', render: () => <UndoHistoryList /> },
   { id: 'data', title: 'Import, export & reset', words: 'bin trash deleted tour example reset erase export import csv spreadsheet excel google sheets todoist ticktick asana trello move backup clear', render: () => (<><SpreadsheetSection /><DataSection /><ResetSection /></>) },
 ];
 

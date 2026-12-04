@@ -179,7 +179,7 @@ export function TaskRow(p: Props) {
           </span>
         )}
         <button type="button" className="flex min-h-14 min-w-0 flex-1 flex-col justify-center gap-0.5 text-left" onClick={(e) => (e.stopPropagation(), open ? setOpen(false) : p.onOpen())}>
-          <span className={`flex items-center gap-1.5 truncate text-[16px] leading-snug ${deep || locked || decay >= 7 ? 'text-pencil' : 'text-ink'} ${striking ? 'strike' : ''}`}>
+          <span className={`flex items-center gap-1.5 truncate text-[16px] leading-snug ${deep || locked || decay >= 7 || task.status === 'done' ? 'text-pencil' : 'text-ink'} ${striking ? 'strike' : task.status === 'done' ? 'line-through decoration-2' : ''}`}>
             {isStarred(task) && <Star {...ICON} size={14} className="shrink-0 fill-current text-ink" aria-label="Important" />}
             <span className="truncate">{task.title}</span>
             <StatusBadge status={task.custom_status} />
@@ -197,7 +197,7 @@ export function TaskRow(p: Props) {
             {task.recurrence && <Repeat {...ICON} size={13} aria-label="Repeats" />}
             {tod && <span title={tod === 'morning' ? 'Best in the morning' : 'Fine for the afternoon'} aria-label={tod === 'morning' ? 'Best in the morning' : 'Fine for the afternoon'}>{tod === 'morning' ? '☀' : '◐'}</span>}
             {locked && p.waitsFor && <span>· waits for {p.waitsFor}</span>}
-            {due?.overdue && <span className="rounded bg-pen-red px-1 text-[11px] font-bold text-paper">Overdue</span>}
+            {due?.overdue && task.status !== 'done' && <span className="rounded bg-pen-red px-1 text-[11px] font-bold text-paper">Overdue</span>}
             {task.chips?.length ? <ChipRow chips={task.chips} small /> : null}
             {remind && (
               <span className="flex items-center gap-0.5">

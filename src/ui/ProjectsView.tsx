@@ -5,6 +5,7 @@ import { DEFAULT_META, isNoteFile, listMarkdown, listText, projectMetrics, proje
 import { BoardView } from './BoardView';
 import { useApp } from './ctx';
 import { ExportCsvButton, ImportButton } from './Spreadsheet';
+import { DoneTail } from './DoneTail';
 import { Columns3, FileText, ICON, List, Plus } from './icons';
 import { Empty, Ring, SectionTitle, Segmented, Sheet, Toggle, btn, ghost, input, note } from './kit';
 import { SortMenu, TaskList } from './TaskList';
@@ -156,7 +157,7 @@ export function ProjectPage({ project, onClose }: { project: string; onClose: ()
                 {showDone ? 'Hide' : 'Show'} done ({mine.length - open.length})
               </button>
             )}
-            {showDone && <TaskList tasks={mine.filter((t) => t.status === 'done')} listKey={null} />}
+            {showDone ? <TaskList tasks={mine.filter((t) => t.status === 'done')} listKey={null} /> : <DoneTail belongs={(t) => t.project === project} />}
             <div className="mt-6 flex flex-wrap gap-2 border-t border-rule pt-4">
               <ShareListButton name={project} tasks={open} />
               <ExportCsvButton name={project} tasks={mine} />

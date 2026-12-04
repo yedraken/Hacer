@@ -16,7 +16,7 @@ import { CaptureSheet } from './CaptureSheet';
 import { Ctx, type AppCtx } from './ctx';
 import { FocusOverlay, ZenOverlay } from './FocusMode';
 import { useCaptures, useConfiguredProviders, useMediaQuery, useRuntime, useSettings, useSyncStatus, useTheme } from './hooks';
-import { BarChart3, CalendarDays, Cloud, CloudOff, Ear, FolderKanban, ICON, Inbox, Loader2, Lock, PenLine, Plus, Search, Settings, Sparkles, Sun } from './icons';
+import { BarChart3, CalendarDays, Cloud, CloudOff, Ear, FolderKanban, ICON, Inbox, Loader2, Lock, PenLine, Plus, Search, Settings, Sparkles, Sun, Undo2 } from './icons';
 import { InboxView } from './InboxView';
 import { NoteEditor } from './NoteEditor';
 import { ProjectPage, ProjectsView } from './ProjectsView';
@@ -30,6 +30,8 @@ import { Tour } from './Tour';
 import { AssistantPanel, VoiceNoteSheet } from './Assistant';
 import { PrivateNotesPage, QuickNote } from './PrivateNotes';
 import { QuickFind } from './QuickFind';
+import { UndoHistorySheet, undoEntry } from './UndoHistory';
+import { undoHistory } from '../app/undoHistory';
 import { ImportSheet, importFile } from './Spreadsheet';
 import { assistant } from '../app/assistant';
 import { privateNotes } from '../app/privateNotes';
@@ -93,6 +95,7 @@ export function App() {
   const [quickNote, setQuickNote] = useState<null | { path: string | null }>(null);
   const [privateOpen, setPrivateOpen] = useState(false);
   const [find, setFind] = useState<string | null>(null);
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [importing, setImporting] = useState<{ name: string; rows: string[][] } | null>(null);
   const [dropping, setDropping] = useState(false);
   const [settingsGroup, setSettingsGroup] = useState<string | undefined>(undefined);
@@ -129,6 +132,7 @@ export function App() {
       on('new-task', () => setAdding({})),
       on('open-assistant', () => setAssistantOpen('chat')),
       on('quick-note', () => setQuickNote({ path: null })),
+      on('open-history', () => setHistoryOpen(true)),
       on('open-view', (e) => {
         const v = (e as CustomEvent<string>).detail;
         if (v === 'today' || v === 'inbox' || v === 'calendar' || v === 'projects' || v === 'review') setTab(v);
@@ -141,6 +145,15 @@ export function App() {
         if (k.key === '/' && (k.ctrlKey || k.metaKey)) {
           k.preventDefault();
           setAssistantOpen((o) => (o ? null : 'chat'));
+          return;
+        }
+        // Ctrl+Z (outside text fields): undo the latest change, even after the snackbar is gone.
+        if ((k.ctrlKey || k.metaKey) && !k.shiftKey && (k.key === 'z' || k.key === 'Z') && !(k.target as HTMLElement).closest('input,textarea,select,[contenteditable=true]')) {
+          const last = undoHistory.entries().find((e) => !e.undone && !e.undoOf);
+          if (last) {
+            k.preventDefault();
+            void undoEntry(rt.service, last);
+          }
           return;
         }
         // Quick Find: Ctrl+K / Ctrl+F, or "/" — and on a keyboard, just start typing.
@@ -247,7 +260,7 @@ export function App() {
     inbox: tasks.filter((t) => t.status !== 'done' && t.project === 'Inbox' && !t.due_date).length + captures.length,
   };
   const projectNames = [...new Set(tasks.filter((t) => t.status !== 'done' && t.project !== 'Inbox').map((t) => t.project))].sort();
-  const syncLabel = { off: 'Not syncing', syncing: 'Syncing', idle: 'Synced', offline: 'Offline', error: 'Sync problem', locked: 'Sync paused: enter your passphrase' }[sync];
+  const syncLabel = { off: 'Not syncing', syncing: 'Syncing', idle: 'Synced', offline: 'Offline', error: 'Sync problem', locked: 'Sync paused: enter your passphrase', waiting: 'Waiting for Wi-Fi' }[sync];
   const title = TABS.find((x) => x[0] === tab)![1];
 
   const nav = (
@@ -311,6 +324,9 @@ export function App() {
                 </button>
                 <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setPrivateOpen(true)} data-testid="open-private-notes">
                   <Lock {...ICON} size={18} /> Private notes
+                </button>
+                <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setHistoryOpen(true)} data-testid="open-history">
+                  <Undo2 {...ICON} size={18} /> Undo history <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px] text-pencil">Ctrl Z</kbd>
                 </button>
               </div>
               {projectNames.length > 0 && (
@@ -442,6 +458,7 @@ export function App() {
         {rollover && <RolloverSheet paths={rollover} onClose={() => setRollover(null)} />}
         {showSettings && <SettingsPage rt={rt} initialGroup={settingsGroup} onClose={() => (setShowSettings(false), setSettingsGroup(undefined))} />}
         {importing && <ImportSheet key={importing.name + importing.rows.length} name={importing.name} rows={importing.rows} onClose={() => setImporting(null)} />}
+        {historyOpen && <UndoHistorySheet onClose={() => setHistoryOpen(false)} />}
         {find !== null && (
           <QuickFind
             initial={find}

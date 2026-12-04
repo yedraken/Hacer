@@ -49,7 +49,13 @@ export interface AppSettings {
   pomodoro: boolean;
   /** Android: persistent quick-capture notification (spec §9). */
   quickCaptureNotification: boolean;
-  syncProvider: 'dropbox' | 'gdrive';
+  syncProvider: 'dropbox' | 'gdrive' | 'github';
+  /** Android: don't sync on mobile data. */
+  syncWifiOnly: boolean;
+  /** Done tasks: hidden at once, kept (crossed out) until tomorrow, or kept until you clear them. */
+  doneStay: 'hide' | 'day' | 'keep';
+  /** 'keep': done tasks finished before this moment are cleared from the lists. */
+  doneClearedAt: number;
   showCreatedAgo: boolean;
   /** When a capture looks like a meeting or appointment. */
   calendarMode: 'ask' | 'auto' | 'off';
@@ -123,6 +129,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
   pomodoro: false,
   quickCaptureNotification: false,
   syncProvider: 'dropbox',
+  syncWifiOnly: false,
+  doneStay: 'hide',
+  doneClearedAt: 0,
   showCreatedAgo: true,
   calendarMode: 'auto',
   calendarFeed: { enabled: false, scope: 'events', url: null, allowWhenEncrypted: false },

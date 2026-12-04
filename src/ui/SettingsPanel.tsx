@@ -8,6 +8,7 @@ import { phraseProblem, settings, type AppSettings, type PaperStyle, type Theme 
 import { cloudApps, dropboxAppKey, setCloudApps } from '../config';
 import { finishDropboxCode, prefersCodeSignIn, startDropboxCode } from '../sync/dropboxAuth';
 import { switchCloud } from '../app/runtime';
+import { GitHubConnect, SyncStatusPanel } from './SyncExtras';
 import { DROPS, FOCUS_LIMITS } from '../core';
 import { ICS_TARGET, listCalendars } from '../app/calendarSync';
 import { Toggle, btn, ghost, input, note, section } from './kit';
@@ -319,6 +320,21 @@ export function FocusSection() {
           </button>
         ))}
       </div>
+      <p className="mt-2 text-[15px] text-ink">When you finish a task</p>
+      <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Done tasks" data-testid="done-stay">
+        {(
+          [
+            ['hide', 'Hide it'],
+            ['day', 'Keep it crossed out until tomorrow'],
+            ['keep', 'Keep it until I clear'],
+          ] as const
+        ).map(([v, l]) => (
+          <button key={v} type="button" role="radio" aria-checked={s.doneStay === v} onClick={() => void settings.update({ doneStay: v, ...(v === 'keep' ? { doneClearedAt: Date.now() } : {}) })} className={`min-h-12 rounded-full px-4 text-[15px] ${s.doneStay === v ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
+            {l}
+          </button>
+        ))}
+      </div>
+      <p className={note}>Crossed-out tasks stay in Today, the Inbox and their project. Tap the box again to reopen one.</p>
     </div>
   );
 }
@@ -347,8 +363,8 @@ export function SyncSection({ rt }: { rt: Runtime }) {
     };
   }, [rt, provider, sync]);
 
-  const available = provider === 'dropbox' ? !!dropboxAppKey() : googleConfigured();
-  const folder = provider === 'dropbox' ? 'Dropbox › Apps › (your app folder)' : 'My Drive › Hacer';
+  const available = provider === 'dropbox' ? !!dropboxAppKey() : provider === 'github' ? true : googleConfigured();
+  const folder = provider === 'dropbox' ? 'Dropbox › Apps › (your app folder)' : provider === 'github' ? 'your GitHub repository' : 'My Drive › Hacer';
 
   const switchTo = async (p: AppSettings['syncProvider']) => {
     if (p === provider || switching) return;
@@ -451,9 +467,9 @@ export function SyncSection({ rt }: { rt: Runtime }) {
         <>
           <p className={note}>Each task is a Markdown file in {folder}: Inbox, a folder per project under Projects, plus Incubator and Templates. Without sync, this device works on its own.</p>
           <div className="flex gap-1" role="radiogroup" aria-label="Cloud drive" data-testid="sync-provider">
-            {(['dropbox', 'gdrive'] as const).map((p) => (
+            {(['dropbox', 'gdrive', 'github'] as const).map((p) => (
               <button key={p} type="button" role="radio" aria-checked={provider === p} onClick={() => void switchTo(p)} className={`min-h-12 rounded-full px-4 text-[15px] ${provider === p ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
-                {p === 'dropbox' ? 'Dropbox' : 'Google Drive'}
+                {p === 'dropbox' ? 'Dropbox' : p === 'github' ? 'GitHub' : 'Google Drive'}
               </button>
             ))}
           </div>
@@ -526,9 +542,12 @@ export function SyncSection({ rt }: { rt: Runtime }) {
                 </button>
               </div>
             </form>
+          ) : !connected && provider === 'github' ? (
+            <GitHubConnect onConnected={() => (setConnected(true), void rt.mirror.start())} />
           ) : connected ? (
             <div className="flex flex-wrap items-center gap-3">
-              <span className={note}>Connected to {rt.cloud.name} · {sync}</span>
+              <SyncStatusPanel rt={rt} />
+              <span className={note}>Connected to {rt.cloud.name}</span>
               <button type="button" className={ghost} onClick={() => void rt.mirror.sync()}>
                 Sync now
               </button>
@@ -569,7 +588,7 @@ export function SyncSection({ rt }: { rt: Runtime }) {
             <div className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="encryption">
               <p className="text-[16px] font-medium text-ink">Encryption {enc === 'unlocked' ? 'is on' : enc === 'locked' ? 'is on (locked)' : enc === 'off' ? 'is off' : ''}</p>
               <p className={note}>
-                Encrypts every task before it leaves this device (AES-256, key made from your passphrase on the device). {provider === 'dropbox' ? 'Dropbox' : 'Google'} only sees scrambled files named by task id.
+                Encrypts every task before it leaves this device (AES-256, key made from your passphrase on the device). {rt.cloud.name} only sees scrambled files named by task id.
                 The passphrase is never uploaded and can’t be recovered: if you forget it, the synced copy can’t be read (this device’s copy is still fine). Zapier drop files stay plain text.
               </p>
               {enc === 'off' && (

@@ -12,6 +12,8 @@ import {
   openNote,
   parseAssistantReply,
   parseQuickAdd,
+  merge3,
+  originalOfConflict,
   parseCsv,
   toCsv,
   guessMapping,
@@ -174,5 +176,23 @@ describe('csv without a header', () => {
   it('guesses title and date columns from the values', () => {
     const rows = parseCsv('Pay rent\t01/01/2027\tHome\nWater plants\t05/12/2026\tHome\n');
     expect(guessMappingFromData(rows)).toEqual(['title', 'due', 'ignore']);
+  });
+});
+
+describe('merge3', () => {
+  const doc = (fields: string, body: string) => `---\n${fields}\n---\n${body}`;
+  const base = doc('id: a\ntitle: Report\ndue_date: "2026-12-04"\nupdated: "2026-12-04T09:00:00Z"', '- [ ] outline\n- [ ] draft');
+  it('keeps both sides when they changed different fields', () => {
+    const ours = doc('id: a\ntitle: Report\ndue_date: "2026-12-05"\nupdated: "2026-12-04T10:00:00Z"', '- [ ] outline\n- [ ] draft');
+    const theirs = doc('id: a\ntitle: Report\ndue_date: "2026-12-04"\nupdated: "2026-12-04T11:00:00Z"', '- [x] outline\n- [ ] draft');
+    const m = merge3(base, ours, theirs);
+    expect(m).toContain('due_date: "2026-12-05"');
+    expect(m).toContain('- [x] outline');
+    expect(m).not.toContain('- [ ] outline');
+    expect(m).toContain('updated: "2026-12-04T11:00:00Z"');
+  });
+  it('recognises conflicted copies', () => {
+    expect(originalOfConflict("/Inbox/Call Ana (Ana's conflicted copy 2026-12-04).md")).toBe('/Inbox/Call Ana.md');
+    expect(originalOfConflict('/Inbox/Call Ana.md')).toBe(null);
   });
 });

@@ -1,7 +1,7 @@
 // Mirrors the local file store with the cloud folder, one file per task (spec §1–2).
 // Conflicts use Dropbox revs: an upload names the rev it was based on, so nothing is overwritten
 // silently. When both sides changed, the newer edit wins.
-import { DROPS, isHistoryPath, isJournalPath, mergeJournals, mergeLogs } from '../core';
+import { DROPS, isHistoryPath, isJournalPath, merge3, mergeJournals, mergeLogs, originalOfConflict } from '../core';
 import type { FileStore, KeyValue, LocalFile } from '../storage/repo';
 import { ConflictError, NotFoundError, StorageAuthError, type RemoteEntry, type StorageAdapter } from '../storage/storageAdapter';
 import { LockedError } from './crypto';
@@ -13,7 +13,7 @@ export interface Codec {
 }
 const PLAIN: Codec = { encode: async (s) => s, decode: async (s) => s };
 
-export type SyncStatus = 'off' | 'syncing' | 'idle' | 'offline' | 'error' | 'locked';
+export type SyncStatus = 'off' | 'syncing' | 'idle' | 'offline' | 'error' | 'locked' | 'waiting';
 
 export interface MirrorOptions {
   adapter: StorageAdapter;
@@ -27,9 +27,12 @@ export interface MirrorOptions {
   codec?: Codec;
   /** Runs before each sync; return false to pause (e.g. encrypted and not unlocked yet). */
   prepare?: () => Promise<boolean>;
+  /** False = hold off for now (e.g. "Wi-Fi only" on mobile data). */
+  allowed?: () => boolean;
 }
 
 const CURSOR_KEY = 'dbx_cursor';
+const LAST_SYNC_KEY = 'last_sync';
 const FOLDERS_KEY = 'dbx_folders';
 const DEBOUNCE_MS = 3_000;
 const RETRY_MS = [5_000, 15_000, 60_000, 300_000];
@@ -122,8 +125,22 @@ export class Mirror {
     return this.chain;
   }
 
+  /** When the last sync finished without errors (epoch ms), for the Sync page. */
+  async lastSync(): Promise<number | null> {
+    return (await this.o.kv.get<number>(LAST_SYNC_KEY)) ?? null;
+  }
+
+  /** Local changes not uploaded yet. */
+  async pendingCount(): Promise<number> {
+    return (await this.o.files.all()).filter((f) => (f.dirty || f.deleted) && isTask(f.path)).length;
+  }
+
   private async cycle(): Promise<void> {
     if (!this.running) return;
+    if (this.o.allowed && !this.o.allowed()) {
+      this.set('waiting');
+      return;
+    }
     this.set('syncing');
     try {
       if (this.o.prepare && !(await this.o.prepare())) {
@@ -134,6 +151,7 @@ export class Mirror {
       await this.push();
       for (const d of drops) await this.claimDrop(d);
       this.retryIndex = 0;
+      await this.o.kv.set(LAST_SYNC_KEY, Date.now());
       this.set('idle');
     } catch (e) {
       if (e instanceof StorageAuthError) {
@@ -157,6 +175,7 @@ export class Mirror {
     const local = await this.o.files.all();
     const byLower = new Map(local.map((f) => [f.path.toLowerCase(), f] as const));
     const drops: RemoteEntry[] = [];
+    const conflicts: { entry: RemoteEntry; original: string }[] = [];
 
     if (r.reset) {
       this.remoteMeta.clear();
@@ -181,14 +200,22 @@ export class Mirror {
         continue;
       }
       if (!isTask(e.path)) continue;
+      const original = originalOfConflict(e.path);
+      if (original) {
+        conflicts.push({ entry: e, original });
+        continue;
+      }
       const f = byLower.get(lower);
       if (f && f.rev === e.rev) continue;
       if (f && (f.dirty || f.deleted)) continue; // resolved during push
       const dl = await this.o.adapter.download(e.path);
       const content = await this.codec.decode(dl.content);
       if (f && f.path !== e.path) await this.o.files.remove(f.path); // case-only rename elsewhere
-      await this.o.files.put({ path: e.path, content, rev: dl.rev, dirty: false, deleted: false, mtime: e.serverModified });
+      await this.o.files.put({ path: e.path, content, rev: dl.rev, dirty: false, deleted: false, mtime: e.serverModified, base: content });
     }
+    // Desktop Dropbox / Drive clients leave "(… conflicted copy …)" files when two devices save at
+    // once: fold each into the original and delete it, so you never see the duplicate.
+    for (const c of conflicts) await this.eatConflictCopy(c.entry, c.original).catch(() => {});
 
     if (r.folders.length || r.reset) {
       const prev = r.reset ? [] : ((await this.o.kv.get<string[]>(FOLDERS_KEY)) ?? []);
@@ -229,7 +256,7 @@ export class Mirror {
     const body = await this.codec.encode(f.content);
     try {
       const { rev } = await this.o.adapter.upload(f.path, body, f.rev);
-      await this.o.files.put({ ...f, rev, dirty: false });
+      await this.o.files.put({ ...f, rev, dirty: false, base: f.content });
     } catch (e) {
       if (!(e instanceof ConflictError)) throw e;
       if (isHistoryPath(f.path) || isJournalPath(f.path)) {
@@ -269,8 +296,16 @@ export class Mirror {
         await this.o.files.put({ path: f.path, content: await this.codec.decode(theirs.content), rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now() });
         return;
       }
-      // Both edited the same file: newer edit wins.
       const theirs = await this.o.adapter.download(f.path);
+      if (f.path.toLowerCase().endsWith('.md')) {
+        // Both edited the same task: merge field by field against the last synced version, so a
+        // date changed on the phone and a step ticked on the laptop both survive.
+        const merged = merge3(f.base ?? null, f.content, await this.codec.decode(theirs.content));
+        const { rev } = await this.o.adapter.upload(f.path, await this.codec.encode(merged), theirs.rev);
+        await this.o.files.put({ ...f, content: merged, rev, dirty: false, base: merged, mtime: Date.now() });
+        return;
+      }
+      // Other files: newer edit wins.
       const theirTime = this.remoteMeta.get(f.path.toLowerCase())?.serverModified ?? Date.now();
       if (f.mtime > theirTime) {
         const { rev } = await this.o.adapter.upload(f.path, body, theirs.rev);
@@ -279,6 +314,19 @@ export class Mirror {
         await this.o.files.put({ ...f, content: await this.codec.decode(theirs.content), rev: theirs.rev, dirty: false });
       }
     }
+  }
+
+  private async eatConflictCopy(e: RemoteEntry, original: string): Promise<void> {
+    const copy = await this.codec.decode((await this.o.adapter.download(e.path)).content);
+    const local = (await this.o.files.all()).find((f) => f.path.toLowerCase() === original.toLowerCase() && !f.deleted);
+    if (local) {
+      const merged = isJournalPath(original) ? mergeJournals(local.content, copy) : isHistoryPath(original) ? mergeLogs(local.content, copy) : original.toLowerCase().endsWith('.md') ? merge3(null, local.content, copy) : local.content;
+      if (merged !== local.content) await this.o.files.put({ ...local, content: merged, dirty: true, mtime: Date.now() });
+    } else {
+      // The original is gone: the copy becomes it.
+      await this.o.files.put({ path: original, content: copy, rev: null, dirty: true, deleted: false, mtime: Date.now() });
+    }
+    await this.o.adapter.remove(e.path, e.rev).catch(() => {});
   }
 
   /** Spec §6: read, claim by deleting (only one device wins), then triage into /Inbox/. */

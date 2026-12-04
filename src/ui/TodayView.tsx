@@ -15,6 +15,7 @@ import { TaskList } from './TaskList';
 import { useMediaQuery } from './hooks';
 import { dueLabel } from './TaskRow';
 import { DoneToday, HabitRow, HorizonBar, Round3Cards } from './round3';
+import { DoneTail } from './DoneTail';
 
 export function useBusy(day = new Date()): CalendarBusy[] {
   const { tasks } = useApp();
@@ -141,6 +142,7 @@ export function TodayView() {
       ) : (
         <Empty action={{ label: 'Add a task', onClick: () => window.dispatchEvent(new CustomEvent('new-task')) }}>Nothing planned for today. Add something, or pull one in from the Inbox.</Empty>
       )}
+      <DoneTail belongs={(t) => (!!t.due_date && t.due_date <= todayStr(now)) || t.completed_at?.slice(0, 10) === todayStr(now)} />
       <DoneToday />
       {saved.length > 0 && (
         <button type="button" className="mt-2 min-h-12 w-full rounded-md text-left text-[14px] text-ink-soft hover:bg-paper-2" onClick={() => setShowSaved(!showSaved)} data-testid="saved-for-morning">

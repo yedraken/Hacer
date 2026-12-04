@@ -9,6 +9,8 @@ export interface LocalFile {
   dirty: boolean; // changed locally, not yet uploaded
   deleted: boolean; // deleted locally, delete not yet sent
   mtime: number; // last local change, epoch ms
+  /** The content as last synced (both sides agreed), for field-by-field merges. */
+  base?: string;
 }
 
 /** Text captured before triage. Spec §3: no file exists until triage finishes. */

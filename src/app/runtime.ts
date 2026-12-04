@@ -5,12 +5,13 @@ import { localDb, migrateLegacyDb } from '../storage/db';
 import { calendarPort } from './calendarSync';
 import { startScheduler } from './scheduler';
 import { DropboxAdapter } from '../storage/dropbox';
+import { GitHubAdapter } from '../storage/github';
 import { GoogleDriveAdapter } from '../storage/googleDrive';
 import type { StorageAdapter } from '../storage/storageAdapter';
 import { encryption } from '../sync/encryption';
 import { Mirror, type SyncStatus } from '../sync/mirror';
 import { startCalendarFeed } from './calendarFeed';
-import { settings } from './settings';
+import { settings, type AppSettings } from './settings';
 import { TaskService } from './taskService';
 
 type Listener<T> = (v: T) => void;
@@ -35,9 +36,19 @@ export const syncStatus = signal<SyncStatus>('off');
 export const remoteFolders = signal<string[]>([]);
 
 /** Settings → Sync: change drive in place (no reload). The old drive stays signed in. */
-export async function switchCloud(rt: Runtime, p: 'dropbox' | 'gdrive'): Promise<void> {
+export function adapterFor(p: AppSettings['syncProvider']): StorageAdapter {
+  return p === 'gdrive' ? new GoogleDriveAdapter() : p === 'github' ? new GitHubAdapter() : new DropboxAdapter();
+}
+
+/** Mobile data on Android with "Wi-Fi only" on: hold sync until Wi-Fi. */
+function onMobileData(): boolean {
+  const c = (navigator as Navigator & { connection?: { type?: string } }).connection;
+  return c?.type === 'cellular';
+}
+
+export async function switchCloud(rt: Runtime, p: AppSettings['syncProvider']): Promise<void> {
   if (settings.get().syncProvider === p) return;
-  const next: StorageAdapter = p === 'gdrive' ? new GoogleDriveAdapter() : new DropboxAdapter();
+  const next: StorageAdapter = adapterFor(p);
   await rt.mirror.switchAdapter(next);
   rt.cloud = next;
   encryption.reset();
@@ -63,7 +74,7 @@ export function getRuntime(opts: { secondary?: boolean } = {}): Promise<Runtime>
 async function boot(secondary: boolean): Promise<Runtime> {
   if (!secondary) await migrateLegacyDb().catch((e) => console.warn('legacy db copy', e));
   await Promise.all([settings.load(), keyVault.load()]);
-  const cloud: StorageAdapter = settings.get().syncProvider === 'gdrive' ? new GoogleDriveAdapter() : new DropboxAdapter();
+  const cloud: StorageAdapter = adapterFor(settings.get().syncProvider);
   let service: TaskService;
   const mirror: Mirror = new Mirror({
     adapter: cloud,
@@ -72,6 +83,7 @@ async function boot(secondary: boolean): Promise<Runtime> {
     files: localDb.files,
     kv: localDb.kv,
     useLongpoll: platform !== 'capacitor',
+    allowed: () => !(settings.get().syncWifiOnly && onMobileData()),
     onDrop: async (text) => void (await service.capture(text, 'drop', { snackbar: false })),
     onStatus: syncStatus.set,
     onFolders: remoteFolders.set,
@@ -97,6 +109,15 @@ async function boot(secondary: boolean): Promise<Runtime> {
   };
   window.addEventListener('focus', onFocus);
   window.addEventListener('online', onFocus);
+  // Wi-Fi only: start syncing again as soon as the phone is back on Wi-Fi.
+  (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener?.('change', onFocus);
+  // Windows: sync when the window is minimised, hidden to the tray or loses focus.
+  if (platform === 'tauri')
+    void import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>
+      getCurrentWindow().onFocusChanged(({ payload }: { payload: boolean }) => {
+        if (!payload) void mirror.sync();
+      }),
+    );
   document.addEventListener('visibilitychange', () => (document.visibilityState === 'visible' ? onFocus() : void mirror.sync()));
   // New captures from other windows (quick-add popup) get triaged here.
   localDb.captures.subscribe((cs) => cs.length && void service.retryWaiting());

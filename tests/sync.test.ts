@@ -116,4 +116,23 @@ describe('mirror', () => {
     await m.start();
     expect([...two.files.keys()]).toEqual(['/inbox/call dave.md']);
   });
+
+  it('both devices edit the same task offline: fields merge', async () => {
+    const cloud = new FakeCloud();
+    const A = device(), B = device();
+    const mk = (d: ReturnType<typeof device>) => new Mirror({ adapter: cloud, files: d.store, kv: d.kvs, useLongpoll: false, onDrop: async () => {} });
+    const ma = mk(A), mb = mk(B);
+    await A.store.put(local('/Inbox/Report.md', task('Report')));
+    await ma.start(); await mb.start();
+    const fa = A.files.get('/Inbox/Report.md')!;
+    const fb = B.files.get('/Inbox/Report.md')!;
+    await A.store.put({ ...fa, content: fa.content.replace('urgency_score: 1', 'urgency_score: 5'), dirty: true, mtime: Date.now() });
+    await B.store.put({ ...fb, content: fb.content.replace(/estimated_minutes: \d+/, 'estimated_minutes: 60'), dirty: true, mtime: Date.now() });
+    await ma.sync(); await mb.sync(); await ma.sync();
+    for (const d of [A, B]) {
+      const c = d.files.get('/Inbox/Report.md')!.content;
+      expect(c).toContain('urgency_score: 5');
+      expect(c).toContain('estimated_minutes: 60');
+    }
+  });
 });

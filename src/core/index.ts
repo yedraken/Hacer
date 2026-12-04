@@ -29,3 +29,4 @@ export * from './privateNotes';
 export * from './insights';
 export * from './search';
 export * from './csv';
+export * from './merge3';

@@ -1,0 +1,100 @@
+// Field-by-field merge of two edits of the same Markdown task file, against the version both
+// started from. Each top-level YAML key and the body merge on their own, so "phone changed the
+// date, laptop ticked a step" keeps both. Only a true clash on the same field picks a side: the
+// side whose `updated` is newer.
+
+const FM = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
+
+/** Top-level keys with their full text (multi-line lists and blocks stay with their key). */
+function blocks(yaml: string): Map<string, string> {
+  const out = new Map<string, string>();
+  let key: string | null = null;
+  let buf: string[] = [];
+  const flush = () => {
+    if (key !== null) out.set(key, buf.join('\n'));
+  };
+  for (const line of yaml.split(/\r?\n/)) {
+    const m = /^([A-Za-z0-9_-]+):/.exec(line);
+    if (m && !/^\s/.test(line)) {
+      flush();
+      key = m[1];
+      buf = [line];
+    } else if (key !== null) buf.push(line);
+    else {
+      // Text before the first key (comments): keep under an empty key.
+      key = '';
+      buf = [line];
+    }
+  }
+  flush();
+  return out;
+}
+
+function split(text: string): { fm: Map<string, string>; body: string; ok: boolean } {
+  const m = FM.exec(text);
+  return m ? { fm: blocks(m[1]), body: m[2], ok: true } : { fm: new Map(), body: text, ok: false };
+}
+
+const updatedOf = (fm: Map<string, string>) => (/^updated:\s*["']?([^"'\n]+)/.exec(fm.get('updated') ?? '')?.[1] ?? '').trim();
+
+/** Line merge: theirs' additions and removals applied to ours, new lines placed after their neighbour. */
+function mergeLines(base: string, ours: string, theirs: string): string {
+  if (ours === theirs || theirs === base) return ours;
+  if (ours === base) return theirs;
+  const b = base.split('\n');
+  const o = ours.split('\n');
+  const t = theirs.split('\n');
+  const inBase = new Set(b);
+  const inTheirs = new Set(t);
+  // Lines they removed (in base, gone from theirs) go from ours too.
+  const result = o.filter((l) => !(inBase.has(l) && !inTheirs.has(l) && l.trim() !== ''));
+  // Lines they added go in after the nearest earlier line we still have.
+  for (let i = 0; i < t.length; i++) {
+    const l = t[i];
+    if (inBase.has(l) || result.includes(l)) continue;
+    let at = result.length;
+    for (let j = i - 1; j >= 0; j--) {
+      const k = result.lastIndexOf(t[j]);
+      if (k >= 0) {
+        at = k + 1;
+        break;
+      }
+    }
+    result.splice(at, 0, l);
+  }
+  return result.join('\n');
+}
+
+/**
+ * Merge `ours` and `theirs`, both edited from `base`. With no base (unknown, e.g. a Dropbox
+ * "conflicted copy"), fields that differ come from whichever file was updated more recently and
+ * body lines from both are kept.
+ */
+export function merge3(base: string | null, ours: string, theirs: string): string {
+  if (ours === theirs) return ours;
+  const O = split(ours);
+  const T = split(theirs);
+  if (!O.ok || !T.ok) return mergeLines(base ?? '', ours, theirs);
+  const B = base !== null ? split(base) : null;
+  const theirsNewer = updatedOf(T.fm) > updatedOf(O.fm);
+  const keys = [...O.fm.keys(), ...[...T.fm.keys()].filter((k) => !O.fm.has(k))];
+  const out: string[] = [];
+  for (const k of keys) {
+    const o = O.fm.get(k);
+    const t = T.fm.get(k);
+    const b = B?.fm.get(k);
+    let v: string | undefined;
+    if (o === t) v = o;
+    else if (k === 'updated') v = theirsNewer ? t : o;
+    else if (B && o === b) v = t; // only they changed it (or removed it)
+    else if (B && t === b) v = o; // only we changed it
+    else v = theirsNewer ? (t ?? o) : (o ?? t); // both changed: the newer edit
+    if (v !== undefined) out.push(v);
+  }
+  const body = B ? mergeLines(B.body, O.body, T.body) : mergeLines('', O.body, T.body);
+  return `---\n${out.join('\n')}\n---\n${body}`;
+}
+
+/** Dropbox desktop clients name clashes "Task (Ana's conflicted copy 2026-12-04).md". */
+export const CONFLICT_COPY = /\s*\([^()]*conflicted copy[^()]*\)(?=(\.[^./]+)*$)/i;
+export const originalOfConflict = (path: string): string | null => (CONFLICT_COPY.test(path) ? path.replace(CONFLICT_COPY, '') : null);
