@@ -159,6 +159,7 @@ object WidgetData {
         val rev = System.currentTimeMillis()
         for ((widget, cls) in ALL_WIDGETS()) {
             for (id in runCatching { mgr.getGlanceIds(cls) }.getOrDefault(emptyList())) {
+                android.util.Log.d("HacerWidget", "refresh ${cls.simpleName} $id rev=$rev")
                 runCatching {
                     updateAppWidgetState(context, id) { it[WIDGET_REV] = rev }
                     widget.update(context, id)
@@ -181,8 +182,9 @@ class TriageWidget : GlanceAppWidget() {
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
-            @Suppress("UNUSED_VARIABLE") val rev = currentState(WIDGET_REV) // recompose on refresh
+            val rev = currentState(WIDGET_REV) // recompose on refresh
             val snap = WidgetData.read(context)
+            android.util.Log.d("HacerWidget", "compose TriageWidget rev=$rev handled=${WidgetData.handled(context).size}")
             GlanceTheme {
                 val size = LocalSize.current
                 if (size.width >= 400.dp && size.height >= 250.dp) TabletLayout(context, snap)
@@ -328,6 +330,7 @@ class WidgetDone : ActionCallback {
 class WidgetTomorrow : ActionCallback {
     override suspend fun onAction(context: Context, glanceId: GlanceId, parameters: ActionParameters) {
         val path = parameters[PATH] ?: return
+        android.util.Log.d("HacerWidget", "action moveTomorrow $path from $glanceId")
         CommandQueue.add(context, "moveTomorrow", path)
         WidgetData.markHandled(context, path)
         WidgetData.setLast(context, "moveTomorrow", path, parameters[TITLE] ?: "")

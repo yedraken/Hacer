@@ -38,7 +38,7 @@ if [ -n "$P" ]; then
 fi
 
 # The other four widgets.
-adb shell am start -W -n app.hacer/.WidgetProbeActivity --ei set 2
+adb shell am start -S -W -n app.hacer/.WidgetProbeActivity --ei set 2
 sleep 15
 UI3=$(ui); echo "===== add / list / progress / ramble ====="; texts "$UI3"
 if echo "$UI3" | grep -qiE "Can.t load widget|Problem loading widget"; then echo "WIDGET_FAILED: a widget shows an error"; FAIL=1; fi
