@@ -84,6 +84,8 @@ async function boot(secondary: boolean): Promise<Runtime> {
     kv: localDb.kv,
     useLongpoll: platform !== 'capacitor',
     allowed: () => !(settings.get().syncWifiOnly && onMobileData()),
+    checkEvery: () => settings.get().syncEvery,
+    sendAfter: () => settings.get().syncSendAfter,
     onDrop: async (text) => void (await service.capture(text, 'drop', { snackbar: false })),
     onStatus: syncStatus.set,
     onFolders: remoteFolders.set,
@@ -103,8 +105,10 @@ async function boot(secondary: boolean): Promise<Runtime> {
   await tidy().catch((e) => console.warn('layout', e));
 
   // Spec §6: poll the drop folder on boot and on focus.
+  // "Only when I tap Sync now" means exactly that: no syncing on focus or when leaving.
+  const auto = () => settings.get().syncEvery !== -1;
   const onFocus = () => {
-    void mirror.sync();
+    if (auto()) void mirror.sync();
     void service.retryWaiting();
   };
   window.addEventListener('focus', onFocus);
@@ -115,10 +119,10 @@ async function boot(secondary: boolean): Promise<Runtime> {
   if (platform === 'tauri')
     void import('@tauri-apps/api/window').then(({ getCurrentWindow }) =>
       getCurrentWindow().onFocusChanged(({ payload }: { payload: boolean }) => {
-        if (!payload) void mirror.sync();
+        if (!payload && auto()) void mirror.sync();
       }),
     );
-  document.addEventListener('visibilitychange', () => (document.visibilityState === 'visible' ? onFocus() : void mirror.sync()));
+  document.addEventListener('visibilitychange', () => (document.visibilityState === 'visible' ? onFocus() : auto() && void mirror.sync()));
   // New captures from other windows (quick-add popup) get triaged here.
   localDb.captures.subscribe((cs) => cs.length && void service.retryWaiting());
   keyVault.subscribe(() => void service.retryWaiting());

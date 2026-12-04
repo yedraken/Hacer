@@ -50,6 +50,10 @@ export interface AppSettings {
   /** Android: persistent quick-capture notification (spec §9). */
   quickCaptureNotification: boolean;
   syncProvider: 'dropbox' | 'gdrive' | 'github';
+  /** How often to look for changes from other devices: 0 = as fast as the drive allows, seconds, or -1 = only on "Sync now". */
+  syncEvery: 0 | 60 | 300 | 900 | 3600 | -1;
+  /** When to send your changes: seconds after you stop editing, or -1 = only when you leave the app (or tap Sync now). */
+  syncSendAfter: 3 | 30 | 300 | -1;
   /** Android: don't sync on mobile data. */
   syncWifiOnly: boolean;
   /** Done tasks: hidden at once, kept (crossed out) until tomorrow, or kept until you clear them. */
@@ -130,6 +134,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   quickCaptureNotification: false,
   syncProvider: 'dropbox',
   syncWifiOnly: false,
+  syncEvery: 0,
+  syncSendAfter: 3,
   doneStay: 'hide',
   doneClearedAt: 0,
   showCreatedAgo: true,

@@ -111,9 +111,33 @@ export function SyncStatusPanel({ rt }: { rt: Runtime }) {
           <p className="text-[12px] text-pencil">waiting to send</p>
         </div>
       </div>
-      <p className={note}>
-        Your changes are sent 3 seconds after you stop editing, and again when you leave or minimise the app. {when} Two devices editing the same task are merged field by field; desktop “conflicted copy” files are folded back in automatically.
-      </p>
+      <label className="flex flex-col gap-1 text-[14px] text-ink">
+        Check for changes from your other devices
+        <select className={input} aria-label="Check for changes" value={s.syncEvery} onChange={(e) => void settings.update({ syncEvery: Number(e.target.value) as typeof s.syncEvery })} data-testid="sync-every">
+          <option value={0}>As soon as possible{rt.cloud.name === 'Dropbox' ? ' (within seconds)' : rt.cloud.name === 'GitHub' ? ' (every minute)' : ' (every 30 seconds)'}</option>
+          <option value={60}>Every minute</option>
+          <option value={300}>Every 5 minutes</option>
+          <option value={900}>Every 15 minutes</option>
+          <option value={3600}>Every hour</option>
+          <option value={-1}>Only when I tap Sync now</option>
+        </select>
+      </label>
+      <label className="flex flex-col gap-1 text-[14px] text-ink">
+        Send my changes
+        <select className={input} aria-label="Send my changes" value={s.syncSendAfter} onChange={(e) => void settings.update({ syncSendAfter: Number(e.target.value) as typeof s.syncSendAfter })} data-testid="sync-send">
+          <option value={3}>3 seconds after I stop editing</option>
+          <option value={30}>30 seconds after I stop editing</option>
+          <option value={300}>5 minutes after I stop editing</option>
+          <option value={-1}>Only when I leave the app{s.syncEvery === -1 ? ' (off: sync is manual)' : ''}</option>
+        </select>
+      </label>
+      <div className="flex items-center gap-2">
+        <button type="button" className={btn} disabled={status === 'syncing'} onClick={() => void rt.mirror.sync()} data-testid="sync-now">
+          {status === 'syncing' ? 'Syncing…' : 'Sync now'}
+        </button>
+        <span className="text-[13px] text-pencil">{s.syncEvery === -1 ? 'Manual: nothing syncs until you tap this.' : s.syncEvery === 0 ? when : 'Also syncs when you open or leave the app.'}</span>
+      </div>
+      <p className={note}>Two devices editing the same task are merged field by field; desktop “conflicted copy” files are folded back in automatically. Less frequent syncing saves battery and data; the risk is seeing a change from another device later.</p>
       {platform === 'capacitor' && <Toggle on={s.syncWifiOnly} onChange={(v) => void settings.update({ syncWifiOnly: v }).then(() => rt.mirror.sync())} label="Sync only on Wi-Fi" hint="Changes wait on this phone until you’re on Wi-Fi." />}
     </div>
   );

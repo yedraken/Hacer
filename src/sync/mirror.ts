@@ -29,6 +29,10 @@ export interface MirrorOptions {
   prepare?: () => Promise<boolean>;
   /** False = hold off for now (e.g. "Wi-Fi only" on mobile data). */
   allowed?: () => boolean;
+  /** Seconds between checks for remote changes: 0 = live (long-poll where available), -1 = manual only. */
+  checkEvery?: () => number;
+  /** Seconds after a local edit before sending it: -1 = don't send automatically (on leave / Sync now). */
+  sendAfter?: () => number;
 }
 
 const CURSOR_KEY = 'dbx_cursor';
@@ -80,7 +84,7 @@ export class Mirror {
     this.o.onFolders?.((await this.o.kv.get<string[]>(FOLDERS_KEY)) ?? []);
     await this.o.adapter.createFolder(`/${DROPS}`).catch(() => {});
     await this.sync();
-    if (this.o.useLongpoll) void this.longpoll();
+    if (this.o.useLongpoll || this.o.checkEvery) void this.longpoll();
   }
 
   stop(): void {
@@ -116,7 +120,9 @@ export class Mirror {
   markDirty(): void {
     if (!this.running) return;
     if (this.debounce) clearTimeout(this.debounce);
-    this.debounce = setTimeout(() => void this.sync(), DEBOUNCE_MS);
+    const after = this.o.sendAfter?.() ?? DEBOUNCE_MS / 1000;
+    if (after < 0) return; // sent when you leave the app, or on Sync now
+    this.debounce = setTimeout(() => void this.sync(), after * 1000);
   }
 
   /** Pull, push, then process drops. Calls are queued, never concurrent. */
@@ -343,15 +349,25 @@ export class Mirror {
     if (text.trim()) await this.o.onDrop(text.trim(), name);
   }
 
+  /** Checks for remote changes on the chosen schedule (Settings → Sync → "Check for changes"). */
   private async longpoll(): Promise<void> {
     while (this.running) {
-      if (!this.cursor) {
+      const every = this.o.checkEvery?.() ?? 0;
+      if (every !== 0) {
+        // Fixed interval, or manual (-1): wake every few seconds so a changed setting applies quickly.
+        const started = Date.now();
+        while (this.running && (every < 0 || Date.now() - started < every * 1000) && (this.o.checkEvery?.() ?? 0) === every) await new Promise((r) => setTimeout(r, 5_000));
+        if (this.running && every > 0 && (this.o.checkEvery?.() ?? 0) === every) await this.sync();
+        continue;
+      }
+      if (!this.o.useLongpoll || !this.cursor) {
+        // Live on Android: syncs on open / focus / leave instead of holding a connection.
         await new Promise((r) => setTimeout(r, 5_000));
         continue;
       }
       try {
         const r = await this.o.adapter.waitForChanges(this.cursor, 90);
-        if (r.changes) await this.sync();
+        if (r.changes && (this.o.checkEvery?.() ?? 0) === 0) await this.sync();
         if (r.backoffS) await new Promise((res) => setTimeout(res, r.backoffS! * 1000));
       } catch {
         await new Promise((r) => setTimeout(r, 30_000));
