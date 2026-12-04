@@ -1,5 +1,6 @@
 // Today planner (§5.1), smart lists (A19), energy routing (A13), calendar whitespace and contexts (A12.1),
 // "The One Thing" (A12.3), decay (A15), Zen mode (A17) and Incubator resurrection (A18).
+import { inContext } from './contexts';
 import { addDays, at, daysBetween, parseYmd, ymd } from './dates';
 import { createdAt } from './files';
 import { compareRank } from './rank';
@@ -144,13 +145,17 @@ export function routeByEnergy(tasks: Task[], now = new Date(), h: EnergyHours = 
 // ---------- A12.1: contexts and calendar whitespace ----------
 
 export interface Context {
+  /** place (default): also shows tasks with no place. list: only its own tasks, hides nothing else. */
+  kind?: 'place' | 'list';
   name: string;
   mutedProjects: string[];
   mutedTags: string[];
 }
 
+/** Hidden while this context is on: not in its @list (see inContext), or muted by its rules. */
 export function isMuted(t: Task, ctx: Context | null): boolean {
   if (!ctx) return false;
+  if (!inContext(t, ctx.name)) return true;
   const p = t.project.toLowerCase();
   return ctx.mutedProjects.some((m) => p === m.toLowerCase() || p.startsWith(m.toLowerCase() + '/')) || t.tags.some((tag) => ctx.mutedTags.map((x) => x.toLowerCase().replace(/^#/, '')).includes(tag));
 }

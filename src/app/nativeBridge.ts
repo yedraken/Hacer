@@ -206,7 +206,7 @@ async function skipOne(path: string) {
 export async function oneThing(tasks: Task[], files: Awaited<ReturnType<typeof localDb.files.all>>): Promise<Task | null> {
   const s = settings.get();
   const skippedOne = new Set((await localDb.kv.get<string[]>(`skipOne-${todayStr()}`)) ?? []);
-  const ctx = s.activeContext && (!s.contextUntil || s.contextUntil > Date.now()) ? s.contexts.find((c) => c.name === s.activeContext) ?? null : null;
+  const ctx = s.activeContext && (!s.contextUntil || s.contextUntil > Date.now()) ? s.contexts.find((c) => c.name.toLowerCase() === s.activeContext!.toLowerCase()) ?? { name: s.activeContext, mutedProjects: [], mutedTags: [] } : null;
   return nextOneThing({ tasks, locked: lockedTasks(tasks, metasFromFiles(files)), limit: s.focusLimit, context: ctx, energyHours: s.energyHours, skippedOne });
 }
 

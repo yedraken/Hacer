@@ -68,6 +68,7 @@ import {
   EVENT_TEMPLATES,
   HABITS_PATH,
   applyPipeline,
+  CONTEXT_WORDS,
   dayLabel,
   type TaskFields,
   type Draft,
@@ -206,6 +207,10 @@ export class TaskService {
     if (!raw.trim()) return null;
     const c: Capture = { id: newId(), raw: raw.trim(), source, project: opts.project ?? INBOX, createdAt: Date.now(), ...(opts.due !== undefined ? { due: opts.due } : {}) };
     const parsed = parseQuickAdd(c.raw);
+    // "@garden" written as a category: it becomes a context chip on Today (once).
+    const known = new Set(this.getSettings().contexts.map((x) => x.name.toLowerCase()));
+    const fresh = [...new Set(parsed.contexts)].filter((n) => !known.has(n) && !CONTEXT_WORDS.includes(n));
+    if (fresh.length) void import('./settings').then(({ settings }) => settings.update({ contexts: [...settings.get().contexts, ...fresh.map((n) => ({ name: n[0].toUpperCase() + n.slice(1), kind: 'list' as const, mutedProjects: [], mutedTags: [] }))] }));
     if (!parsed.due_date && !parsed.someday && c.due === undefined) {
       // A repeating task starts on its first real day ("every 3rd Tuesday" isn't today), so it shows up
       // on the right day instead of sitting undated. Today counts unless its time has already passed.

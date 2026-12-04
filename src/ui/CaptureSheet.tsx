@@ -12,7 +12,8 @@ import { useVoice } from './useVoice';
 import { pushBack } from './backStack';
 import { showSnackbar } from '../app/events';
 import { assistant, shouldSortVoice } from '../app/assistant';
-import { isLongDictation, parseCsv } from '../core';
+import { contextKey, contextsInUse, isLongDictation, parseCsv, projectsOf } from '../core';
+import { settings } from '../app/settings';
 import { looksTabular, openImport } from './Spreadsheet';
 
 export function Preview({ text, pick, onPick }: { text: string; pick?: string | null; onPick?: (due: string) => void }) {
@@ -141,6 +142,7 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
             <MicButton state={voice.state} elapsed={voice.elapsed} onPress={voice.press} onRelease={(s) => void voice.release(s)} />
           )}
         </form>
+        {!busy && <TokenSuggest text={text} onPick={(t) => (setText(t), ref.current?.focus())} />}
         {lines && (
           <div className="mt-2 flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="paste-lines">
             <p className="text-[14px] text-ink">
@@ -220,6 +222,38 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** Typing "@ga" or "#wo" at the end: suggest lists, tags and projects already in use. */
+function TokenSuggest({ text, onPick }: { text: string; onPick: (text: string) => void }) {
+  const { tasks } = useApp();
+  const m = /(^|\s)([@#+])([\p{L}\p{N}_.-]*)$/u.exec(text);
+  const options = useMemo(() => {
+    if (!m) return [];
+    const [, , sigil, part] = m;
+    const q = part.toLowerCase();
+    let pool: string[];
+    if (sigil === '@') pool = [...new Set([...settings.get().contexts.map((c) => contextKey(c.name)), ...contextsInUse(tasks).map((u) => u.name)])];
+    else if (sigil === '#') {
+      const n = new Map<string, number>();
+      for (const t of tasks) if (t.status !== 'done') for (const g of t.tags) if (!g.startsWith('@')) n.set(g, (n.get(g) ?? 0) + 1);
+      pool = [...n.entries()].sort((a, b) => b[1] - a[1]).map(([g]) => g);
+    } else pool = projectsOf(tasks).map((p) => p.replace(/\s+/g, '-'));
+    return pool.filter((x) => x.toLowerCase().startsWith(q) && x.toLowerCase() !== q).slice(0, 6);
+  }, [m?.[0], tasks]); // eslint-disable-line react-hooks/exhaustive-deps
+  if (!m || !options.length) return null;
+  const sigil = m[2];
+  return (
+    <div className="mt-2 flex flex-wrap gap-1" data-testid="token-suggest" aria-label="Suggestions">
+      {options.map((o) => (
+        <button key={o} type="button" className={chip(false)} onMouseDown={(e) => e.preventDefault()} onClick={() => onPick(text.slice(0, text.length - m[3].length) + o + ' ')}>
+          {sigil}
+          {o}
+        </button>
+      ))}
+      {sigil === '@' && <span className="self-center px-1 text-[12px] text-pencil">@ at the end makes a list</span>}
     </div>
   );
 }

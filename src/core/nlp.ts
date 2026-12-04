@@ -8,6 +8,7 @@
 // Anything not recognised stays in the title.
 import { ymd } from './dates';
 import { parseRec } from './recurrence';
+import { isKnownContext } from './contexts';
 import { ENERGY, MINUTES, type Energy, type Minutes } from './types';
 
 export { ymd };
@@ -36,6 +37,8 @@ export interface Parsed {
   starred: boolean;
   energy: Energy | null;
   someday: boolean;
+  /** @lists written as categories ("@garden" at the end, or a known place): new ones get a chip. */
+  contexts: string[];
   /** Words guessed fuzzily or from shorthand ("tmmr" → "tomorrow"), shown in the live preview. */
   guesses: Guess[];
   /**
@@ -283,9 +286,16 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     tags.push(t.toLowerCase());
     return ' ';
   });
-  // @people: tag "@dave", keep the name in the title as "Dave"
-  s = s.replace(/(\s)@([\p{L}\p{N}_.-]+)/gu, (_, sp: string, name: string) => {
+  // @lists. "@garden" at the end, or a known place (@home, @errands…), is a category: tagged and
+  // left out of the title. "@dave" mid-sentence is a person: tagged, and the name stays ("Dave").
+  const contexts: string[] = [];
+  s = s.replace(/(\s)@([\p{L}\p{N}_.-]+)/gu, (_m: string, sp: string, name: string, offset: number, whole: string) => {
     tags.push(`@${name.toLowerCase()}`);
+    const rest = whole.slice(offset + _m.length);
+    if (isKnownContext(name) || /^(\s*[@#][\p{L}\p{N}_.-]+)*\s*$/u.test(rest)) {
+      contexts.push(name.toLowerCase());
+      return sp;
+    }
     // "Call Kate about it @kate": the name is already there, so don't say it twice.
     if (new RegExp(`(^|\\s)${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`, 'iu').test(s.replace(`@${name}`, ''))) return sp;
     return sp + name[0].toUpperCase() + name.slice(1);
@@ -542,6 +552,7 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     starred,
     energy,
     someday,
+    contexts,
     guesses,
     subjectDate,
     ambiguous,

@@ -105,6 +105,9 @@ export function HelpSection() {
             <b className="text-ink">1. Capture</b> anything the moment you think of it: tap +, type “dentist tomorrow at 3pm”, done. Dates, times, #tags, +Project, “every Monday”, “remind me” are understood as you type.
           </p>
           <p>
+            <b className="text-ink">@lists</b> sort tasks by where or who: end a task with “@garden” (or use a place like @home, @errands, @calls anywhere) and it lands in that list, with a chip on Today. Tap a place chip to see its tasks plus anything you can do anywhere; tap a person like @kate to see only theirs. “Call @kate about the trip” keeps her name in the title. Add or remove lists on a task under “Where / lists”.
+          </p>
+          <p>
             <b className="text-ink">2. Today</b> holds only what you’ll actually do (3 by default). Tick things off, or press Focus to work on one with a timer.
           </p>
           <p>

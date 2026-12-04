@@ -5,14 +5,14 @@ import { useEffect, useMemo, useState } from 'react';
 import { externalBusy, readBusy } from '../app/calendarSync';
 import { composeDigest } from '../app/digest';
 import { settings } from '../app/settings';
-import { fitsWindow, freeWindow, isMuted, planToday, routeByEnergy, todayStr, type CalendarBusy, type Task } from '../core';
+import { contextKey, contextsInUse, fitsWindow, freeWindow, isMuted, isPlaceContext, planToday, routeByEnergy, todayStr, type CalendarBusy, type Task } from '../core';
 import { Cards } from './Cards';
 import { useApp } from './ctx';
 import { FocusTimer } from './FocusMode';
 import { Target, ICON, Sun } from './icons';
 import { Empty, SectionTitle, chip } from './kit';
 import { TaskList } from './TaskList';
-import { useMediaQuery } from './hooks';
+import { useMediaQuery, useSettings } from './hooks';
 import { dueLabel } from './TaskRow';
 import { DoneToday, HabitRow, HorizonBar, Round3Cards } from './round3';
 import { DoneTail } from './DoneTail';
@@ -38,7 +38,44 @@ export function useBusy(day = new Date()): CalendarBusy[] {
 export function activeContext() {
   const s = settings.get();
   if (!s.activeContext || (s.contextUntil && s.contextUntil < Date.now())) return null;
-  return s.contexts.find((c) => c.name === s.activeContext) ?? null;
+  // A context from Settings, or any @list in use (e.g. @kate).
+  return s.contexts.find((c) => c.name.toLowerCase() === s.activeContext!.toLowerCase()) ?? { name: s.activeContext, mutedProjects: [], mutedTags: [] };
+}
+
+/** Hidden while a context is on: muted by its rules, or not in that @list. */
+export const outOfContext = (t: Task, ctx: ReturnType<typeof activeContext>) => isMuted(t, ctx);
+
+/** Chips: your contexts, then other @lists in use; tap to filter, + to add. */
+export function ContextChips() {
+  const { tasks } = useApp();
+  const s = useSettings();
+  const ctx = activeContext();
+  const used = contextsInUse(tasks);
+  const names = [...s.contexts.map((c) => c.name)];
+  for (const u of used) if (!names.some((n) => contextKey(n) === u.name) && names.length < 10) names.push(u.name);
+  const count = (n: string) => used.find((u) => u.name === contextKey(n))?.count ?? 0;
+  const pick = (n: string) => void settings.update({ activeContext: ctx && contextKey(ctx.name) === contextKey(n) ? null : n, contextUntil: ctx && contextKey(ctx.name) === contextKey(n) ? null : Date.now() + 4 * 3_600_000 });
+  return (
+    <div className="mb-2 flex flex-wrap items-center gap-1" data-testid="context-chips" role="toolbar" aria-label="Filter by context">
+      {names.map((n) => (
+        <button key={n} type="button" aria-pressed={!!ctx && contextKey(ctx.name) === contextKey(n)} className={chip(!!ctx && contextKey(ctx.name) === contextKey(n))} onClick={() => pick(n)} title={isPlaceContext(n) ? `@${contextKey(n)} tasks, plus tasks you can do anywhere` : `Only @${contextKey(n)} tasks`}>
+          @{n}
+          {count(n) > 0 && <span className="ml-1 text-[12px] opacity-70">{count(n)}</span>}
+        </button>
+      ))}
+      <button
+        type="button"
+        aria-label="Add a context"
+        className="min-h-10 rounded-full px-3 text-[14px] text-pencil hover:bg-paper-2"
+        onClick={() => {
+          const n = prompt('New context (a place or a list), e.g. Garden, Errands, Calls')?.trim().replace(/^@/, '');
+          if (n && !s.contexts.some((c) => contextKey(c.name) === contextKey(n))) void settings.update({ contexts: [...s.contexts, { name: n, mutedProjects: [], mutedTags: [] }] });
+        }}
+      >
+        +
+      </button>
+    </div>
+  );
 }
 
 export function TodayView() {
@@ -59,7 +96,7 @@ export function TodayView() {
   const ctx = activeContext();
   const win = freeWindow(busy, now);
   const pool = [...plan.due, ...plan.suggested];
-  const muted = pool.filter((t) => isMuted(t, ctx));
+  const muted = pool.filter((t) => outOfContext(t, ctx));
   const afterMute = showMuted ? pool : pool.filter((t) => !muted.includes(t));
   const fits = afterMute.filter((t) => fitsWindow(t, win?.minutes ?? null));
   const { shown, saved } = routeByEnergy(fits, now, s.energyHours);
@@ -78,19 +115,19 @@ export function TodayView() {
   return (
     <div data-testid="today">
       <HorizonBar />
-      <div className="mb-2 flex flex-wrap items-center gap-1">
-        {s.contexts.map((c) => (
-          <button key={c.name} type="button" className={chip(ctx?.name === c.name)} onClick={() => void settings.update({ activeContext: ctx?.name === c.name ? null : c.name, contextUntil: ctx?.name === c.name ? null : Date.now() + 4 * 3_600_000 })}>
-            {c.name}
-          </button>
-        ))}
-      </div>
+      <ContextChips />
       {ctx && muted.length > 0 && (
         <p className="mb-2 flex min-h-10 items-center justify-between rounded-md bg-paper-2 px-3 text-[14px] text-ink-soft" data-testid="muting-bar">
-          {ctx.name} · {muted.length} task{muted.length === 1 ? '' : 's'} hidden
-          <button type="button" className="min-h-10 px-2 font-medium text-ink underline" onClick={() => setShowMuted(!showMuted)}>
-            {showMuted ? 'Hide' : 'Show'}
-          </button>
+          @{ctx.name} · {muted.length} task{muted.length === 1 ? '' : 's'} hidden
+          <span className="flex gap-1">
+            <button type="button" className="min-h-10 px-2 font-medium text-ink underline" onClick={() => window.dispatchEvent(new CustomEvent('open-find', { detail: `@${contextKey(ctx.name)}` }))}>
+              All @{contextKey(ctx.name)}
+              {contextsInUse(tasks).find((u) => u.name === contextKey(ctx.name))?.count ? ` (${contextsInUse(tasks).find((u) => u.name === contextKey(ctx.name))!.count})` : ''}
+            </button>
+            <button type="button" className="min-h-10 px-2 font-medium text-ink underline" onClick={() => setShowMuted(!showMuted)}>
+              {showMuted ? 'Hide' : 'Show'}
+            </button>
+          </span>
         </p>
       )}
       {win && win.minutes <= 60 && (

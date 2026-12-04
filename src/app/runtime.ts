@@ -12,6 +12,7 @@ import { encryption } from '../sync/encryption';
 import { Mirror, type SyncStatus } from '../sync/mirror';
 import { startCalendarFeed } from './calendarFeed';
 import { settings, type AppSettings } from './settings';
+import { registerContexts } from '../core';
 import { TaskService } from './taskService';
 
 type Listener<T> = (v: T) => void;
@@ -107,6 +108,10 @@ async function boot(secondary: boolean): Promise<Runtime> {
   // Spec §6: poll the drop folder on boot and on focus.
   // "Only when I tap Sync now" means exactly that: no syncing on focus or when leaving.
   const auto = () => settings.get().syncEvery !== -1;
+  // The parser needs the user's own @contexts to keep them out of task titles.
+  const syncContexts = () => registerContexts(settings.get().contexts);
+  syncContexts();
+  settings.subscribe(syncContexts);
   const onFocus = () => {
     if (auto()) void mirror.sync();
     void service.retryWaiting();

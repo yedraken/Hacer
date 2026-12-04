@@ -144,10 +144,24 @@ function ContextsSection() {
   return (
     <div className={section}>
       <h3 className={h3}>Contexts</h3>
-      <p className={note}>Pick one on Today to hide projects or tags that don’t fit where you are. Hidden tasks are always one tap away.</p>
+      <p className={note}>Tap one on Today to see only what fits. Tag tasks by writing “@name” (at the end of a task, it makes a new list). A place shows its own tasks plus ones you can do anywhere; a list shows only its own. Hidden tasks are always one tap away.</p>
       {s.contexts.map((c, i) => (
         <div key={i} className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3">
-          <input className={input} aria-label="Context name" value={c.name} onChange={(e) => void settings.update({ contexts: s.contexts.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} />
+          <div className="flex gap-2">
+            <input className={input} aria-label="Context name" value={c.name} onChange={(e) => void settings.update({ contexts: s.contexts.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} />
+            <button type="button" aria-label={`Remove ${c.name}`} className={`${ghost} shrink-0`} onClick={() => void settings.update({ contexts: s.contexts.filter((_, j) => j !== i), ...(s.activeContext === c.name ? { activeContext: null } : {}) })}>
+              Remove
+            </button>
+          </div>
+          <Segmented<'place' | 'list'>
+            label={`${c.name} is a`}
+            value={c.kind ?? 'place'}
+            options={[
+              ['place', 'Place (+ anywhere tasks)'],
+              ['list', 'List (only its own)'],
+            ]}
+            onChange={(v) => void settings.update({ contexts: s.contexts.map((x, j) => (j === i ? { ...x, kind: v } : x)) })}
+          />
           <label className={note}>
             Hide projects (comma-separated)
             <input className={`${input} mt-1`} value={c.mutedProjects.join(', ')} onChange={(e) => void settings.update({ contexts: s.contexts.map((x, j) => (j === i ? { ...x, mutedProjects: e.target.value.split(',').map((v) => v.trim()).filter(Boolean) } : x)) })} />
@@ -263,7 +277,7 @@ const GROUPS: Group[] = [
   { id: 'flow', title: 'Rollover, statuses & privacy', words: 'rollover overdue snowball clean slate morning archive status wheel privacy strict images 2-minute sizes xs', render: () => <Round3Settings /> },
   { id: 'assistant', title: 'Assistant & private notes', words: 'assistant chat ai deepseek voice notes transcript sort private notes scratchpad password fingerprint hello', render: () => <AssistantSettings /> },
   { id: 'reminders', title: 'Reminders', words: 'reminder buzz alarm notification vibrate lock screen', render: () => <RemindersSection /> },
-  { id: 'contexts', title: 'Contexts, energy & Zen', words: 'context home work wifi energy peak slump zen mute', render: () => <ContextsSection /> },
+  { id: 'contexts', title: 'Contexts, energy & Zen', words: 'context @ list lists place category categories home work wifi energy peak slump zen mute', render: () => <ContextsSection /> },
   { id: 'voice', title: 'Voice', words: 'voice mic catchphrase wake speech', render: () => <VoiceSection /> },
   { id: 'sync', title: 'Sync & encryption', words: 'sync dropbox google drive encryption passphrase cloud', render: (rt) => <SyncSection rt={rt} /> },
   { id: 'device', title: platform === 'capacitor' ? 'Android extras' : platform === 'tauri' ? 'Windows' : 'Apps', words: 'android widget notification windows hotkey tray autostart', render: () => <PlatformSection /> },

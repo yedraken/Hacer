@@ -133,6 +133,7 @@ export function App() {
       on('open-assistant', () => setAssistantOpen('chat')),
       on('quick-note', () => setQuickNote({ path: null })),
       on('open-history', () => setHistoryOpen(true)),
+      on('open-find', (e) => setFind((e as CustomEvent<string>).detail ?? '')),
       on('open-view', (e) => {
         const v = (e as CustomEvent<string>).detail;
         if (v === 'today' || v === 'inbox' || v === 'calendar' || v === 'projects' || v === 'review') setTab(v);

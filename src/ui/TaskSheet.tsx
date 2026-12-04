@@ -26,7 +26,8 @@ import { AlarmClock, ArrowDown, ArrowUp, CalendarPlus, ICON, Loader2, Mail, Plus
 import { SectionTitle, Segmented, Sheet, chip, input, note } from './kit';
 import { Backlinks, useLinkables } from './NoteEditor';
 import { ChipEditor, Markdown, SnoozeMenu, StatusBadge, WaitsFor, useStatuses } from './round3';
-import { SIZE_LABEL, resolveLink } from '../core';
+import { SIZE_LABEL, contextKey, contextTag, contextsInUse, resolveLink } from '../core';
+import { settings } from '../app/settings';
 
 const STATUS_LABEL = { todo: 'To do', doing: 'Doing', done: 'Done' } as const;
 const REPEATS: [string, string][] = [
@@ -269,6 +270,10 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
             <WaitsFor task={t} />
           </Field>
 
+          <Field label="Where / lists (@)">
+            <ContextToggles task={t} onTags={(tags) => setNow({ tags }, true)} />
+          </Field>
+
           <div className="flex flex-wrap gap-1">
             <button type="button" className={chip(nag)} onClick={() => setNow({ tags: nag ? t.tags.filter((x) => x !== 'nag') : [...t.tags, 'nag'] }, true)}>
               {nag ? '✓ ' : ''}Must not miss (full-screen alarm)
@@ -466,5 +471,35 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
         </div>
       )}
     </Sheet>
+  );
+}
+
+/** Toggle a task's @lists: your contexts plus any @list already in use, and a box to add a new one. */
+function ContextToggles({ task: t, onTags }: { task: Task; onTags: (tags: string[]) => void }) {
+  const { tasks } = useApp();
+  const [adding, setAdding] = useState('');
+  const names = [...new Set([...settings.get().contexts.map((c) => contextKey(c.name)), ...contextsInUse(tasks).map((u) => u.name), ...t.tags.filter((g) => g.startsWith('@')).map((g) => g.slice(1))])];
+  const toggle = (n: string) => onTags(t.tags.includes(contextTag(n)) ? t.tags.filter((g) => g !== contextTag(n)) : [...t.tags, contextTag(n)]);
+  return (
+    <div className="flex flex-wrap items-center gap-1" data-testid="context-toggles">
+      {names.map((n) => (
+        <button key={n} type="button" aria-pressed={t.tags.includes(contextTag(n))} className={chip(t.tags.includes(contextTag(n)))} onClick={() => toggle(n)}>
+          @{n}
+        </button>
+      ))}
+      <input
+        className={`${input} w-28`}
+        placeholder="+ @new"
+        aria-label="Add to a new list"
+        value={adding}
+        onChange={(e) => setAdding(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key !== 'Enter' || !adding.trim()) return;
+          const n = contextKey(adding.trim());
+          if (!t.tags.includes(contextTag(n))) onTags([...t.tags, contextTag(n)]);
+          setAdding('');
+        }}
+      />
+    </div>
   );
 }
