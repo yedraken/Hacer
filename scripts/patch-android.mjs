@@ -220,5 +220,11 @@ addOnce(
     `,
 );
 
+// CI only: a probe that hosts the widgets on an emulator to prove they render (never shipped).
+if (process.env.HACER_WIDGET_PROBE) {
+  cpSync(join(root, 'native/android/probe'), javaDir, { recursive: true });
+  addOnce('WidgetProbeActivity', '</application>', `    <activity android:name=".WidgetProbeActivity" android:exported="true" />\n    `);
+}
+
 writeFileSync(manifestPath, m);
 console.log(`Android patched.${host ? '' : ' (No VITE_WEB_ORIGIN in .env, so the Dropbox App Link was skipped.)'}`);

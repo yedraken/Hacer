@@ -240,12 +240,18 @@ private fun TaskLine(context: Context, item: WItem) {
 private fun PhoneLayout(context: Context, snap: WSnap, height: Float) {
     val (title, list) = WidgetData.visible(context, snap)
     val hasUndo = WidgetData.last(context) != null
-    // Header ≈ 52dp, padding 24dp, undo line 30dp, rows 48dp each.
-    val rows = (((height - 76 - (if (hasUndo) 30 else 0)) / 48).toInt()).coerceIn(1, 8)
+    // Header ≈ 52dp, padding 24dp, undo line 30dp, rows 48dp each. Glance containers hold at most
+    // 10 children, so rows live in their own column (max 6) and the outer column stays small.
+    val rows = (((height - 76 - (if (hasUndo) 30 else 0)) / 48).toInt()).coerceIn(1, 6)
     Column(GlanceModifier.fillMaxSize().background(Paper).cornerRadius(20.dp).padding(12.dp)) {
         Header(context, title, if (title == "Today") list.size else 0)
-        if (list.isEmpty()) Text("Nothing waiting. Tap + to add.", style = TextStyle(color = Pencil, fontSize = 14.sp), modifier = GlanceModifier.padding(top = 8.dp))
-        list.take(rows).forEach { TaskLine(context, it) }
+        if (list.isEmpty()) {
+            Text("Nothing waiting. Tap + to add.", style = TextStyle(color = Pencil, fontSize = 14.sp), modifier = GlanceModifier.padding(top = 8.dp))
+        } else {
+            Column(GlanceModifier.fillMaxWidth()) {
+                list.take(rows).forEach { TaskLine(context, it) }
+            }
+        }
         if (list.size > rows) Text("+${list.size - rows} more", style = TextStyle(color = Pencil, fontSize = 12.sp), modifier = GlanceModifier.padding(start = 40.dp).clickable(open(context, "hacer://open")))
         UndoLine(context)
     }

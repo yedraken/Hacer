@@ -119,3 +119,23 @@ jobs:
         with:
           name: hacer-android
           path: android/app/build/outputs/apk/debug/*.apk
+      # Widget check: rebuild with a probe activity that hosts both widgets on an emulator, then fail
+      # loudly if either can't load. The APK above (without the probe) is what you install.
+      - name: Build widget probe
+        run: |
+          HACER_WIDGET_PROBE=1 node scripts/patch-android.mjs
+          cd android && ./gradlew assembleDebug -q
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Widgets render on an emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash scripts/widget-check.sh
