@@ -26,6 +26,7 @@ const PLACES: { label: string; tab?: Tab; settings?: string; words: string }[] =
   { label: 'Settings › Habits', settings: 'habits', words: 'settings habits' },
   { label: 'Settings › Reminders', settings: 'reminders', words: 'settings reminders alarm notifications' },
   { label: 'Settings › Help & setups', settings: 'help', words: 'settings help guide setups presets' },
+  { label: 'Settings › Import, export & reset', settings: 'data', words: 'settings import export csv spreadsheet excel todoist backup reset' },
 ];
 
 /** Bold the parts of `text` that match the query words. */

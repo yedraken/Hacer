@@ -12,6 +12,11 @@ import {
   openNote,
   parseAssistantReply,
   parseQuickAdd,
+  parseCsv,
+  toCsv,
+  guessMapping,
+  rowsToDrafts,
+  tasksToRows,
   buildIndex,
   quickFind,
   doneByDay,
@@ -132,5 +137,34 @@ describe('quick find', () => {
     const r = quickFind(ix, '', { tag: 'errands' });
     expect(r.open.map((h) => h.task.id)).toEqual(['1']);
     expect(r.done.map((h) => h.task.id)).toEqual(['4']);
+  });
+});
+
+describe('csv', () => {
+  it('round-trips quotes, commas and newlines; defuses formulas', () => {
+    const csv = toCsv([['a', 'b,c', 'say "hi"\nthere', '=SUM(A1)']]);
+    expect(parseCsv(csv)).toEqual([['a', 'b,c', 'say "hi"\nthere', "'=SUM(A1)"]]);
+    expect(toCsv([['@ana', '-5 min']])).toBe('\uFEFF@ana,-5 min\r\n');
+  });
+  it('imports a plain spreadsheet with guessed columns', () => {
+    const rows = parseCsv('Task;Due date;List;Priority;Done\nPay rent;04/12/2026;Home;High;\nOld thing;2026-11-01;Work;low;x\n');
+    const map = guessMapping(rows[0]);
+    expect(map).toEqual(['title', 'due', 'project', 'priority', 'status']);
+    const d = rowsToDrafts(rows.slice(1), map);
+    expect(d[0]).toMatchObject({ title: 'Pay rent', due_date: '2026-12-04', project: 'Home', urgency: 5, done: false });
+    expect(d[1]).toMatchObject({ done: true, project: 'Work' });
+  });
+  it('imports Todoist files: sections, sub-tasks, labels, priority', () => {
+    const rows = parseCsv('TYPE,CONTENT,DESCRIPTION,PRIORITY,INDENT,AUTHOR,RESPONSIBLE,DATE,DATE_LANG,TIMEZONE\nsection,Errands,,,,,,,,\ntask,Buy milk @shop,,4,1,,,every monday,en,\ntask,Semi-skimmed,,1,2,,,,en,\n');
+    const d = rowsToDrafts(rows.slice(1), guessMapping(rows[0]), { now: new Date('2026-12-04T10:00') });
+    expect(d).toHaveLength(1);
+    expect(d[0]).toMatchObject({ title: 'Buy milk', project: 'Errands', tags: ['shop'], urgency: 5, important: true, recurrence: 'weekly:mon', steps: ['Semi-skimmed'] });
+  });
+  it('exports both formats', () => {
+    const t = { ...parseTaskFile('/Inbox/x.md', '', () => 'x'), title: 'Call, Ana', notes: '', subtasks: [{ text: 'dial', done: false }], tags: ['work'], due_date: '2026-12-05' };
+    expect(tasksToRows([t])[1].slice(0, 4)).toEqual(['Call, Ana', 'To do', 'Inbox', '2026-12-05']);
+    const td = tasksToRows([t], 'todoist');
+    expect(td[1][1]).toBe('Call, Ana @work');
+    expect(td[2].slice(0, 2)).toEqual(['task', 'dial']);
   });
 });

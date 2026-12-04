@@ -138,6 +138,10 @@ export function HelpSection() {
           <p>Break a big task into steps (AI can suggest them). “Waits for” another task keeps it out of the way until that one is done.</p>
           <p>Delegated something? Mark it “Waiting for Sam” and it shows on the Waiting list until they reply.</p>
         </Fold>
+        <Fold title="Spreadsheets and other apps">
+          <p>Settings → Import, export & reset: export any list as a CSV for Excel or Google Sheets, or in Todoist’s format, or copy it as a table to paste. A project page has the same “Export to spreadsheet” button.</p>
+          <p>Coming from another app? Export a CSV there and choose “Import from a CSV file”. Hacer guesses the columns, shows a preview, and the import can be undone.</p>
+        </Fold>
         <Fold title="Habits, countdowns and the widget">
           <p>Habits sit along the bottom of Today: tap to log, hold for the full view and the last 7 days.</p>
           <p>+ Countdown for birthdays, trips or launches: prep tasks appear a few days before by themselves.</p>

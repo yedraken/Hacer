@@ -70,6 +70,7 @@ import {
   applyPipeline,
   dayLabel,
   type TaskFields,
+  type Draft,
   archivable,
   blockedPaths,
   createsLoop,
@@ -1033,16 +1034,34 @@ export class TaskService {
   }
 
   /** S33: a task made from structured fields (assistant, sorted voice note). */
-  async createStructured(f: TaskFields & { title: string; subtasks?: string[] }, via: string): Promise<Task | null> {
+  async createStructured(f: TaskFields & { title: string; subtasks?: string[] }, via: string, source: Source = 'assistant'): Promise<Task | null> {
     const project = f.pipeline_state === 'someday' ? INCUBATOR : f.pipeline_state === 'inbox' ? INBOX : (f.project ?? INBOX);
     const guess = classifyOffline(f.title, await this.learned());
-    const built = buildTask(f.title, { ...guess, ...(f.estimated_minutes ? { estimated_minutes: f.estimated_minutes } : {}), ...(f.urgency_score ? { urgency_score: f.urgency_score } : {}), ...(f.energy_level ? { energy_level: f.energy_level } : {}) }, { project, taken: await this.taken(), source: 'assistant', nameById: this.nameById() });
+    const built = buildTask(f.title, { ...guess, ...(f.estimated_minutes ? { estimated_minutes: f.estimated_minutes } : {}), ...(f.urgency_score ? { urgency_score: f.urgency_score } : {}), ...(f.energy_level ? { energy_level: f.energy_level } : {}) }, { project, taken: await this.taken(), source, nameById: this.nameById() });
     if (!built) return null;
     const due = f.due_date !== undefined ? f.due_date : f.pipeline_state === 'today' ? todayStr() : null;
     const tags = [...new Set([...built.task.tags, ...(f.tags ?? []), ...(f.starred ? [IMPORTANT_TAG] : [])])];
     const t: Task = { ...built.task, due_date: due, due_time: f.due_time ?? null, tags, notes: f.notes ?? '', subtasks: (f.subtasks ?? []).map((text) => ({ text, done: false })) };
     await this.writeTask(t, { type: 'created', via });
     return t;
+  }
+
+  /** Spreadsheet import: one task per draft. Returns the new files' paths (for Undo). */
+  async importDrafts(drafts: Draft[], opts: { into?: string | null; includeDone: boolean; onProgress?: (done: number, total: number) => void }): Promise<string[]> {
+    const list = drafts.filter((d) => opts.includeDone || !d.done);
+    const paths: string[] = [];
+    for (const [i, d] of list.entries()) {
+      const t = await this.createStructured(
+        { title: d.title, notes: d.notes || undefined, project: opts.into ?? d.project ?? INBOX, due_date: d.due_date, due_time: d.due_time, ...(d.minutes ? { estimated_minutes: d.minutes } : {}), ...(d.urgency ? { urgency_score: d.urgency } : {}), tags: d.tags, starred: d.important, subtasks: d.steps },
+        'import',
+        'import',
+      );
+      if (!t) continue;
+      if (d.recurrence || d.done) await this.update(t.path, { ...(d.recurrence ? { recurrence: d.recurrence } : {}), ...(d.done ? { status: 'done' as const, completed_at: new Date().toISOString() } : {}) }, { skipTodayCheck: true, history: false });
+      paths.push(t.path);
+      opts.onProgress?.(i + 1, list.length);
+    }
+    return paths;
   }
 
   /** S33: apply assistant fields to an existing task. */

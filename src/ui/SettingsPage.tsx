@@ -11,6 +11,7 @@ import { useMediaQuery, useSettings } from './hooks';
 import { HabitsSettings, ResetSection, Round3Settings } from './round3';
 import { AssistantSettings } from './Assistant';
 import { HelpSection } from './Help';
+import { SpreadsheetSection } from './Spreadsheet';
 import { AppearanceSection, CalendarSection, FocusSection, KeysSection, PlatformSection, SyncSection, VoiceSection } from './SettingsPanel';
 
 const h3 = 'text-[17px] font-semibold leading-tight text-ink';
@@ -252,6 +253,7 @@ function DataSection() {
 
 type Group = { id: string; title: string; words: string; render: (rt: Runtime) => React.ReactNode };
 const GROUPS: Group[] = [
+  { id: 'help', title: 'Help & setups', words: 'help how to guide tips setups presets recommended combinations troubleshooting about privacy tour shortcuts gestures', render: () => <HelpSection /> },
   { id: 'appearance', title: 'Appearance', words: 'theme dark night light paper lines dotted plain created ago', render: () => <AppearanceSection /> },
   { id: 'ai', title: 'Sorting & AI', words: 'ai key keys provider groq openai anthropic offline sorting triage', render: () => (<><SortingSection /><KeysSection /></>) },
   { id: 'calendar', title: 'Calendar', words: 'calendar google samsung events ics feed export alert busy', render: (rt) => <CalendarSection rt={rt} /> },
@@ -264,8 +266,7 @@ const GROUPS: Group[] = [
   { id: 'voice', title: 'Voice', words: 'voice mic catchphrase wake speech', render: () => <VoiceSection /> },
   { id: 'sync', title: 'Sync & encryption', words: 'sync dropbox google drive encryption passphrase cloud', render: (rt) => <SyncSection rt={rt} /> },
   { id: 'device', title: platform === 'capacitor' ? 'Android extras' : platform === 'tauri' ? 'Windows' : 'Apps', words: 'android widget notification windows hotkey tray autostart', render: () => <PlatformSection /> },
-  { id: 'data', title: 'Data & reset', words: 'bin trash deleted tour example reset erase export clear', render: () => (<><DataSection /><ResetSection /></>) },
-  { id: 'help', title: 'Help & setups', words: 'help how to guide tips setups presets recommended combinations troubleshooting about privacy tour shortcuts gestures', render: () => <HelpSection /> },
+  { id: 'data', title: 'Import, export & reset', words: 'bin trash deleted tour example reset erase export import csv spreadsheet excel google sheets todoist ticktick asana trello move backup clear', render: () => (<><SpreadsheetSection /><DataSection /><ResetSection /></>) },
 ];
 
 export function SettingsPage({ rt, onClose, initialGroup }: { rt: Runtime; onClose: () => void; initialGroup?: string }) {

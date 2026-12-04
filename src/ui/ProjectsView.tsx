@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import { DEFAULT_META, isNoteFile, listMarkdown, listText, projectMetrics, projectsOf, sequenceOf, toNote, todayStr, type Task } from '../core';
 import { BoardView } from './BoardView';
 import { useApp } from './ctx';
+import { ExportCsvButton } from './Spreadsheet';
 import { Columns3, FileText, ICON, List, Plus } from './icons';
 import { Empty, Ring, SectionTitle, Segmented, Sheet, Toggle, btn, ghost, input, note } from './kit';
 import { SortMenu, TaskList } from './TaskList';
@@ -157,6 +158,7 @@ export function ProjectPage({ project, onClose }: { project: string; onClose: ()
             {showDone && <TaskList tasks={mine.filter((t) => t.status === 'done')} listKey={null} />}
             <div className="mt-6 flex flex-wrap gap-2 border-t border-rule pt-4">
               <ShareListButton name={project} tasks={open} />
+              <ExportCsvButton name={project} tasks={mine} />
               <SaveTemplate project={project} />
               {open.length === 0 && mine.length > 0 && (
                 <button type="button" className={ghost} onClick={() => void rt.service.archiveProject(project).then(onClose)}>
