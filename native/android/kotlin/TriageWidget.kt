@@ -26,7 +26,6 @@ import androidx.glance.appwidget.cornerRadius
 import androidx.glance.appwidget.lazy.LazyColumn
 import androidx.glance.appwidget.lazy.items
 import androidx.glance.appwidget.provideContent
-import androidx.glance.appwidget.updateAll
 import androidx.glance.background
 import androidx.glance.color.ColorProvider
 import androidx.glance.layout.Alignment
@@ -45,6 +44,13 @@ import androidx.glance.text.FontWeight
 import androidx.glance.text.Text
 import androidx.glance.text.TextStyle
 import org.json.JSONObject
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.glance.appwidget.state.updateAppWidgetState
+import androidx.glance.currentState
+import androidx.glance.state.PreferencesGlanceStateDefinition
+
+/** Bumped on every data change; reading it in composition makes a running widget session recompose. */
+val WIDGET_REV = longPreferencesKey("hacer_rev")
 
 /**
  * Home-screen widget (spec §9), Jetpack Compose Glance.
@@ -142,9 +148,22 @@ object WidgetData {
         return "Up next" to open.filter { it.due == null || it.due > today }
     }
 
+    /**
+     * Redraw both widgets. updateAll alone doesn't recompose a session that is still running (the
+     * widget looked frozen); writing a new revision into Glance state does, and update() starts one
+     * if none is running.
+     */
     suspend fun refresh(context: Context) {
-        runCatching { TriageWidget().updateAll(context) }
-        runCatching { OneThingWidget().updateAll(context) }
+        val mgr = GlanceAppWidgetManager(context)
+        val rev = System.currentTimeMillis()
+        for ((widget, cls) in listOf<Pair<GlanceAppWidget, Class<out GlanceAppWidget>>>(TriageWidget() to TriageWidget::class.java, OneThingWidget() to OneThingWidget::class.java)) {
+            for (id in runCatching { mgr.getGlanceIds(cls) }.getOrDefault(emptyList())) {
+                runCatching {
+                    updateAppWidgetState(context, id) { it[WIDGET_REV] = rev }
+                    widget.update(context, id)
+                }.onFailure { android.util.Log.e("HacerWidget", "refresh failed", it) }
+            }
+        }
     }
 }
 
@@ -153,9 +172,11 @@ private val TITLE = ActionParameters.Key<String>("title")
 
 class TriageWidget : GlanceAppWidget() {
     override val sizeMode = SizeMode.Exact
+    override val stateDefinition = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         provideContent {
+            @Suppress("UNUSED_VARIABLE") val rev = currentState(WIDGET_REV) // recompose on refresh
             val snap = WidgetData.read(context)
             GlanceTheme {
                 val size = LocalSize.current
@@ -166,8 +187,10 @@ class TriageWidget : GlanceAppWidget() {
     }
 }
 
+// Explicit (MainActivity) rather than an implicit hacer:// VIEW intent: Android 14+ refuses implicit
+// intents in a widget's mutable PendingIntents, which made taps do nothing.
 private fun open(context: Context, uri: String): Action =
-    actionStartActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)).setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
+    actionStartActivity(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
 
 @Composable
 private fun RoundButton(label: String, action: Action, filled: Boolean) {

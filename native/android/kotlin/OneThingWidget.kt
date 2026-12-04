@@ -55,24 +55,29 @@ class OneThingWidget : GlanceAppWidget() {
         fun handled(c: Context): Set<String> = WidgetData.handled(c)
     }
 
+    override val stateDefinition = androidx.glance.state.PreferencesGlanceStateDefinition
+
     override suspend fun provideGlance(context: Context, id: GlanceId) {
-        val snap = runCatching { JSONObject(WidgetData.raw(context) ?: "{}") }.getOrDefault(JSONObject())
-        val list = snap.optJSONArray("oneThing")
-        val skip = handled(context)
-        var title = "Nothing for now"
-        var detail = "Tap to add a task"
-        var path: String? = null
-        if (list != null) for (i in 0 until list.length()) {
-            val o = list.getJSONObject(i)
-            if (skip.contains(o.optString("path"))) continue
-            title = o.optString("title"); detail = o.optString("detail"); path = o.optString("path")
-            break
-        }
-        val openUri = if (path != null) "hacer://task?path=" + Uri.encode(path) else "hacer://capture?mode=text"
         provideContent {
+            // Read on every composition: WidgetData.refresh bumps REV in Glance state, which recomposes
+            // a running session. (Reading before provideContent froze the widget until Android killed it.)
+            @Suppress("UNUSED_VARIABLE") val rev = androidx.glance.currentState(WIDGET_REV)
+            val snap = runCatching { JSONObject(WidgetData.raw(context) ?: "{}") }.getOrDefault(JSONObject())
+            val list = snap.optJSONArray("oneThing")
+            val skip = handled(context)
+            var title = "Nothing for now"
+            var detail = "Tap to add a task"
+            var path: String? = null
+            if (list != null) for (i in 0 until list.length()) {
+                val o = list.getJSONObject(i)
+                if (skip.contains(o.optString("path"))) continue
+                title = o.optString("title"); detail = o.optString("detail"); path = o.optString("path")
+                break
+            }
+            val openUri = if (path != null) "hacer://task?path=" + Uri.encode(path) else "hacer://capture?mode=text"
             GlanceTheme {
                 Column(GlanceModifier.fillMaxSize().background(OPaper).cornerRadius(20.dp).padding(12.dp)) {
-                    Column(GlanceModifier.defaultWeight().fillMaxWidth().clickable(actionStartActivity(Intent(Intent.ACTION_VIEW, Uri.parse(openUri)).setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)))) {
+                    Column(GlanceModifier.defaultWeight().fillMaxWidth().clickable(actionStartActivity(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(Uri.parse(openUri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)))) {
                         Text(title, maxLines = 3, style = TextStyle(color = OInk, fontSize = 16.sp, fontWeight = FontWeight.Bold))
                         Text(detail, maxLines = 1, style = TextStyle(color = OPencil, fontSize = 12.sp))
                     }

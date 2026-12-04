@@ -62,6 +62,12 @@ class WidgetProbeActivity : Activity() {
         CoroutineScope(Dispatchers.Default).launch {
             runCatching { WidgetData.refresh(this@WidgetProbeActivity) }.onFailure { Log.e("HacerProbe", "refresh failed", it) }
             Log.i("HacerProbe", "refresh done")
+            // Then change the data while the widget session is still running: it must redraw.
+            kotlinx.coroutines.delay(8_000)
+            val raw = WidgetData.raw(this@WidgetProbeActivity) ?: ""
+            WidgetData.save(this@WidgetProbeActivity, raw.replace("Buy milk", "Updated by probe"))
+            WidgetData.refresh(this@WidgetProbeActivity)
+            Log.i("HacerProbe", "second refresh done")
         }
     }
 
