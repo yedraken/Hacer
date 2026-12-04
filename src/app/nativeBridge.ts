@@ -2,13 +2,13 @@
 import { systemNotify } from '../adapters/notify';
 import { platform } from '../adapters/platform';
 import type { SpeechSession } from '../adapters/speech';
-import { addDaysStr, isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, todayStr, topQuickWins, widgetSnapshot, type Task } from '../core';
+import { HABITS_PATH, addDaysStr, isDone, journalPath, parseHabits, parseJournal, isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, todayStr, topQuickWins, widgetSnapshot, type Task } from '../core';
 import { localDb } from '../storage/db';
 import type { Runtime } from './runtime';
 import { settings } from './settings';
 import { metasFromFiles, tasksFromFiles } from './taskService';
 
-export type CaptureRequest = { mode: 'share'; text: string } | { mode: 'voice' } | { mode: 'text' };
+export type CaptureRequest = { mode: 'share'; text: string } | { mode: 'voice' } | { mode: 'text' } | { mode: 'ramble' };
 
 async function captureAndConfirm(rt: Runtime, text: string, source: 'voice' | 'hotkey' | 'share') {
   const r = await rt.service.capture(source === 'voice' ? normalizeSpoken(text) : text, source, { snackbar: false });
@@ -87,10 +87,13 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
 
   const handleUrl = (url: string | undefined) => {
     if (url?.startsWith('hacer://focus') || url?.startsWith('hacer://digest')) return void window.dispatchEvent(new CustomEvent('open-focus'));
+    if (url?.startsWith('hacer://open?view=')) return void window.dispatchEvent(new CustomEvent('open-view', { detail: new URL(url).searchParams.get('view') }));
     if (url?.startsWith('hacer://task')) return void window.dispatchEvent(new CustomEvent('open-task', { detail: new URL(url).searchParams.get('path') }));
     if (!url?.startsWith('hacer://capture') && !url?.startsWith('smarttriage://capture')) return;
     const mode = new URL(url).searchParams.get('mode');
     if (mode === 'voice') onCapture({ mode: 'voice' });
+    if (mode === 'ramble') onCapture({ mode: 'ramble' }); // Ramble widget: talk, AI sorts it
+    if (mode === 'thought') window.dispatchEvent(new CustomEvent('quick-note')); // Ramble widget: private thought
     if (mode === 'text') onCapture({ mode: 'text' }); // widget "+" → quick-add modal
   };
   handleUrl((await App.getLaunchUrl())?.url);
@@ -144,7 +147,28 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
         .filter((t, i, all) => all.findIndex((x) => x.path === t.path) === i)
         .slice(0, 60)
         .map((t) => ({ path: t.path, title: t.title, minutes: t.estimated_minutes, project: t.project, quick: isQuickWin(t), due: t.due_date, time: t.due_time ?? null }));
-      const full = { ...snap, items, today: todayStr(), oneThing: ranked.slice(0, 5).map((t) => ({ path: t.path, title: t.title, detail: detailOf(t) })), open: open.slice(0, 300) };
+      // Progress widget: today's numbers, streak and habits.
+      const today = todayStr();
+      const doneOn = (t: Task) => (t.completed_at ? t.completed_at.slice(0, 10) : null);
+      const doneToday = tasks.filter((t) => t.status === 'done' && doneOn(t) === today);
+      const doneDays = new Set(tasks.filter((t) => t.status === 'done').map(doneOn).filter(Boolean));
+      let streak = 0;
+      for (let i = doneDays.has(today) ? 0 : 1; doneDays.has(addDaysStr(-i)); i++) streak++;
+      const plannedOpen = tasks.filter((t) => t.status !== 'done' && !!t.due_date && t.due_date <= today && !isSnoozed(t));
+      const habitsFile = files.find((f) => f.path.toLowerCase() === HABITS_PATH.toLowerCase() && !f.deleted);
+      const habits = habitsFile ? parseHabits(habitsFile.content).filter((h) => h.days.includes(new Date().getDay())) : [];
+      const jf = files.find((f) => f.path.toLowerCase() === journalPath(today).toLowerCase() && !f.deleted);
+      const log = jf ? parseJournal(jf.path, jf.content) : null;
+      const stats = {
+        doneToday: doneToday.length,
+        planned: doneToday.length + plannedOpen.length,
+        minutesDone: doneToday.reduce((n, t) => n + t.estimated_minutes, 0),
+        minutesLeft: plannedOpen.reduce((n, t) => n + t.estimated_minutes, 0),
+        streak,
+        habits: habits.slice(0, 6).map((h) => ({ icon: h.icon, name: h.name, done: isDone(h, log?.habits[h.id]) })),
+        inbox: tasks.filter((t) => t.status !== 'done' && t.project === 'Inbox' && !t.due_date).length,
+      };
+      const full = { ...snap, items, stats, today: todayStr(), oneThing: ranked.slice(0, 5).map((t) => ({ path: t.path, title: t.title, detail: detailOf(t) })), open: open.slice(0, 300) };
       void TriageNative.updateWidget({ json: JSON.stringify(full) }).catch(() => {});
     }, 500);
   });

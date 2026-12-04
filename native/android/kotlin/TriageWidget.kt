@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.DpSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
@@ -63,14 +64,14 @@ val WIDGET_REV = longPreferencesKey("hacer_rev")
  */
 
 // Notebook palette, day / night.
-private val Paper = ColorProvider(day = Color(0xFFFBFAF6), night = Color(0xFF111923))
-private val Card = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF16202C))
-private val Ink = ColorProvider(day = Color(0xFF1B2A4A), night = Color(0xFFECE7DA))
-private val Pencil = ColorProvider(day = Color(0xFF5F6673), night = Color(0xFF9EA6B2))
-private val Red = ColorProvider(day = Color(0xFFB3261E), night = Color(0xFFFF8A80))
-private val Highlight = ColorProvider(day = Color(0xFFB9F27C), night = Color(0xFF7EE05A))
-private val HighlightInk = ColorProvider(day = Color(0xFF17330A), night = Color(0xFF0B2104))
-private val Rule = ColorProvider(day = Color(0xFFDBE5F2), night = Color(0xFF1D2A39))
+internal val Paper = ColorProvider(day = Color(0xFFFBFAF6), night = Color(0xFF111923))
+internal val Card = ColorProvider(day = Color(0xFFFFFFFF), night = Color(0xFF16202C))
+internal val Ink = ColorProvider(day = Color(0xFF1B2A4A), night = Color(0xFFECE7DA))
+internal val Pencil = ColorProvider(day = Color(0xFF5F6673), night = Color(0xFF9EA6B2))
+internal val Red = ColorProvider(day = Color(0xFFB3261E), night = Color(0xFFFF8A80))
+internal val Highlight = ColorProvider(day = Color(0xFFB9F27C), night = Color(0xFF7EE05A))
+internal val HighlightInk = ColorProvider(day = Color(0xFF17330A), night = Color(0xFF0B2104))
+internal val Rule = ColorProvider(day = Color(0xFFDBE5F2), night = Color(0xFF1D2A39))
 
 data class WItem(val path: String, val title: String, val minutes: Int, val project: String, val quick: Boolean, val due: String?, val time: String?)
 data class WProject(val name: String, val open: Int, val sequential: Boolean)
@@ -156,7 +157,7 @@ object WidgetData {
     suspend fun refresh(context: Context) {
         val mgr = GlanceAppWidgetManager(context)
         val rev = System.currentTimeMillis()
-        for ((widget, cls) in listOf<Pair<GlanceAppWidget, Class<out GlanceAppWidget>>>(TriageWidget() to TriageWidget::class.java, OneThingWidget() to OneThingWidget::class.java)) {
+        for ((widget, cls) in ALL_WIDGETS()) {
             for (id in runCatching { mgr.getGlanceIds(cls) }.getOrDefault(emptyList())) {
                 runCatching {
                     updateAppWidgetState(context, id) { it[WIDGET_REV] = rev }
@@ -171,7 +172,11 @@ private val PATH = ActionParameters.Key<String>("path")
 private val TITLE = ActionParameters.Key<String>("title")
 
 class TriageWidget : GlanceAppWidget() {
-    override val sizeMode = SizeMode.Exact
+    // Responsive, not Exact: on the CI emulator an Exact-size widget never recomposed after a state
+    // change (The One Thing, single-size, did), which is the "doesn't update / taps do nothing" bug.
+    override val sizeMode = SizeMode.Responsive(
+        setOf(DpSize(180.dp, 110.dp), DpSize(250.dp, 110.dp), DpSize(250.dp, 180.dp), DpSize(250.dp, 260.dp), DpSize(250.dp, 360.dp), DpSize(420.dp, 280.dp), DpSize(560.dp, 400.dp)),
+    )
     override val stateDefinition = PreferencesGlanceStateDefinition
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
@@ -189,11 +194,11 @@ class TriageWidget : GlanceAppWidget() {
 
 // Explicit (MainActivity) rather than an implicit hacer:// VIEW intent: Android 14+ refuses implicit
 // intents in a widget's mutable PendingIntents, which made taps do nothing.
-private fun open(context: Context, uri: String): Action =
+internal fun open(context: Context, uri: String): Action =
     actionStartActivity(Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(Uri.parse(uri)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP))
 
 @Composable
-private fun RoundButton(label: String, action: Action, filled: Boolean) {
+internal fun RoundButton(label: String, action: Action, filled: Boolean) {
     Box(
         GlanceModifier.size(40.dp).cornerRadius(20.dp).background(if (filled) Ink else Rule).clickable(action),
         contentAlignment = Alignment.Center,
@@ -215,7 +220,7 @@ private fun Header(context: Context, title: String, count: Int) {
 }
 
 @Composable
-private fun UndoLine(context: Context) {
+internal fun UndoLine(context: Context) {
     val last = WidgetData.last(context) ?: return
     val (type, _, title) = last
     Row(GlanceModifier.fillMaxWidth().height(30.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -225,7 +230,7 @@ private fun UndoLine(context: Context) {
 }
 
 @Composable
-private fun TaskLine(context: Context, item: WItem) {
+internal fun TaskLine(context: Context, item: WItem) {
     val today = Alarms.today()
     val overdue = item.due != null && item.due < today
     val meta = listOfNotNull(
@@ -345,8 +350,18 @@ class TriageWidgetReceiver : GlanceAppWidgetReceiver() {
     override val glanceAppWidget: GlanceAppWidget = TriageWidget()
 }
 
+/** Every widget kind, for refresh and hasWidgets. */
+fun ALL_WIDGETS(): List<Pair<GlanceAppWidget, Class<out GlanceAppWidget>>> = listOf(
+    TriageWidget() to TriageWidget::class.java,
+    OneThingWidget() to OneThingWidget::class.java,
+    TaskListWidget() to TaskListWidget::class.java,
+    ProgressWidget() to ProgressWidget::class.java,
+    QuickAddWidget() to QuickAddWidget::class.java,
+    RambleWidget() to RambleWidget::class.java,
+)
+
 /** Used by the plugin: is any widget placed? (Skip work when not.) */
 suspend fun hasWidgets(context: Context): Boolean {
     val m = GlanceAppWidgetManager(context)
-    return m.getGlanceIds(TriageWidget::class.java).isNotEmpty() || m.getGlanceIds(OneThingWidget::class.java).isNotEmpty()
+    return ALL_WIDGETS().any { (_, cls) -> runCatching { m.getGlanceIds(cls).isNotEmpty() }.getOrDefault(false) }
 }

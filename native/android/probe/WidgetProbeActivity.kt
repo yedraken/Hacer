@@ -30,6 +30,7 @@ class WidgetProbeActivity : Activity() {
                        {"path":"/Projects/Work/Report.md","title":"Write the quarterly report","minutes":60,"project":"Work","quick":false,"due":"$today","time":null},
                        {"path":"/Inbox/Milk.md","title":"Buy milk","minutes":5,"project":"Inbox","quick":true,"due":null,"time":null}],
               "projects":[{"name":"Work","open":4,"flow":"parallel"}],
+              "stats":{"doneToday":2,"planned":5,"minutesDone":75,"minutesLeft":90,"streak":4,"inbox":3,"habits":[{"icon":"💧","name":"Water","done":true},{"icon":"🏃","name":"Run","done":false}]},
               "oneThing":[{"path":"/Inbox/Call Ana.md","title":"Call Ana about the venue","minutes":15,"time":"10:00"}]}""",
         )
         host = AppWidgetHost(this, 4711)
@@ -39,7 +40,11 @@ class WidgetProbeActivity : Activity() {
         setContentView(ScrollView(this).apply { addView(root) })
         val mine = mgr.installedProviders.filter { it.provider.packageName == packageName }
         Log.i("HacerProbe", "providers: " + mine.joinToString { it.provider.className })
-        for (cls in listOf(TriageWidgetReceiver::class.java, OneThingWidgetReceiver::class.java)) {
+        val set = intent.getIntExtra("set", 1)
+        val kinds: List<Pair<Class<*>, Int>> =
+            if (set == 1) listOf(TriageWidgetReceiver::class.java to 300, OneThingWidgetReceiver::class.java to 300)
+            else listOf(QuickAddWidgetReceiver::class.java to 80, TaskListWidgetReceiver::class.java to 300, ProgressWidgetReceiver::class.java to 170, RambleWidgetReceiver::class.java to 120)
+        for ((cls, heightDp) in kinds) {
             val cn = ComponentName(this, cls)
             val info = mine.find { it.provider == cn }
             if (info == null) {
@@ -52,12 +57,16 @@ class WidgetProbeActivity : Activity() {
             val view = host.createView(this, id, info)
             val opts = Bundle().apply {
                 putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 320)
-                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 260)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, heightDp - 20)
                 putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 320)
-                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 260)
+                putInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, heightDp - 20)
             }
             mgr.updateAppWidgetOptions(id, opts)
-            root.addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (300 * resources.displayMetrics.density).toInt()))
+            root.addView(view, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (heightDp * resources.displayMetrics.density).toInt()))
+        }
+        if (set != 1) {
+            CoroutineScope(Dispatchers.Default).launch { WidgetData.refresh(this@WidgetProbeActivity) }
+            return
         }
         CoroutineScope(Dispatchers.Default).launch {
             runCatching { WidgetData.refresh(this@WidgetProbeActivity) }.onFailure { Log.e("HacerProbe", "refresh failed", it) }
@@ -65,7 +74,7 @@ class WidgetProbeActivity : Activity() {
             // Then change the data while the widget session is still running: it must redraw.
             kotlinx.coroutines.delay(8_000)
             val raw = WidgetData.raw(this@WidgetProbeActivity) ?: ""
-            WidgetData.save(this@WidgetProbeActivity, raw.replace("Buy milk", "Updated by probe"))
+            WidgetData.save(this@WidgetProbeActivity, raw.replace("Write the quarterly report", "Updated by probe"))
             WidgetData.refresh(this@WidgetProbeActivity)
             Log.i("HacerProbe", "second refresh done")
         }

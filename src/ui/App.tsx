@@ -129,6 +129,10 @@ export function App() {
       on('new-task', () => setAdding({})),
       on('open-assistant', () => setAssistantOpen('chat')),
       on('quick-note', () => setQuickNote({ path: null })),
+      on('open-view', (e) => {
+        const v = (e as CustomEvent<string>).detail;
+        if (v === 'today' || v === 'inbox' || v === 'calendar' || v === 'projects' || v === 'review') setTab(v);
+      }),
       on('import-rows', (e) => setImporting((e as CustomEvent<{ name: string; rows: string[][] }>).detail)),
       on('voice-transcript', (e) => void assistant.addVoice((e as CustomEvent<string>).detail)),
       on('keydown', (e) => {

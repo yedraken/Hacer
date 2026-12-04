@@ -37,6 +37,13 @@ if [ -n "$P" ]; then
   echo "$TOP" | grep -q "MainActivity" && echo "TAP_OPEN_OK" || { echo "WIDGET_FAILED: + did not open the app"; FAIL=1; }
 fi
 
+# The other four widgets.
+adb shell am start -W -n app.hacer/.WidgetProbeActivity --ei set 2
+sleep 15
+UI3=$(ui); echo "===== add / list / progress / ramble ====="; texts "$UI3"
+if echo "$UI3" | grep -qiE "Can.t load widget|Problem loading widget"; then echo "WIDGET_FAILED: a widget shows an error"; FAIL=1; fi
+for want in "+ Task" "Tasks" "2 of 5" "Ramble"; do echo "$UI3" | grep -qF "$want" || { echo "WIDGET_FAILED: missing \"$want\""; FAIL=1; }; done
+
 echo "===== logcat ====="
 adb logcat -d | grep -E "HacerProbe|HacerWidget|AppWidgetHostView|Glance|AndroidRuntime|FATAL|PendingIntent" | head -120
 [ $FAIL = 0 ] && echo "WIDGETS_OK"

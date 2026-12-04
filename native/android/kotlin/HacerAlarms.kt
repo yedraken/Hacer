@@ -177,6 +177,13 @@ object CommandQueue {
         return (0 until q.length()).map { q.getJSONObject(it).optString("path") }.toSet()
     }
 
+    /** Command types still waiting (e.g. widget ticks, counted by the Progress widget). */
+    @Synchronized
+    fun pendingTypes(c: Context): List<String> {
+        val q = runCatching { JSONArray(c.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("q", "[]")) }.getOrDefault(JSONArray())
+        return (0 until q.length()).map { q.getJSONObject(it).optString("type") }
+    }
+
     /** Undo before the app ran: drop the queued command. True if one was removed. */
     @Synchronized
     fun removePending(c: Context, type: String, path: String): Boolean {

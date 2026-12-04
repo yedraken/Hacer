@@ -92,6 +92,17 @@ if (!strings.includes('one_thing_description')) {
   strings = strings.replace('</resources>', '    <string name="one_thing_description">Your one next task, with a Done button</string>\n</resources>');
   writeFileSync(stringsPath, strings);
 }
+for (const [k, v] of [
+  ['quick_add_widget_info_description', 'Add a task: type it or say it'],
+  ['task_list_widget_info_description', 'All your open tasks, scrollable, with ticks'],
+  ['progress_widget_info_description', 'Done today, hours, streak and habits'],
+  ['ramble_widget_info_description', 'Ramble and let AI sort it, or jot a private thought'],
+]) {
+  if (!strings.includes(k)) {
+    strings = strings.replace('</resources>', `    <string name="${k}">${v}</string>\n</resources>`);
+    writeFileSync(stringsPath, strings);
+  }
+}
 if (!strings.includes('widget_description')) {
   strings = strings.replace('</resources>', '    <string name="widget_description">Your next tasks, and a + to add one</string>\n</resources>');
   writeFileSync(stringsPath, strings);
@@ -162,7 +173,7 @@ addOnce(
             <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Persistent quick-capture notification with an inline text field" />
         </service>
         <receiver android:name=".QuickCaptureReceiver" android:exported="false" />
-        <receiver android:name=".TriageWidgetReceiver" android:exported="true" android:label="Hacer">
+        <receiver android:name=".TriageWidgetReceiver" android:exported="true" android:label="Hacer: Today">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -186,7 +197,7 @@ addOnce(
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
-        <receiver android:name=".OneThingWidgetReceiver" android:exported="true" android:label="The One Thing">
+        <receiver android:name=".OneThingWidgetReceiver" android:exported="true" android:label="Hacer: The One Thing">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
@@ -194,6 +205,18 @@ addOnce(
         </receiver>
     `,
 );
+
+const widgetReceiver = (cls, label, info) => `    <receiver android:name=".${cls}" android:exported="true" android:label="${label}">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/${info}" />
+        </receiver>
+    `;
+addOnce('QuickAddWidgetReceiver', '</application>', widgetReceiver('QuickAddWidgetReceiver', 'Hacer: Add task', 'quick_add_widget_info'));
+addOnce('TaskListWidgetReceiver', '</application>', widgetReceiver('TaskListWidgetReceiver', 'Hacer: Task list', 'task_list_widget_info'));
+addOnce('ProgressWidgetReceiver', '</application>', widgetReceiver('ProgressWidgetReceiver', 'Hacer: Progress', 'progress_widget_info'));
+addOnce('RambleWidgetReceiver', '</application>', widgetReceiver('RambleWidgetReceiver', 'Hacer: Ramble', 'ramble_widget_info'));
 
 addOnce(
   'WakeWordService',
