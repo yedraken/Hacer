@@ -1,4 +1,5 @@
 // Hold-to-talk controller shared by the mic button and Space-to-talk.
+import { platform } from '../adapters/platform';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { HOLD_MAX_MS, classifyHold, isEmptyTranscript } from '../core';
 import { chooseEngine, voiceErrorMessage, type SpeechSession } from '../adapters/speech';
@@ -58,7 +59,7 @@ export function useVoice(onTranscript: (text: string) => void) {
       setState('transcribing');
       try {
         const text = await s.stop();
-        if (isEmptyTranscript(text)) showSnackbar({ key: 'voice', message: "Didn't catch that" });
+        if (isEmptyTranscript(text)) showSnackbar({ key: 'voice', message: platform === 'tauri' ? "Didn't catch that. Settings → Voice → Test the microphone shows why." : "Didn't catch that" });
         else onTranscript(text.trim());
       } catch (e) {
         showSnackbar({ key: 'voice', message: voiceErrorMessage(e) });

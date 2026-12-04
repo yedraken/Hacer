@@ -370,6 +370,7 @@ pub fn run() {
             voice::native_record_start,
             voice::native_record_stop,
             voice::native_record_stop_text,
+            voice::voice_check,
             voice::native_record_take_wav,
             voice::native_record_cancel,
             wake::wake_start,

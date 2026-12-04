@@ -125,13 +125,35 @@ pub fn wake_stop(app: AppHandle) {
     }
 }
 
+/// The speech model, loaded once (loading it takes a second or two).
+static MODEL: std::sync::OnceLock<Option<Model>> = std::sync::OnceLock::new();
+
+pub fn model_path(app: &AppHandle) -> Result<std::path::PathBuf, String> {
+    Ok(app.path().resource_dir().map_err(|e| e.to_string())?.join("resources").join("vosk-model"))
+}
+
+fn model(app: &AppHandle) -> Option<&'static Model> {
+    MODEL
+        .get_or_init(|| model_path(app).ok().and_then(|p| Model::new(p.to_string_lossy())))
+        .as_ref()
+}
+
 /// Hold-to-talk on this PC: the whole recording through the full Vosk model. Offline, no key needed.
+/// Vosk ends an utterance at every pause; each finished part has to be collected as it happens,
+/// otherwise only the words after the last pause come back (often nothing: "Didn't catch that").
 pub fn transcribe(app: &AppHandle, pcm: &[i16]) -> Result<String, String> {
-    let model_dir = app.path().resource_dir().map_err(|e| e.to_string())?.join("resources").join("vosk-model");
-    let model = Model::new(model_dir.to_string_lossy()).ok_or("no-local")?;
-    let mut rec = Recognizer::new(&model, TARGET_RATE as f32).ok_or("Couldn't start speech recognition")?;
+    let model = model(app).ok_or("no-local")?;
+    let mut rec = Recognizer::new(model, TARGET_RATE as f32).ok_or("Couldn't start speech recognition")?;
+    let mut parts: Vec<String> = Vec::new();
     for chunk in pcm.chunks(8000) {
-        let _ = rec.accept_waveform(chunk);
+        if matches!(rec.accept_waveform(chunk), Ok(DecodingState::Finalized)) {
+            if let Some(r) = rec.result().single() {
+                parts.push(r.text.trim().to_string());
+            }
+        }
     }
-    Ok(rec.final_result().single().map(|r| r.text.trim().to_string()).unwrap_or_default())
+    if let Some(r) = rec.final_result().single() {
+        parts.push(r.text.trim().to_string());
+    }
+    Ok(parts.into_iter().filter(|p| !p.is_empty()).collect::<Vec<_>>().join(" "))
 }

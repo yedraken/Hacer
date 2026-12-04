@@ -75,10 +75,66 @@ pub fn native_record_stop(rec: tauri::State<'_, Recorder>) -> Result<tauri::ipc:
 
 /// Stops recording and transcribes on this PC (Vosk, offline). If this build has no speech model,
 /// fails with "no-local" and keeps the audio for `native_record_take_wav` (your speech-to-text key).
+/// Async so the window doesn't freeze while the speech model works.
 #[tauri::command]
-pub fn native_record_stop_text(app: tauri::AppHandle, rec: tauri::State<'_, Recorder>) -> Result<String, String> {
+pub async fn native_record_stop_text(app: tauri::AppHandle, rec: tauri::State<'_, Recorder>) -> Result<String, String> {
     let pcm = rec.stop_keep()?;
     local_text(&app, &pcm)
+}
+
+/// Settings → Voice → "Test the microphone": record a few seconds and report what happened.
+#[derive(serde::Serialize)]
+pub struct VoiceCheck {
+    device: String,
+    rate: u32,
+    channels: u16,
+    format: String,
+    seconds: f32,
+    peak: f32,
+    model: bool,
+    text: Option<String>,
+    error: Option<String>,
+}
+
+#[tauri::command]
+pub async fn voice_check(app: tauri::AppHandle, seconds: u64) -> VoiceCheck {
+    let host = cpal::default_host();
+    let mut out = VoiceCheck { device: String::new(), rate: 0, channels: 0, format: String::new(), seconds: 0.0, peak: 0.0, model: false, text: None, error: None };
+    match host.default_input_device() {
+        None => out.error = Some("No microphone found".into()),
+        Some(d) => {
+            out.device = d.name().unwrap_or_default();
+            if let Ok(c) = d.default_input_config() {
+                out.rate = c.sample_rate().0;
+                out.channels = c.channels();
+                out.format = format!("{:?}", c.sample_format());
+            }
+        }
+    }
+    if out.error.is_none() {
+        let (tx, rx) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(seconds.clamp(1, 10)));
+            let _ = tx.send(());
+        });
+        match capture_until(rx, Duration::from_secs(12)) {
+            Err(e) => out.error = Some(e),
+            Ok((samples, rate)) => {
+                out.seconds = samples.len() as f32 / rate.max(1) as f32;
+                out.peak = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+                let pcm = resample(&samples, rate, TARGET_RATE);
+                match local_text(&app, &pcm) {
+                    Ok(t) => {
+                        out.model = true;
+                        out.text = Some(t);
+                    }
+                    Err(e) if e == "no-local" => out.model = false,
+                    Err(e) => out.error = Some(e),
+                }
+            }
+        }
+    }
+    out
 }
 
 #[cfg(feature = "wake")]

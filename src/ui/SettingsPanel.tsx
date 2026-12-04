@@ -9,6 +9,7 @@ import { cloudApps, dropboxAppKey, setCloudApps } from '../config';
 import { finishDropboxCode, prefersCodeSignIn, startDropboxCode } from '../sync/dropboxAuth';
 import { switchCloud } from '../app/runtime';
 import { GitHubConnect, SyncStatusPanel } from './SyncExtras';
+import { VoiceCheck } from './VoiceCheck';
 import { DROPS, FOCUS_LIMITS } from '../core';
 import { ICS_TARGET, listCalendars } from '../app/calendarSync';
 import { Toggle, btn, ghost, input, note, section } from './kit';
@@ -210,6 +211,7 @@ export function VoiceSection() {
   return (
     <div className={section}>
       <h3 className={h3}>Voice & catchphrase</h3>
+      {platform === 'tauri' && <VoiceCheck />}
       <p className={note}>Hold the mic (or Space on an empty line) and talk. Or turn on a catchphrase and just say it, followed by your task: “{s.wake.phrase}, create a budget due tomorrow hashtag finance”.</p>
       <Toggle on={s.wake.enabled} onChange={(v) => set({ enabled: v && !problem })} label="Listen for a catchphrase" />
       <label className={note}>
