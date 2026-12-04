@@ -268,9 +268,9 @@ const GROUPS: Group[] = [
   { id: 'help', title: 'Help & setups', words: 'help how to guide tips setups presets recommended combinations troubleshooting about privacy tour shortcuts gestures', render: () => <HelpSection /> },
 ];
 
-export function SettingsPage({ rt, onClose }: { rt: Runtime; onClose: () => void }) {
+export function SettingsPage({ rt, onClose, initialGroup }: { rt: Runtime; onClose: () => void; initialGroup?: string }) {
   const wide = useMediaQuery('(min-width: 768px)');
-  const [group, setGroup] = useState<string | null>(wide ? 'appearance' : null);
+  const [group, setGroup] = useState<string | null>(initialGroup ?? (wide ? 'appearance' : null));
   const [q, setQ] = useState('');
   const shown = GROUPS.filter((g) => !q || `${g.title} ${g.words}`.toLowerCase().includes(q.toLowerCase()));
   const current = GROUPS.find((g) => g.id === group);

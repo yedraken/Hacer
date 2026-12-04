@@ -26,3 +26,5 @@ export * from './yamlBlocks';
 export { addDays, at, day0, daysBetween, hhmm, parseYmd } from './dates';
 export * from './assistant';
 export * from './privateNotes';
+export * from './insights';
+export * from './search';

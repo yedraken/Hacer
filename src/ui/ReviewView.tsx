@@ -8,6 +8,7 @@ import { useApp } from './ctx';
 import { Empty, SectionTitle, Sheet, btn, chip, ghost, input, note } from './kit';
 import { TaskList } from './TaskList';
 import { HabitsOverview } from './round3';
+import { Insights } from './Insights';
 
 export function ReviewView() {
   const { tasks, logs } = useApp();
@@ -47,6 +48,7 @@ export function ReviewView() {
       <button type="button" className={`${btn} mt-4 w-full`} onClick={() => setGuided(true)} data-testid="start-review">
         Start weekly review · about 5 min
       </button>
+      <Insights />
       <HabitsOverview />
       <Someday />
       <DidntHappen />

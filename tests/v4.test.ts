@@ -12,6 +12,12 @@ import {
   openNote,
   parseAssistantReply,
   parseQuickAdd,
+  buildIndex,
+  quickFind,
+  doneByDay,
+  byProject,
+  rhythm,
+  addedVsDone,
   parseTaskFile,
   rewrapVault,
   sealNote,
@@ -94,5 +100,37 @@ describe('quick-add fixes (round 4)', () => {
   it('evening plans are pm', () => {
     expect(parseQuickAdd('dinner at 8', now).time).toBe('20:00');
     expect(parseQuickAdd('run at 8', now).time).toBe('08:00');
+  });
+});
+
+describe('insights', () => {
+  const now = new Date('2026-12-04T12:00');
+  const mk = (id: string, done: string | null, project = 'Inbox', min = 30) => ({ ...parseTaskFile(`/Inbox/${id}.md`, '', () => id), id, title: id, project, estimated_minutes: min as 30, status: done ? ('done' as const) : ('todo' as const), completed_at: done, notes: '', subtasks: [] });
+  const tasks = [mk('a', '2026-12-04T10:15:00'), mk('b', '2026-12-03T10:40:00', 'Work', 60), mk('c', null), mk('d', '2026-11-01T09:00:00')];
+  const logs = new Map([['c', [{ t: new Date('2026-12-02T09:00').getTime(), type: 'created' as const }]]]);
+  it('counts per day, project and hour', () => {
+    const d = doneByDay(tasks, logs, 7, now);
+    expect(d.map((x) => x.done)).toEqual([0, 0, 0, 0, 0, 1, 1]);
+    expect(byProject(tasks, logs, 7, now)[0]).toMatchObject({ name: 'Work', minutes: 60 });
+    expect(rhythm(tasks, logs, 7, now).hours[10]).toBe(2);
+    const w = addedVsDone(tasks, logs, 2, now);
+    expect(w[1]).toMatchObject({ added: 1, done: 2 });
+  });
+});
+
+describe('quick find', () => {
+  const mk = (id: string, title: string, tags: string[], extra: Partial<Record<string, unknown>> = {}) => ({ ...parseTaskFile(`/Inbox/${id}.md`, '', () => id), id, title, tags, notes: '', subtasks: [], ...extra }) as ReturnType<typeof parseTaskFile>;
+  const ix = buildIndex([mk('1', 'Buy milk', ['errands']), mk('2', 'Call Kate about the café', ['@kate']), mk('3', 'Plan trip', [], { subtasks: [{ text: 'book the café table', done: false }] }), mk('4', 'Old errand', ['errands'], { status: 'done' })]);
+  it('finds by word prefix, accents and steps', () => {
+    expect(quickFind(ix, 'cafe').open.map((h) => h.task.id)).toEqual(['2', '3']);
+    expect(quickFind(ix, 'cafe').open[1].snippet).toContain('Step');
+    expect(quickFind(ix, 'bu mi').open[0].task.id).toBe('1');
+  });
+  it('detects tags and filters app-wide', () => {
+    expect(quickFind(ix, '#err').tags[0]).toMatchObject({ tag: 'errands', count: 1 });
+    expect(quickFind(ix, '@ka').tags[0].tag).toBe('@kate');
+    const r = quickFind(ix, '', { tag: 'errands' });
+    expect(r.open.map((h) => h.task.id)).toEqual(['1']);
+    expect(r.done.map((h) => h.task.id)).toEqual(['4']);
   });
 });

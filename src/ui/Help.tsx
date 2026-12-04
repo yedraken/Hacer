@@ -125,6 +125,7 @@ export function HelpSection() {
             <li>Hold (or right-click) a task’s box: status wheel, e.g. “Left voicemail”.</li>
             <li>Hold +: start talking. Hold a habit: see it in full.</li>
             <li>Pen button (or <K>Alt</K> + <K>N</K>): a private, encrypted note that never becomes a task.</li>
+            <li>Search (🔍, or <K>Ctrl</K> + <K>K</K>): finds tasks, steps, notes and projects as you type. Start with # or @ to filter everything by a tag or a person. On a computer, just start typing anywhere.</li>
             {desk && (
               <li>
                 <K>N</K> new task · <K>Ctrl</K> + <K>/</K> assistant · <K>Ctrl</K> + <K>Shift</K> + <K>Space</K> quick add from anywhere in Windows.

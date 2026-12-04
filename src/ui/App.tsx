@@ -16,7 +16,7 @@ import { CaptureSheet } from './CaptureSheet';
 import { Ctx, type AppCtx } from './ctx';
 import { FocusOverlay, ZenOverlay } from './FocusMode';
 import { useCaptures, useConfiguredProviders, useMediaQuery, useRuntime, useSettings, useSyncStatus, useTheme } from './hooks';
-import { BarChart3, CalendarDays, Cloud, CloudOff, Ear, FolderKanban, ICON, Inbox, Loader2, Lock, PenLine, Plus, Settings, Sparkles, Sun } from './icons';
+import { BarChart3, CalendarDays, Cloud, CloudOff, Ear, FolderKanban, ICON, Inbox, Loader2, Lock, PenLine, Plus, Search, Settings, Sparkles, Sun } from './icons';
 import { InboxView } from './InboxView';
 import { NoteEditor } from './NoteEditor';
 import { ProjectPage, ProjectsView } from './ProjectsView';
@@ -29,6 +29,7 @@ import { TodayView } from './TodayView';
 import { Tour } from './Tour';
 import { AssistantPanel, VoiceNoteSheet } from './Assistant';
 import { PrivateNotesPage, QuickNote } from './PrivateNotes';
+import { QuickFind } from './QuickFind';
 import { assistant } from '../app/assistant';
 import { privateNotes } from '../app/privateNotes';
 import { useWake } from './useWake';
@@ -90,6 +91,8 @@ export function App() {
   const [voiceNote, setVoiceNote] = useState<string | null>(null);
   const [quickNote, setQuickNote] = useState<null | { path: string | null }>(null);
   const [privateOpen, setPrivateOpen] = useState(false);
+  const [find, setFind] = useState<string | null>(null);
+  const [settingsGroup, setSettingsGroup] = useState<string | undefined>(undefined);
   const metas = useMemo(() => (files ? metasFromFiles(files) : {}), [files]);
   const logs = useMemo(() => (files ? logsFromFiles(files) : new Map()), [files]);
   const locked = useMemo(() => new Set([...lockedTasks(tasks, metas), ...blockedPaths(allTasks)]), [tasks, allTasks, metas]);
@@ -130,6 +133,20 @@ export function App() {
         if (k.key === '/' && (k.ctrlKey || k.metaKey)) {
           k.preventDefault();
           setAssistantOpen((o) => (o ? null : 'chat'));
+          return;
+        }
+        // Quick Find: Ctrl+K / Ctrl+F, or "/" — and on a keyboard, just start typing.
+        const typing = (k.target as HTMLElement).closest('input,textarea,select,[contenteditable=true]');
+        const overlay = document.querySelector('dialog[open],[role=dialog]');
+        if ((k.ctrlKey || k.metaKey) && !k.altKey && (k.key === 'k' || k.key === 'K' || k.key === 'f' || k.key === 'F')) {
+          if (overlay && !(overlay as HTMLElement).dataset.testid?.startsWith('quick-find')) return;
+          k.preventDefault();
+          setFind((f) => (f === null ? '' : f));
+          return;
+        }
+        if (!typing && !overlay && !k.ctrlKey && !k.metaKey && !k.altKey && k.key.length === 1 && k.key !== 'n' && k.key !== 'N' && k.key !== ' ' && matchMedia('(pointer: fine)').matches) {
+          k.preventDefault();
+          setFind(k.key === '/' ? '' : k.key);
           return;
         }
         if (k.altKey && !k.ctrlKey && (k.key === 'n' || k.key === 'N' || k.code === 'KeyN')) {
@@ -254,6 +271,9 @@ export function App() {
               <button type="button" className="flex min-h-11 items-center gap-2 rounded-lg bg-ink px-3 text-[15px] font-medium text-paper shadow-sm" onClick={() => setAdding({})} data-testid="add-task">
                 <Plus {...ICON} size={18} /> New task <kbd className="ml-auto rounded border border-paper/30 px-1.5 text-[11px] opacity-80">N</kbd>
               </button>
+              <button type="button" className="flex min-h-11 items-center gap-2 rounded-lg border border-rule bg-card px-3 text-[15px] text-pencil hover:border-ink" onClick={() => setFind('')} data-testid="open-find">
+                <Search {...ICON} size={18} /> Search <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px]">Ctrl K</kbd>
+              </button>
               {nav}
               <div className="flex flex-col">
                 <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setAssistantOpen('chat')} data-testid="open-assistant">
@@ -318,6 +338,9 @@ export function App() {
                   {sync === 'syncing' ? <Loader2 {...ICON} className="animate-spin" /> : sync === 'idle' ? <Cloud {...ICON} /> : sync === 'locked' ? <Lock {...ICON} /> : <CloudOff {...ICON} />}
                 </button>
               )}
+              <button type="button" aria-label="Search" data-testid="open-find" className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2" onClick={() => setFind('')}>
+                <Search {...ICON} />
+              </button>
               <button type="button" aria-label="Assistant" data-testid="open-assistant" className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2" onClick={() => setAssistantOpen('chat')}>
                 <Sparkles {...ICON} />
               </button>
@@ -390,7 +413,15 @@ export function App() {
           />
         )}
         {rollover && <RolloverSheet paths={rollover} onClose={() => setRollover(null)} />}
-        {showSettings && <SettingsPage rt={rt} onClose={() => setShowSettings(false)} />}
+        {showSettings && <SettingsPage rt={rt} initialGroup={settingsGroup} onClose={() => (setShowSettings(false), setSettingsGroup(undefined))} />}
+        {find !== null && (
+          <QuickFind
+            initial={find}
+            onClose={() => setFind(null)}
+            onTab={(t) => setTab(t)}
+            onSettings={(g) => (setSettingsGroup(g), setShowSettings(true))}
+          />
+        )}
         {tour && <Tour onClose={() => (setTour(false), void settings.update({ tourDone: true }))} onAdd={() => setAdding({})} onTab={setTab} />}
       </div>
     </Ctx.Provider>

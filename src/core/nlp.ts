@@ -286,6 +286,8 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
   // @people: tag "@dave", keep the name in the title as "Dave"
   s = s.replace(/(\s)@([\p{L}\p{N}_.-]+)/gu, (_, sp: string, name: string) => {
     tags.push(`@${name.toLowerCase()}`);
+    // "Call Kate about it @kate": the name is already there, so don't say it twice.
+    if (new RegExp(`(^|\\s)${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(\\s|$)`, 'iu').test(s.replace(`@${name}`, ''))) return sp;
     return sp + name[0].toUpperCase() + name.slice(1);
   });
   // +Project or +Project/Sub
