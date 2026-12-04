@@ -261,3 +261,86 @@ fn encode_wav(samples: &[f32], rate: u32) -> Result<Vec<u8>, String> {
     }
     Ok(cursor.into_inner())
 }
+
+// ---------- Handy (handy.computer): offline Parakeet/Whisper, driven from Hacer's mic button ----------
+// Hacer runs `handy --toggle-transcription` to start and stop Handy's recording. Handy then pastes the
+// text into the focused window (Hacer), and the web side catches that paste. Nothing goes online.
+
+fn handy_candidates(custom: Option<String>) -> Vec<std::path::PathBuf> {
+    let mut out = Vec::new();
+    if let Some(c) = custom.filter(|c| !c.trim().is_empty()) {
+        out.push(std::path::PathBuf::from(c.trim().trim_matches('"')));
+    }
+    for (var, rel) in [
+        ("LOCALAPPDATA", "Handy\\handy.exe"),
+        ("LOCALAPPDATA", "Programs\\Handy\\handy.exe"),
+        ("ProgramFiles", "Handy\\handy.exe"),
+        ("ProgramFiles(x86)", "Handy\\handy.exe"),
+        ("LOCALAPPDATA", "Microsoft\\WinGet\\Links\\handy.exe"),
+    ] {
+        if let Ok(base) = std::env::var(var) {
+            out.push(std::path::Path::new(&base).join(rel));
+        }
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            out.push(dir.join("handy.exe"));
+        }
+    }
+    out
+}
+
+fn find_handy(custom: Option<String>) -> Option<std::path::PathBuf> {
+    handy_candidates(custom).into_iter().find(|p| p.is_file())
+}
+
+fn quiet(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+#[cfg(windows)]
+fn handy_running() -> bool {
+    let mut cmd = std::process::Command::new("tasklist");
+    cmd.args(["/FI", "IMAGENAME eq handy.exe", "/NH"]);
+    quiet(&mut cmd).output().map(|o| String::from_utf8_lossy(&o.stdout).to_lowercase().contains("handy.exe")).unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+fn handy_running() -> bool {
+    true
+}
+
+/// Where Handy is installed, if it is (Settings shows this).
+#[tauri::command]
+pub fn handy_find(custom: Option<String>) -> Option<String> {
+    find_handy(custom).map(|p| p.display().to_string())
+}
+
+/// Start or stop Handy's recording. Starts Handy first (hidden) if it isn't running.
+#[tauri::command]
+pub async fn handy_toggle(custom: Option<String>) -> Result<(), String> {
+    let exe = find_handy(custom).ok_or("handy-missing")?;
+    if !handy_running() {
+        quiet(&mut std::process::Command::new(&exe)).arg("--start-hidden").spawn().map_err(|e| format!("Couldn't start Handy: {e}"))?;
+        // Give it a moment to load its model and listen for commands.
+        std::thread::sleep(Duration::from_millis(2500));
+    }
+    let status = quiet(&mut std::process::Command::new(&exe)).arg("--toggle-transcription").status().map_err(|e| format!("Couldn't reach Handy: {e}"))?;
+    if !status.success() {
+        return Err("Handy didn't accept the command. Update Handy to the latest version.".into());
+    }
+    Ok(())
+}
+
+/// Stop Handy without transcribing (the mic was cancelled in Hacer).
+#[tauri::command]
+pub fn handy_cancel(custom: Option<String>) {
+    if let Some(exe) = find_handy(custom) {
+        let _ = quiet(&mut std::process::Command::new(exe)).arg("--cancel").spawn();
+    }
+}

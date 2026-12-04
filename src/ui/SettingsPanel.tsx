@@ -12,7 +12,7 @@ import { GitHubConnect, SyncStatusPanel } from './SyncExtras';
 import { VoiceCheck } from './VoiceCheck';
 import { DROPS, FOCUS_LIMITS } from '../core';
 import { ICS_TARGET, listCalendars } from '../app/calendarSync';
-import { Toggle, btn, ghost, input, note, section } from './kit';
+import { Segmented, Toggle, btn, ghost, input, note, section } from './kit';
 import { WrongPassphraseError, passphraseProblem } from '../sync/crypto';
 import { exportIcs, feedBlocked, stopCalendarFeed } from '../app/calendarFeed';
 import { tasksFromFiles } from '../app/taskService';
@@ -203,6 +203,51 @@ export function KeysSection() {
   );
 }
 
+/** Windows: which offline engine turns speech into text. */
+function WindowsSpeech() {
+  const s = useSettings();
+  const [found, setFound] = useState<string | null | undefined>(undefined);
+  const [path, setPath] = useState(s.handyPath);
+  const look = async (custom: string) => {
+    const { invoke } = await import('@tauri-apps/api/core');
+    setFound((await invoke<string | null>('handy_find', { custom: custom || null }).catch(() => null)) ?? null);
+  };
+  useEffect(() => void look(s.handyPath), []); // eslint-disable-line react-hooks/exhaustive-deps
+  return (
+    <div className="flex flex-col gap-2" data-testid="win-speech">
+      <Segmented<AppSettings['winSpeech']>
+        label="Speech engine"
+        value={s.winSpeech}
+        options={[
+          ['auto', 'Automatic'],
+          ['handy', 'Handy'],
+          ['builtin', 'Built-in'],
+        ]}
+        onChange={(v) => void settings.update({ winSpeech: v })}
+      />
+      <p className={note}>
+        {found
+          ? `Handy found (${found}). The mic button starts and stops Handy, and its text comes back into Hacer. Keep Handy’s paste method on Ctrl+V. Handy’s own shortcut also works in any Hacer text box.`
+          : found === null
+            ? 'Handy isn’t installed, or isn’t in the usual place. Get it from handy.computer, or say where handy.exe is below. Until then the built-in model is used.'
+            : 'Looking for Handy…'}
+      </p>
+      {found === null && (
+        <label className={note}>
+          Where handy.exe is
+          <input
+            className={`${input} mt-1`}
+            placeholder="C:\Users\you\AppData\Local\Handy\handy.exe"
+            value={path}
+            onChange={(e) => setPath(e.target.value)}
+            onBlur={() => void settings.update({ handyPath: path.trim() }).then(() => look(path.trim()))}
+          />
+        </label>
+      )}
+    </div>
+  );
+}
+
 export function VoiceSection() {
   const s = useSettings();
   const [phrase, setPhrase] = useState(s.wake.phrase);
@@ -211,6 +256,7 @@ export function VoiceSection() {
   return (
     <div className={section}>
       <h3 className={h3}>Voice & catchphrase</h3>
+      {platform === 'tauri' && <WindowsSpeech />}
       {platform === 'tauri' && <VoiceCheck />}
       <p className={note}>Hold the mic (or Space on an empty line) and talk. Or turn on a catchphrase and just say it, followed by your task: “{s.wake.phrase}, create a budget due tomorrow hashtag finance”.</p>
       <Toggle on={s.wake.enabled} onChange={(v) => set({ enabled: v && !problem })} label="Listen for a catchphrase" />

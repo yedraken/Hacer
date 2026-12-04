@@ -235,6 +235,67 @@ export const windowsEngine: SpeechEngine = {
   },
 };
 
+// ---------- Windows app + Handy (handy.computer) ----------
+// Hacer starts and stops Handy's recording; Handy (Parakeet or Whisper, offline) pastes the text into
+// Hacer, and the paste is caught here instead of landing in whatever field has focus.
+
+export class HandyMissingError extends Error {
+  constructor() {
+    super('Handy wasn’t found. Set where handy.exe is in Settings → Voice, or switch the engine to Built-in.');
+  }
+}
+
+function waitForPaste(ms: number): { promise: Promise<string>; stop: () => void } {
+  let stop = () => {};
+  const promise = new Promise<string>((resolve, reject) => {
+    const onPaste = (e: ClipboardEvent) => {
+      const text = e.clipboardData?.getData('text') ?? '';
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      stop();
+      resolve(text.trim());
+    };
+    const timer = setTimeout(() => {
+      stop();
+      reject(new Error('Handy didn’t send any text back. In Handy’s settings keep “Paste method” on Ctrl+V, and keep Hacer in front while it transcribes.'));
+    }, ms);
+    stop = () => {
+      window.removeEventListener('paste', onPaste, true);
+      clearTimeout(timer);
+    };
+    window.addEventListener('paste', onPaste, true);
+  });
+  return { promise, stop };
+}
+
+export const handyEngine: SpeechEngine = {
+  name: 'handy',
+  async start() {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const custom = settings.get().handyPath || null;
+    try {
+      await invoke('handy_toggle', { custom });
+    } catch (e) {
+      throw String(e) === 'handy-missing' ? new HandyMissingError() : new Error(String(e));
+    }
+    return {
+      async stop() {
+        const paste = waitForPaste(30_000);
+        try {
+          await invoke('handy_toggle', { custom });
+        } catch (e) {
+          paste.stop();
+          throw new Error(String(e));
+        }
+        return paste.promise;
+      },
+      cancel() {
+        void invoke('handy_cancel', { custom });
+      },
+    };
+  },
+};
+
 // ---------- Android on-device recogniser ----------
 
 export const androidEngine: SpeechEngine = {
@@ -300,7 +361,16 @@ function firstThatStarts(engines: SpeechEngine[]): SpeechEngine {
 
 export function chooseEngine(p: Platform = platform): SpeechEngine {
   if (p === 'capacitor') return firstThatStarts([androidEngine, recorderEngine]);
-  if (p === 'tauri') return firstThatStarts([windowsEngine, recorderEngine]);
+  if (p === 'tauri') {
+    // Picked on each press, so changing the engine in Settings applies straight away.
+    const pick = () => {
+      const mode = settings.get().winSpeech;
+      if (mode === 'handy') return firstThatStarts([handyEngine]);
+      if (mode === 'builtin') return firstThatStarts([windowsEngine, recorderEngine]);
+      return firstThatStarts([handyEngine, windowsEngine, recorderEngine]);
+    };
+    return { name: 'windows', start: (onInterim) => pick().start(onInterim) };
+  }
   return firstThatStarts([webSpeechEngine, recorderEngine]);
 }
 
@@ -314,7 +384,7 @@ export function resetWebSpeech(): void {
 }
 
 export function voiceErrorMessage(e: unknown): string {
-  if (e instanceof VoiceOfflineError || e instanceof VoiceNoEngineError || e instanceof VoicePermissionError) return e.message;
+  if (e instanceof VoiceOfflineError || e instanceof VoiceNoEngineError || e instanceof VoicePermissionError || e instanceof HandyMissingError) return e.message;
   const msg = e instanceof Error ? e.message : String(e ?? '');
   if (/no microphone|no input device/i.test(msg)) return 'No microphone found. Check Windows Settings → Sound → Input.';
   if (/access|denied|permission/i.test(msg)) return 'Hacer can’t use the microphone. Allow it in Windows Settings → Privacy → Microphone.';

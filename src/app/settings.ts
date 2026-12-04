@@ -112,6 +112,10 @@ export interface AppSettings {
   loadWebImages: boolean;
   /** One switch: offline sorting, on-device voice only, no AI briefing. */
   strictPrivacy: boolean;
+  /** Windows: speech engine. auto = Handy if it's installed, else the built-in model. */
+  winSpeech: 'auto' | 'handy' | 'builtin';
+  /** Windows: where handy.exe is, if it isn't found on its own. */
+  handyPath: string;
   /** 2-minute rule prompt for the quickest captures. */
   quickDo: boolean;
   /** Show XS/S/M/L/XL beside minutes (D27). */
@@ -171,6 +175,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   archiveDoneDays: 30,
   loadWebImages: false,
   strictPrivacy: false,
+  winSpeech: 'auto',
+  handyPath: '',
   quickDo: false,
   tshirtSizes: true,
   assistantAutoApply: true,
