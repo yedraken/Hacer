@@ -65,10 +65,10 @@ async function boot(secondary: boolean): Promise<Runtime> {
   await Promise.all([settings.load(), keyVault.load()]);
   const cloud: StorageAdapter = settings.get().syncProvider === 'gdrive' ? new GoogleDriveAdapter() : new DropboxAdapter();
   let service: TaskService;
-  const mirror = new Mirror({
+  const mirror: Mirror = new Mirror({
     adapter: cloud,
     codec: encryption,
-    prepare: () => encryption.prepare(mirror.adapter),
+    prepare: (): Promise<boolean> => encryption.prepare(mirror.adapter),
     files: localDb.files,
     kv: localDb.kv,
     useLongpoll: platform !== 'capacitor',

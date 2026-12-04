@@ -25,8 +25,10 @@ export function composeDigest(type: Digest['type'], tasks: Task[], logs: Map<str
   switch (type) {
     case 'morning': {
       const first = plan.fixed[0] ?? quick[0] ?? list[0];
-      const parts = [`${quick.length} Quick Win${quick.length === 1 ? '' : 's'}`, `${deep.length} deep task${deep.length === 1 ? '' : 's'}`, `${events} meeting${events === 1 ? '' : 's'}`];
-      return { title: 'Good morning', body: `${parts.join(', ')}.${first ? ` First up: ${first.title}.` : ''}${decayed ? ` ${decayed} waiting a week+.` : ''}` };
+      // Only the counts that aren't zero; an empty day says so plainly.
+      const parts = [quick.length ? `${quick.length} Quick Win${quick.length === 1 ? '' : 's'}` : '', deep.length ? `${deep.length} deep task${deep.length === 1 ? '' : 's'}` : '', events ? `${events} meeting${events === 1 ? '' : 's'}` : ''].filter(Boolean);
+      const lead = parts.length ? `${parts.join(', ')}.` : 'Nothing planned yet: pick up to three things from your Inbox.';
+      return { title: 'Good morning', body: `${lead}${first ? ` First up: ${first.title}.` : ''}${decayed ? ` ${decayed} waiting a week+.` : ''}` };
     }
     case 'midday': {
       const next = busy.filter((b) => b.start > now).sort((a, b) => a.start.getTime() - b.start.getTime())[0];

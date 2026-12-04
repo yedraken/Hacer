@@ -370,6 +370,92 @@ export function useHabits(): { habits: Habit[]; logs: Map<string, DayLog> } {
   return { habits, logs };
 }
 
+const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+/** One habit in full: name, today's progress, streaks, the last 7 days and the year. */
+export function HabitDetail({ habit: h, onClose }: { habit: Habit; onClose: () => void }) {
+  const { rt } = useApp();
+  const { logs } = useHabits();
+  const v = logs.get(todayStr())?.habits[h.id];
+  const st = streak(h, logs);
+  const done = h.kind === 'bool' ? v === true : Number(v ?? 0) >= h.target;
+  const week = Array.from({ length: 7 }, (_, i) => {
+    const d = new Date();
+    d.setDate(d.getDate() - (6 - i));
+    const key = todayStr(d);
+    const val = logs.get(key)?.habits[h.id];
+    const scheduled = h.days.includes(d.getDay());
+    const hit = h.kind === 'bool' ? val === true : Number(val ?? 0) >= h.target;
+    return { key, label: DAY_NAMES[d.getDay()], scheduled, hit, val };
+  });
+  return (
+    <Sheet title={`${h.icon} ${h.name}`} onClose={onClose} testId="habit-detail">
+      <div className="flex flex-col gap-4">
+        <div className="flex items-center gap-4 rounded-xl border border-rule bg-card p-4">
+          <span className="grid size-16 shrink-0 place-items-center rounded-full text-[30px]" style={{ background: done ? 'var(--hl)' : 'var(--paper-2)' }}>
+            {h.icon}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[17px] font-semibold leading-snug text-ink">{h.name}</p>
+            <p className="text-[14px] text-ink-soft">
+              Today: {h.kind === 'bool' ? (done ? 'done ✓' : 'not yet') : `${Number(v ?? 0)} of ${h.target}${h.unit ? ` ${h.unit}` : ''}`}
+            </p>
+            <p className="text-[13px] text-pencil">
+              {h.days.length === 7 ? 'Every day' : h.days.map((d) => DAY_NAMES[d]).join(', ')} · streak {st.current} · best {st.best}
+            </p>
+          </div>
+        </div>
+        {h.kind === 'bool' ? (
+          <button type="button" className={btn} onClick={() => void rt.service.logHabit(h, { value: !done })}>
+            {done ? 'Undo today' : 'Mark done for today'}
+          </button>
+        ) : (
+          <div className="flex items-center gap-2">
+            <button type="button" aria-label="Less" className={`${ghost} w-14 border border-rule text-[20px]`} onClick={() => void rt.service.logHabit(h, { value: Math.max(0, Number(v ?? 0) - h.step) })}>
+              −
+            </button>
+            <input
+              className={`${input} w-24 text-center`}
+              inputMode="decimal"
+              aria-label={`${h.name} today`}
+              value={String(v ?? 0)}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                if (!Number.isNaN(n)) void rt.service.logHabit(h, { value: Math.max(0, n) });
+              }}
+            />
+            <button type="button" aria-label="More" className={`${btn} w-14 text-[20px]`} onClick={() => void rt.service.logHabit(h)}>
+              +
+            </button>
+            <span className="text-[14px] text-pencil">
+              {h.unit || 'times'} (goal {h.target})
+            </span>
+          </div>
+        )}
+        <div>
+          <p className="mb-1 text-[13px] font-semibold uppercase tracking-wide text-pencil">Last 7 days</p>
+          <div className="grid grid-cols-7 gap-1">
+            {week.map((d) => (
+              <button
+                key={d.key}
+                type="button"
+                title={d.key}
+                className={`flex flex-col items-center gap-1 rounded-lg py-2 text-[12px] ${d.hit ? 'bg-[var(--hl)] text-ink' : d.scheduled ? 'border border-rule text-ink-soft' : 'text-pencil opacity-60'}`}
+                onClick={() => void rt.service.logHabit(h, { date: d.key, value: h.kind === 'bool' ? !d.hit : d.hit ? 0 : h.target })}
+              >
+                <span>{d.label}</span>
+                <span className="text-[14px]">{d.hit ? '✓' : d.scheduled ? '·' : '–'}</span>
+              </button>
+            ))}
+          </div>
+          <p className="mt-1 text-[12px] text-pencil">Tap a day to fix it if you forgot to log.</p>
+        </div>
+        <Heatmap habit={h} />
+      </div>
+    </Sheet>
+  );
+}
+
 export function HabitRow({ pinned }: { pinned?: boolean }) {
   const { rt } = useApp();
   const { habits, logs } = useHabits();
@@ -377,40 +463,55 @@ export function HabitRow({ pinned }: { pinned?: boolean }) {
   const dow = new Date().getDay();
   const list = habits.filter((h) => h.days.includes(dow));
   const hold = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const held = useRef(false);
+  const [open, setOpen] = useState<Habit | null>(null);
   if (!list.length) return null;
   return (
-    <div className={`flex gap-3 overflow-x-auto px-1 py-2 ${pinned ? 'border-t border-rule bg-paper/95' : ''}`} data-testid="habit-row" aria-label="Habits">
-      {list.map((h) => {
-        const v = today?.habits[h.id];
-        const ratio = h.kind === 'bool' ? (v === true ? 1 : 0) : Math.min(1, Number(v ?? 0) / h.target);
-        const s = streak(h, logs).current;
-        return (
-          <button
-            key={h.id}
-            type="button"
-            aria-pressed={ratio >= 1}
-            aria-label={`${h.name}${h.kind === 'count' ? `: ${Number(v ?? 0)} of ${h.target} ${h.unit}` : ratio >= 1 ? ': done' : ''}`}
-            className="flex w-14 shrink-0 flex-col items-center gap-0.5"
-            onClick={() => void rt.service.logHabit(h)}
-            onPointerDown={() => {
-              if (h.kind !== 'count') return;
-              hold.current = setTimeout(() => {
-                const n = prompt(`${h.name} today (${h.unit || 'count'})`, String(v ?? 0));
-                if (n !== null && !Number.isNaN(Number(n))) void rt.service.logHabit(h, { value: Number(n) });
-              }, 550);
-            }}
-            onPointerUp={() => hold.current && clearTimeout(hold.current)}
-            onPointerLeave={() => hold.current && clearTimeout(hold.current)}
-          >
-            <span className="relative grid size-12 place-items-center rounded-full text-[20px]" style={{ background: ratio >= 1 ? 'var(--hl)' : `conic-gradient(var(--hl) ${ratio * 360}deg, var(--paper-2) 0)` }}>
-              <span className={`grid size-10 place-items-center rounded-full ${ratio >= 1 ? '' : 'bg-card'}`}>{h.icon}</span>
-            </span>
-            <span className="max-w-14 truncate text-[11px] text-ink-soft">{h.name}</span>
-            {s > 1 && <span className="text-[10px] text-pencil">{s}🔥</span>}
-          </button>
-        );
-      })}
-    </div>
+    <>
+      <div className={`flex gap-2 overflow-x-auto px-2 py-2 ${pinned ? 'border-t border-rule bg-paper/95' : ''}`} data-testid="habit-row" aria-label="Habits">
+        {list.map((h) => {
+          const v = today?.habits[h.id];
+          const ratio = h.kind === 'bool' ? (v === true ? 1 : 0) : Math.min(1, Number(v ?? 0) / h.target);
+          const s = streak(h, logs).current;
+          const progress = h.kind === 'bool' ? (ratio >= 1 ? 'Done ✓' : 'Tap when done') : `${Number(v ?? 0)}/${h.target}${h.unit ? ` ${h.unit}` : ''}`;
+          return (
+            <button
+              key={h.id}
+              type="button"
+              aria-pressed={ratio >= 1}
+              aria-label={`${h.name}: ${progress}. Hold for details.`}
+              className={`flex min-w-[9.5rem] max-w-[13rem] shrink-0 items-center gap-2 rounded-2xl border py-1.5 pl-1.5 pr-3 text-left ${ratio >= 1 ? 'border-transparent bg-[var(--hl)]/40' : 'border-rule bg-card'}`}
+              onClick={() => {
+                if (held.current) return void (held.current = false);
+                void rt.service.logHabit(h);
+              }}
+              onContextMenu={(e) => (e.preventDefault(), setOpen(h))}
+              onPointerDown={() => {
+                held.current = false;
+                hold.current = setTimeout(() => {
+                  held.current = true;
+                  setOpen(h);
+                }, 500);
+              }}
+              onPointerUp={() => hold.current && clearTimeout(hold.current)}
+              onPointerLeave={() => hold.current && clearTimeout(hold.current)}
+            >
+              <span className="relative grid size-10 shrink-0 place-items-center rounded-full text-[18px]" style={{ background: ratio >= 1 ? 'var(--hl)' : `conic-gradient(var(--hl) ${ratio * 360}deg, var(--paper-2) 0)` }}>
+                <span className={`grid size-8 place-items-center rounded-full ${ratio >= 1 ? '' : 'bg-card'}`}>{h.icon}</span>
+              </span>
+              <span className="flex min-w-0 flex-col">
+                <span className="line-clamp-2 text-[13px] font-medium leading-tight text-ink">{h.name}</span>
+                <span className="text-[11px] text-ink-soft">
+                  {progress}
+                  {s > 1 ? ` · ${s}🔥` : ''}
+                </span>
+              </span>
+            </button>
+          );
+        })}
+      </div>
+      {open && <HabitDetail habit={open} onClose={() => setOpen(null)} />}
+    </>
   );
 }
 
@@ -445,15 +546,19 @@ export function Heatmap({ habit }: { habit?: Habit }) {
 
 export function HabitsOverview() {
   const { habits } = useHabits();
+  const [open, setOpen] = useState<Habit | null>(null);
   if (!habits.length) return null;
   return (
     <div data-testid="habits-overview">
       <SectionTitle>Habits · last 365 days</SectionTitle>
       <div className="flex flex-col gap-4">
         {habits.map((h) => (
-          <Heatmap key={h.id} habit={h} />
+          <button key={h.id} type="button" className="rounded-lg text-left hover:bg-paper-2" onClick={() => setOpen(h)} aria-label={`${h.name}: details`}>
+            <Heatmap habit={h} />
+          </button>
         ))}
       </div>
+      {open && <HabitDetail habit={open} onClose={() => setOpen(null)} />}
     </div>
   );
 }
@@ -471,7 +576,7 @@ export function HabitsSettings() {
   return (
     <div className={section} data-testid="habits-settings">
       <h3 className={h3}>Habits</h3>
-      <p className={note}>Logged once a day in /Journals, shown as round buttons on Today. Days you don’t schedule never break a streak.</p>
+      <p className={note}>Logged once a day in /Journals and shown on Today: tap to log, hold to see the habit in full. Days you don’t schedule never break a streak.</p>
       {habits.map((h) => (
         <div key={h.id} className="flex min-h-12 items-center gap-2 border-b border-rule">
           <span className="text-[20px]">{h.icon}</span>

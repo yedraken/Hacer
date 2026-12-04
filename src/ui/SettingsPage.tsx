@@ -10,6 +10,7 @@ import { Segmented, Sheet, Toggle, btn, ghost, input, note, section } from './ki
 import { useMediaQuery, useSettings } from './hooks';
 import { HabitsSettings, ResetSection, Round3Settings } from './round3';
 import { AssistantSettings } from './Assistant';
+import { HelpSection } from './Help';
 import { AppearanceSection, CalendarSection, FocusSection, KeysSection, PlatformSection, SyncSection, VoiceSection } from './SettingsPanel';
 
 const h3 = 'text-[17px] font-semibold leading-tight text-ink';
@@ -248,14 +249,6 @@ function DataSection() {
   );
 }
 
-function AboutSection() {
-  return (
-    <div className={section}>
-      <h3 className={h3}>Hacer</h3>
-      <p className={note}>Your tasks are Markdown files in your own Dropbox or Google Drive. There’s no Hacer server: nothing you write passes through us. API keys stay on this device and go only to the provider they belong to.</p>
-    </div>
-  );
-}
 
 type Group = { id: string; title: string; words: string; render: (rt: Runtime) => React.ReactNode };
 const GROUPS: Group[] = [
@@ -272,7 +265,7 @@ const GROUPS: Group[] = [
   { id: 'sync', title: 'Sync & encryption', words: 'sync dropbox google drive encryption passphrase cloud', render: (rt) => <SyncSection rt={rt} /> },
   { id: 'device', title: platform === 'capacitor' ? 'Android extras' : platform === 'tauri' ? 'Windows' : 'Apps', words: 'android widget notification windows hotkey tray autostart', render: () => <PlatformSection /> },
   { id: 'data', title: 'Data & reset', words: 'bin trash deleted tour example reset erase export clear', render: () => (<><DataSection /><ResetSection /></>) },
-  { id: 'about', title: 'About', words: 'about privacy', render: () => <AboutSection /> },
+  { id: 'help', title: 'Help & setups', words: 'help how to guide tips setups presets recommended combinations troubleshooting about privacy tour shortcuts gestures', render: () => <HelpSection /> },
 ];
 
 export function SettingsPage({ rt, onClose }: { rt: Runtime; onClose: () => void }) {
@@ -303,7 +296,7 @@ export function SettingsPage({ rt, onClose }: { rt: Runtime; onClose: () => void
     return (
       <Sheet title="Settings" onClose={onClose} testId="settings-panel" wide>
         <div className="grid grid-cols-[14rem_1fr] gap-6">
-          {list}
+          <div className="sticky top-0 self-start">{list}</div>
           <div className="flex flex-col gap-5">{current?.render(rt)}</div>
         </div>
       </Sheet>
