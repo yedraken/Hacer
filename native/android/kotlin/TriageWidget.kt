@@ -179,6 +179,44 @@ object WidgetData {
 }
 
 private val PATH = ActionParameters.Key<String>("path")
+
+/**
+ * Widget taps go to our own receiver as plain broadcasts, not Glance callbacks: on the emulator a
+ * widget whose Glance callback ran never showed its own redraw. The data URI keeps every row's
+ * PendingIntent distinct (extras don't).
+ */
+internal fun tap(context: Context, what: String, path: String = "", title: String = ""): Action =
+    androidx.glance.appwidget.action.actionSendBroadcast(
+        Intent(context, WidgetTapReceiver::class.java)
+            .setData(Uri.parse("hacer-widget://$what/" + Uri.encode(path)))
+            .putExtra("what", what).putExtra("path", path).putExtra("title", title),
+    )
+
+class WidgetTapReceiver : android.content.BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val what = intent.getStringExtra("what") ?: return
+        val path = intent.getStringExtra("path") ?: ""
+        val title = intent.getStringExtra("title") ?: ""
+        android.util.Log.d("HacerWidget", "tap $what $path")
+        when (what) {
+            "done", "moveTomorrow" -> if (path.isNotEmpty()) {
+                CommandQueue.add(context, what, path)
+                WidgetData.markHandled(context, path)
+                WidgetData.setLast(context, what, path, title)
+            }
+            "undo" -> {
+                val (type, p, _) = WidgetData.last(context) ?: return
+                if (!CommandQueue.removePending(context, type, p)) CommandQueue.add(context, if (type == "done") "reopen" else "today", p)
+                WidgetData.unmark(context, p)
+                WidgetData.setLast(context, null)
+            }
+        }
+        val pending = goAsync()
+        kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default).launch {
+            try { WidgetData.refresh(context) } finally { pending.finish() }
+        }
+    }
+}
 private val TITLE = ActionParameters.Key<String>("title")
 
 class TriageWidget : GlanceAppWidget() {
@@ -233,7 +271,7 @@ internal fun UndoLine(context: Context) {
     val (type, _, title) = last
     Row(GlanceModifier.fillMaxWidth().height(30.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text((if (type == "done") "✓ Done: " else "→ Tomorrow: ") + title, maxLines = 1, style = TextStyle(color = Pencil, fontSize = 12.sp), modifier = GlanceModifier.defaultWeight())
-        Text("Undo", style = TextStyle(color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold), modifier = GlanceModifier.padding(horizontal = 8.dp, vertical = 4.dp).clickable(actionRunCallback<WidgetUndo>()))
+        Text("Undo", style = TextStyle(color = Ink, fontSize = 13.sp, fontWeight = FontWeight.Bold), modifier = GlanceModifier.padding(horizontal = 8.dp, vertical = 4.dp).clickable(tap(context, "undo")))
     }
 }
 
@@ -250,7 +288,7 @@ internal fun TaskLine(context: Context, item: WItem) {
     Row(GlanceModifier.fillMaxWidth().height(48.dp), verticalAlignment = Alignment.CenterVertically) {
         // Tick: complete.
         Box(
-            GlanceModifier.size(40.dp).clickable(actionRunCallback<WidgetDone>(actionParametersOf(PATH to item.path, TITLE to item.title))),
+            GlanceModifier.size(40.dp).clickable(tap(context, "done", item.path, item.title)),
             contentAlignment = Alignment.Center,
         ) {
             Box(GlanceModifier.size(20.dp).cornerRadius(5.dp).background(if (item.quick) Highlight else Ink), contentAlignment = Alignment.Center) {
@@ -267,7 +305,7 @@ internal fun TaskLine(context: Context, item: WItem) {
             Text(
                 "Tmrw",
                 style = TextStyle(color = Pencil, fontSize = 12.sp, fontWeight = FontWeight.Medium),
-                modifier = GlanceModifier.padding(horizontal = 8.dp, vertical = 12.dp).clickable(actionRunCallback<WidgetTomorrow>(actionParametersOf(PATH to item.path, TITLE to item.title))),
+                modifier = GlanceModifier.padding(horizontal = 8.dp, vertical = 12.dp).clickable(tap(context, "moveTomorrow", item.path, item.title)),
             )
     }
 }

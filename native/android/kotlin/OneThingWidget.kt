@@ -84,7 +84,7 @@ class OneThingWidget : GlanceAppWidget() {
                     Spacer(GlanceModifier.height(6.dp))
                     if (path != null) {
                         Box(
-                            GlanceModifier.fillMaxWidth().height(44.dp).cornerRadius(12.dp).background(OInk).clickable(actionRunCallback<OneThingDone>(actionParametersOf(PATH to path))),
+                            GlanceModifier.fillMaxWidth().height(44.dp).cornerRadius(12.dp).background(OInk).clickable(tap(context, "done", path, title)),
                             contentAlignment = Alignment.Center,
                         ) { Text("Done", style = TextStyle(color = OPaper, fontSize = 16.sp, fontWeight = FontWeight.Bold)) }
                     }
