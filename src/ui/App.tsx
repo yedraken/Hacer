@@ -30,6 +30,7 @@ import { Tour } from './Tour';
 import { AssistantPanel, VoiceNoteSheet } from './Assistant';
 import { PrivateNotesPage, QuickNote } from './PrivateNotes';
 import { QuickFind } from './QuickFind';
+import { ImportSheet, importFile } from './Spreadsheet';
 import { assistant } from '../app/assistant';
 import { privateNotes } from '../app/privateNotes';
 import { useWake } from './useWake';
@@ -92,6 +93,8 @@ export function App() {
   const [quickNote, setQuickNote] = useState<null | { path: string | null }>(null);
   const [privateOpen, setPrivateOpen] = useState(false);
   const [find, setFind] = useState<string | null>(null);
+  const [importing, setImporting] = useState<{ name: string; rows: string[][] } | null>(null);
+  const [dropping, setDropping] = useState(false);
   const [settingsGroup, setSettingsGroup] = useState<string | undefined>(undefined);
   const metas = useMemo(() => (files ? metasFromFiles(files) : {}), [files]);
   const logs = useMemo(() => (files ? logsFromFiles(files) : new Map()), [files]);
@@ -126,6 +129,7 @@ export function App() {
       on('new-task', () => setAdding({})),
       on('open-assistant', () => setAssistantOpen('chat')),
       on('quick-note', () => setQuickNote({ path: null })),
+      on('import-rows', (e) => setImporting((e as CustomEvent<{ name: string; rows: string[][] }>).detail)),
       on('voice-transcript', (e) => void assistant.addVoice((e as CustomEvent<string>).detail)),
       on('keydown', (e) => {
         const k = e as KeyboardEvent;
@@ -263,7 +267,26 @@ export function App() {
 
   return (
     <Ctx.Provider value={ctx}>
-      <div className={`${PAPER[s.paper]} min-h-dvh text-ink`} data-paper={s.paper}>
+      <div
+        className={`${PAPER[s.paper]} min-h-dvh text-ink`}
+        data-paper={s.paper}
+        onDragOver={(e) => {
+          if (!e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          setDropping(true);
+        }}
+        onDragLeave={(e) => e.currentTarget === e.target && setDropping(false)}
+        onDrop={(e) => {
+          const f = e.dataTransfer.files?.[0];
+          setDropping(false);
+          if (!f) return;
+          e.preventDefault();
+          if (/\.(csv|tsv|txt)$/i.test(f.name) || /csv|tab-separated/.test(f.type)) void importFile(f);
+        }}
+      >
+        {dropping && (
+          <div className="pointer-events-none fixed inset-3 z-[60] grid place-items-center rounded-3xl border-4 border-dashed border-ink/50 bg-paper/80 text-[20px] font-medium text-ink">Drop a CSV to import tasks</div>
+        )}
         {wide ? (
           <div className="grid min-h-dvh grid-cols-[16rem_minmax(0,1fr)]">
             <aside className="sticky top-0 flex h-dvh flex-col gap-3 border-r border-rule bg-paper-2/70 px-3 py-4 backdrop-blur">
@@ -414,6 +437,7 @@ export function App() {
         )}
         {rollover && <RolloverSheet paths={rollover} onClose={() => setRollover(null)} />}
         {showSettings && <SettingsPage rt={rt} initialGroup={settingsGroup} onClose={() => (setShowSettings(false), setSettingsGroup(undefined))} />}
+        {importing && <ImportSheet key={importing.name + importing.rows.length} name={importing.name} rows={importing.rows} onClose={() => setImporting(null)} />}
         {find !== null && (
           <QuickFind
             initial={find}

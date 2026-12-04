@@ -1,7 +1,7 @@
 // Spreadsheets: export to CSV (Excel, Google Sheets, Todoist…), copy as a table, and import CSV from
 // other to-do apps with a column check and a preview.
 import { useMemo, useRef, useState } from 'react';
-import { FIELD_LABELS, areaOf, guessDayFirst, guessMapping, parseCsv, projectsOf, rowsToDrafts, type CsvFormat, type Draft, type Field, type Task } from '../core';
+import { FIELD_LABELS, areaOf, guessDayFirst, guessMapping, guessMappingFromData, parseCsv, projectsOf, rowsToDrafts, type CsvFormat, type Draft, type Field, type Task } from '../core';
 import { copyAsTable, exportCsv } from '../app/spreadsheet';
 import { showSnackbar } from '../app/events';
 import { tasksFromFiles } from '../app/taskService';
@@ -48,7 +48,6 @@ export function SpreadsheetSection() {
   const { files } = useApp();
   const [scope, setScope] = useState<'open' | 'all' | string>('open');
   const [format, setFormat] = useState<CsvFormat>('spreadsheet');
-  const [importing, setImporting] = useState<{ name: string; rows: string[][] } | null>(null);
   const picker = useRef<HTMLInputElement>(null);
   // Everything, archived and someday included.
   const every = useMemo(() => tasksFromFiles(files, (p) => p.toLowerCase().endsWith('.md') && ['inbox', 'project', 'legacy', 'archive', 'incubator'].includes(areaOf(p))), [files]);
@@ -87,7 +86,7 @@ export function SpreadsheetSection() {
         <button type="button" className={`${ghost} self-start border border-rule`} onClick={() => picker.current?.click()} data-testid="import-csv">
           Import from a CSV file…
         </button>
-        <p className={note}>In Todoist: project ⋯ → Export as a template. In most other apps: Settings → Export → CSV. You’ll see a preview before anything is added.</p>
+        <p className={note}>In Todoist: project ⋯ → Export as a template. In most other apps: Settings → Export → CSV. You can also drag a CSV file onto Hacer, or paste rows copied from a spreadsheet into New task. You’ll see a preview before anything is added.</p>
         <input
           ref={picker}
           type="file"
@@ -96,26 +95,25 @@ export function SpreadsheetSection() {
           onChange={async (e) => {
             const f = e.target.files?.[0];
             e.target.value = '';
-            if (!f) return;
-            const rows = parseCsv(await f.text());
-            if (rows.length < 2) return showSnackbar({ key: 'csv', message: 'That file has no rows to import.' });
-            setImporting({ name: f.name, rows });
+            if (f) await importFile(f);
           }}
         />
       </div>
-      {importing && <ImportSheet name={importing.name} rows={importing.rows} onClose={() => setImporting(null)} />}
     </div>
   );
 }
 
 const FIELDS = Object.keys(FIELD_LABELS) as Field[];
 
-function ImportSheet({ name, rows, onClose }: { name: string; rows: string[][]; onClose: () => void }) {
+export function ImportSheet({ name, rows, onClose }: { name: string; rows: string[][]; onClose: () => void }) {
   const { rt } = useApp();
-  const header = rows[0];
-  const body = rows.slice(1);
-  const [mapping, setMapping] = useState<Field[]>(() => guessMapping(header));
-  const [dayFirst, setDayFirst] = useState(() => guessDayFirst(body, guessMapping(header).indexOf('due'), !/^en-US/i.test(navigator.language)));
+  // Pasted rows often have no header: then every row is a task and the first column is the title.
+  const [hasHeader, setHasHeader] = useState(() => guessMapping(rows[0]).some((f) => f !== 'ignore'));
+  const header = hasHeader ? rows[0] : rows[0].map((_, i) => `Column ${i + 1}`);
+  const body = useMemo(() => (hasHeader ? rows.slice(1) : rows), [rows, hasHeader]);
+  const initial = (h: boolean): Field[] => (h ? guessMapping(rows[0]) : guessMappingFromData(rows));
+  const [mapping, setMapping] = useState<Field[]>(() => initial(hasHeader));
+  const [dayFirst, setDayFirst] = useState(() => guessDayFirst(body, mapping.indexOf('due'), !/^en-US/i.test(navigator.language)));
   const [includeDone, setIncludeDone] = useState(false);
   const [into, setInto] = useState<'file' | 'inbox' | 'new'>('file');
   const [newName, setNewName] = useState(name.replace(/\.(csv|tsv|txt)$/i, '').slice(0, 40));
@@ -188,6 +186,14 @@ function ImportSheet({ name, rows, onClose }: { name: string; rows: string[][]; 
               </tbody>
             </table>
           </div>
+          <Toggle
+            on={hasHeader}
+            onChange={(v) => {
+              setHasHeader(v);
+              setMapping(initial(v));
+            }}
+            label="The first row is column names"
+          />
           {!hasTitle && <p className="text-[14px] text-pen-red">Pick which column is the task title.</p>}
 
           <div className="grid gap-3 md:grid-cols-2">
@@ -262,5 +268,48 @@ function ImportSheet({ name, rows, onClose }: { name: string; rows: string[][]; 
         </div>
       )}
     </Sheet>
+  );
+}
+
+/** Open the import preview from anywhere (drag and drop, paste, a button). */
+export function openImport(name: string, rows: string[][]): void {
+  window.dispatchEvent(new CustomEvent('import-rows', { detail: { name, rows } }));
+}
+
+/** A file picked or dropped: parse and open the preview. */
+export async function importFile(f: File): Promise<void> {
+  const rows = parseCsv(await f.text());
+  if (rows.length < 2) return showSnackbar({ key: 'csv', message: 'That file has no rows to import.' });
+  openImport(f.name, rows);
+}
+
+/** Text that looks like a table (a header row and tab- or comma-separated columns). */
+export function looksTabular(text: string): boolean {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  if (lines.length < 2) return false;
+  const tabs = lines.slice(0, 5).every((l) => l.includes('\t'));
+  const commas = lines.slice(0, 5).map((l) => (l.match(/,/g) ?? []).length);
+  return tabs || (commas[0] >= 1 && commas.every((c) => c === commas[0]));
+}
+
+export function ImportButton({ className }: { className?: string }) {
+  const picker = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <button type="button" className={className ?? `${ghost} border border-rule`} onClick={() => picker.current?.click()} data-testid="import-button">
+        Import from spreadsheet
+      </button>
+      <input
+        ref={picker}
+        type="file"
+        accept=".csv,.tsv,.txt,text/csv,text/tab-separated-values,text/plain"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = '';
+          if (f) void importFile(f);
+        }}
+      />
+    </>
   );
 }

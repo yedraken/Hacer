@@ -10,8 +10,10 @@ import { MicButton, formatElapsed } from './MicButton';
 import { dueLabel } from './TaskRow';
 import { useVoice } from './useVoice';
 import { pushBack } from './backStack';
+import { showSnackbar } from '../app/events';
 import { assistant, shouldSortVoice } from '../app/assistant';
-import { isLongDictation } from '../core';
+import { isLongDictation, parseCsv } from '../core';
+import { looksTabular, openImport } from './Spreadsheet';
 
 export function Preview({ text, pick, onPick }: { text: string; pick?: string | null; onPick?: (due: string) => void }) {
   const p = useMemo(() => (text.trim() ? parseQuickAdd(text) : null), [text]);
@@ -60,6 +62,7 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
   const { rt } = useApp();
   const [text, setText] = useState('');
   const [pick, setPick] = useState<string | null>(null);
+  const [lines, setLines] = useState<string[] | null>(null);
   const [bottom, setBottom] = useState(0);
   const ref = useRef<HTMLInputElement>(null);
   const voice = useVoice((t) => {
@@ -119,6 +122,16 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
             placeholder={voice.state === 'transcribing' ? 'Writing it down…' : voice.state === 'listening' ? voice.interim || `Listening… ${formatElapsed(voice.elapsed)}` : today ? 'Add to Today…' : 'Meeting tomorrow at 4pm #work'}
             value={busy ? '' : text}
             onChange={(e) => (setText(e.target.value), setPick(null))}
+            onPaste={(e) => {
+              const raw = e.clipboardData.getData('text');
+              if (!/\n/.test(raw.trim())) return;
+              e.preventDefault();
+              // Rows copied from a spreadsheet: the import preview. A plain list: one task per line.
+              if (looksTabular(raw)) {
+                onClose();
+                openImport('Pasted rows', parseCsv(raw));
+              } else setLines(raw.split(/\r?\n/).map((l) => l.replace(/^\s*(?:[-*•]|\d+[.)]|\[[ xX]?\])\s*/, '').trim()).filter(Boolean));
+            }}
           />
           {text.trim() ? (
             <button type="submit" aria-label="Add" className="grid size-11 place-items-center rounded-lg bg-ink text-paper">
@@ -128,6 +141,45 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
             <MicButton state={voice.state} elapsed={voice.elapsed} onPress={voice.press} onRelease={(s) => void voice.release(s)} />
           )}
         </form>
+        {lines && (
+          <div className="mt-2 flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="paste-lines">
+            <p className="text-[14px] text-ink">
+              {lines.length} lines pasted: {lines.slice(0, 3).join(' · ')}
+              {lines.length > 3 ? ' …' : ''}
+            </p>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="min-h-10 rounded-lg bg-ink px-3 text-[14px] text-paper"
+                onClick={() => {
+                  const list = lines;
+                  onClose();
+                  void (async () => {
+                    for (const l of list) await (await rt.service.capture(l, 'typed', { project, today, snackbar: false }))?.done;
+                    showSnackbar({ key: 'paste', message: `Added ${list.length} tasks` });
+                  })();
+                }}
+              >
+                Add {lines.length} tasks
+              </button>
+              {rt.service.hasAi() && (
+                <button
+                  type="button"
+                  className="min-h-10 rounded-lg border border-ink/60 px-3 text-[14px] text-ink"
+                  onClick={() => {
+                    void assistant.addVoice(lines.join('\n'), true, 'paste');
+                    onClose();
+                  }}
+                >
+                  ✨ Sort with AI
+                </button>
+              )}
+              <button type="button" className="min-h-10 rounded-lg px-3 text-[14px] text-ink-soft" onClick={() => (setText(lines.join(' ')), setLines(null))}>
+                One task
+              </button>
+            </div>
+          </div>
+        )}
         <Preview text={text} pick={pick} onPick={setPick} />
         {rt.service.hasAi() && (text.length > 160 || isLongDictation(text)) && (
           <button

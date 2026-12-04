@@ -15,6 +15,7 @@ import {
   parseCsv,
   toCsv,
   guessMapping,
+  guessMappingFromData,
   rowsToDrafts,
   tasksToRows,
   buildIndex,
@@ -166,5 +167,12 @@ describe('csv', () => {
     const td = tasksToRows([t], 'todoist');
     expect(td[1][1]).toBe('Call, Ana @work');
     expect(td[2].slice(0, 2)).toEqual(['task', 'dial']);
+  });
+});
+
+describe('csv without a header', () => {
+  it('guesses title and date columns from the values', () => {
+    const rows = parseCsv('Pay rent\t01/01/2027\tHome\nWater plants\t05/12/2026\tHome\n');
+    expect(guessMappingFromData(rows)).toEqual(['title', 'due', 'ignore']);
   });
 });

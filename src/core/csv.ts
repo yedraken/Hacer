@@ -155,6 +155,21 @@ export function guessMapping(header: string[]): Field[] {
   });
 }
 
+/** No header row: guess from the values (dates → due, times → time, first text column → title). */
+export function guessMappingFromData(rows: string[][]): Field[] {
+  const width = Math.max(...rows.slice(0, 20).map((r) => r.length));
+  const sample = rows.slice(0, 20);
+  const share = (i: number, re: RegExp) => sample.filter((r) => re.test((r[i] ?? '').trim())).length / Math.max(1, sample.filter((r) => (r[i] ?? '').trim()).length);
+  const out: Field[] = [];
+  for (let i = 0; i < width; i++) {
+    if (share(i, /^(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/.-]\d{1,2}[/.-]\d{2,4})/) > 0.6 && !out.includes('due')) out.push('due');
+    else if (share(i, /^\d{1,2}:\d{2}(\s*[ap]m)?$/i) > 0.6 && !out.includes('time')) out.push('time');
+    else if (!out.includes('title') && share(i, /\p{L}/u) > 0.6) out.push('title');
+    else out.push('ignore');
+  }
+  return out;
+}
+
 export interface Draft {
   title: string;
   notes: string;

@@ -4,7 +4,7 @@ import { useMemo, useState } from 'react';
 import { DEFAULT_META, isNoteFile, listMarkdown, listText, projectMetrics, projectsOf, sequenceOf, toNote, todayStr, type Task } from '../core';
 import { BoardView } from './BoardView';
 import { useApp } from './ctx';
-import { ExportCsvButton } from './Spreadsheet';
+import { ExportCsvButton, ImportButton } from './Spreadsheet';
 import { Columns3, FileText, ICON, List, Plus } from './icons';
 import { Empty, Ring, SectionTitle, Segmented, Sheet, Toggle, btn, ghost, input, note } from './kit';
 import { SortMenu, TaskList } from './TaskList';
@@ -18,7 +18,8 @@ export function ProjectsView() {
   const projects = useMemo(() => projectsOf(tasks, [...remote, ...Object.keys(metas)]).filter((p) => p !== 'Inbox'), [tasks, remote, metas]);
   return (
     <div data-testid="projects">
-      <div className="mb-2 flex justify-end">
+      <div className="mb-2 flex flex-wrap justify-end gap-1">
+        <ImportButton className={`${ghost} text-ink-soft`} />
         <button type="button" className={`${ghost} flex items-center gap-1`} onClick={() => setAdding(true)} data-testid="new-project">
           <Plus {...ICON} size={18} /> New project
         </button>
