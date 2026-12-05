@@ -15,7 +15,7 @@ import { CaptureScreen } from './CaptureScreen';
 import { CaptureSheet } from './CaptureSheet';
 import { Ctx, type AppCtx } from './ctx';
 import { FocusOverlay, ZenOverlay } from './FocusMode';
-import { useCaptures, useConfiguredProviders, useMediaQuery, useRuntime, useSettings, useSyncStatus, useTheme } from './hooks';
+import { useCaptures, useConfiguredProviders, useMediaQuery, useRuntime, useSettings, useSyncLog, useSyncStatus, useTheme } from './hooks';
 import { BarChart3, CalendarDays, Cloud, CloudOff, Ear, FolderKanban, ICON, Inbox, Loader2, Lock, PenLine, Plus, Search, Settings, Sparkles, Sun, Undo2 } from './icons';
 import { InboxView } from './InboxView';
 import { NoteEditor } from './NoteEditor';
@@ -58,6 +58,7 @@ export function App() {
   const files = useFiles();
   const s = useSettings();
   const sync = useSyncStatus();
+  const { lastError: syncErr } = useSyncLog();
   const captures = useCaptures();
   const configured = useConfiguredProviders();
   const wide = useMediaQuery('(min-width: 900px)');
@@ -261,7 +262,10 @@ export function App() {
     inbox: tasks.filter((t) => t.status !== 'done' && t.project === 'Inbox' && !t.due_date).length + captures.length,
   };
   const projectNames = [...new Set(tasks.filter((t) => t.status !== 'done' && t.project !== 'Inbox').map((t) => t.project))].sort();
-  const syncLabel = { off: 'Not syncing', syncing: 'Syncing', idle: 'Synced', offline: 'Offline', error: 'Sync problem', locked: 'Sync paused: enter your passphrase', waiting: 'Waiting for Wi-Fi' }[sync];
+  const syncLabel =
+    (sync === 'error' || sync === 'offline') && syncErr
+      ? `Sync problem: ${syncErr.message}`
+      : { off: 'Not syncing', syncing: 'Syncing', idle: 'Synced', offline: 'Offline', error: 'Sync problem', locked: 'Sync paused: enter your passphrase', waiting: 'Waiting for Wi-Fi' }[sync];
   const title = TABS.find((x) => x[0] === tab)![1];
 
   const nav = (
@@ -351,9 +355,9 @@ export function App() {
                     <Ear {...ICON} size={18} />
                   </span>
                 )}
-                <span className={`grid size-11 place-items-center ${sync === 'locked' || sync === 'error' ? 'text-pen-red' : 'text-pencil'}`} title={syncLabel} aria-label={syncLabel} data-testid="sync-status">
+                <button type="button" onClick={() => (setSettingsGroup('sync'), setShowSettings(true))} className={`grid size-11 place-items-center rounded-lg hover:bg-card/70 ${sync === 'locked' || sync === 'error' ? 'text-pen-red' : 'text-pencil'}`} title={syncLabel} aria-label={syncLabel} data-testid="sync-status">
                   {sync === 'syncing' ? <Loader2 {...ICON} size={18} className="animate-spin" /> : sync === 'idle' ? <Cloud {...ICON} size={18} /> : sync === 'locked' ? <Lock {...ICON} size={18} /> : <CloudOff {...ICON} size={18} />}
-                </span>
+                </button>
               </div>
             </aside>
             <div className="min-w-0">
@@ -378,7 +382,7 @@ export function App() {
                 </span>
               )}
               {sync !== 'off' && (
-                <button type="button" onClick={() => setShowSettings(true)} data-testid="sync-status" className={`grid size-12 place-items-center rounded-full ${sync === 'locked' || sync === 'error' ? 'text-pen-red' : 'text-pencil'}`} title={syncLabel} aria-label={syncLabel}>
+                <button type="button" onClick={() => (setSettingsGroup('sync'), setShowSettings(true))} data-testid="sync-status" className={`grid size-12 place-items-center rounded-full ${sync === 'locked' || sync === 'error' ? 'text-pen-red' : 'text-pencil'}`} title={syncLabel} aria-label={syncLabel}>
                   {sync === 'syncing' ? <Loader2 {...ICON} className="animate-spin" /> : sync === 'idle' ? <Cloud {...ICON} /> : sync === 'locked' ? <Lock {...ICON} /> : <CloudOff {...ICON} />}
                 </button>
               )}

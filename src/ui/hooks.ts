@@ -8,6 +8,7 @@ import { encryption, type EncryptionState } from '../sync/encryption';
 import { localDb } from '../storage/db';
 import type { Capture, LocalFile } from '../storage/repo';
 import type { SyncStatus } from '../sync/mirror';
+import { syncLog, type SyncLastError, type SyncLogEntry } from '../sync/syncLog';
 
 export function useRuntime(secondary = false): Runtime | null {
   const [rt, setRt] = useState<Runtime | null>(null);
@@ -67,6 +68,15 @@ export function useSyncStatus(): SyncStatus {
   const [s, setS] = useState<SyncStatus>('off');
   useEffect(() => syncStatus.subscribe(setS), []);
   return s;
+}
+
+export function useSyncLog(): { entries: SyncLogEntry[]; lastError: SyncLastError | null } {
+  const [snap, setSnap] = useState<{ entries: SyncLogEntry[]; lastError: SyncLastError | null }>(() => ({
+    entries: syncLog.entries(),
+    lastError: syncLog.lastError(),
+  }));
+  useEffect(() => syncLog.subscribe(() => setSnap({ entries: syncLog.entries(), lastError: syncLog.lastError() })), []);
+  return snap;
 }
 
 export function useRemoteFolders(): string[] {

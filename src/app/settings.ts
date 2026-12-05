@@ -49,7 +49,7 @@ export interface AppSettings {
   pomodoro: boolean;
   /** Android: persistent quick-capture notification (spec §9). */
   quickCaptureNotification: boolean;
-  syncProvider: 'dropbox' | 'gdrive' | 'github';
+  syncProvider: 'dropbox' | 'gdrive' | 'github' | 'file';
   /** How often to look for changes from other devices: 0 = as fast as the drive allows, seconds, or -1 = only on "Sync now". */
   syncEvery: 0 | 60 | 300 | 900 | 3600 | -1;
   /** When to send your changes: seconds after you stop editing, or -1 = only when you leave the app (or tap Sync now). */

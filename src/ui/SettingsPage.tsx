@@ -279,7 +279,7 @@ const GROUPS: Group[] = [
   { id: 'reminders', title: 'Reminders', words: 'reminder buzz alarm notification vibrate lock screen', render: () => <RemindersSection /> },
   { id: 'contexts', title: 'Contexts, energy & Zen', words: 'context @ list lists place category categories home work wifi energy peak slump zen mute', render: () => <ContextsSection /> },
   { id: 'voice', title: 'Voice', words: 'voice mic catchphrase wake speech', render: () => <VoiceSection /> },
-  { id: 'sync', title: 'Sync & encryption', words: 'sync dropbox google drive encryption passphrase cloud', render: (rt) => <SyncSection rt={rt} /> },
+  { id: 'sync', title: 'Sync & encryption', words: 'sync dropbox google drive github backup file folder log logger encryption passphrase cloud', render: (rt) => <SyncSection rt={rt} /> },
   { id: 'device', title: platform === 'capacitor' ? 'Android extras' : platform === 'tauri' ? 'Windows' : 'Apps', words: 'android widget notification windows hotkey tray autostart', render: () => <PlatformSection /> },
   { id: 'history', title: 'Undo history', words: 'undo history recent changes revert restore later mistake', render: () => <UndoHistoryList /> },
   { id: 'data', title: 'Import, export & reset', words: 'bin trash deleted tour example reset erase export import csv spreadsheet excel google sheets todoist ticktick asana trello move backup clear', render: () => (<><SpreadsheetSection /><DataSection /><ResetSection /></>) },

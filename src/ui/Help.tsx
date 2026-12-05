@@ -178,7 +178,11 @@ export function HelpSection() {
       <div className="flex flex-col gap-2">
         <h3 className={h3}>If something isn’t working</h3>
         <Fold title="Sync does nothing">
-          <p>Settings → Sync shows when it last synced and how many changes are waiting. Dropbox, Google Drive or a GitHub repository (with a token) all work. Settings → Sync → Connect. If it says this build has no key, choose “Use my own Dropbox app key” and follow the steps (about 2 minutes). On Android, Dropbox signs in with a code you paste back.</p>
+          <p>
+            Settings → Sync shows when it last synced, how many changes are waiting, a <b>Test read &amp; write</b> check, and a live <b>Sync log</b> with exact errors and fixes.
+            For zero-account sync, pick <b>Backup / File</b> to link a <code>.hacer.json</code> file or local folder (e.g. inside OneDrive or Syncthing), or download and upload-merge backups manually.
+            GitHub, Dropbox (tick all four read/write permissions and click Submit), and Google Drive all work too.
+          </p>
         </Fold>
         <Fold title="Voice says it needs the internet">
           <p>On Windows, the installer includes offline voice. On Android, download your language under Google › Settings › Voice › Offline speech recognition.</p>

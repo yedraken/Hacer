@@ -28,9 +28,38 @@ export interface StorageAdapter {
   disconnect(): Promise<void>;
   /** A public, read-only https link to a file (used for the calendar feed). */
   publicLink?(path: string): Promise<string>;
+  /** Actively verifies read + write permissions and returns a human-readable diagnostic. */
+  testConnection?(): Promise<{ ok: boolean; message: string; detail?: string }>;
+  /** Optional updated remote cursor after our own pushes (avoids re-pulling our own commits). */
+  currentCursor?(): string | null;
 }
 
-export class StorageAuthError extends Error {}
-export class StorageOfflineError extends Error {}
+export interface StorageErrorOptions {
+  detail?: string;
+  hint?: string;
+}
+
+export class StorageAuthError extends Error {
+  detail?: string;
+  hint?: string;
+  constructor(message: string, opts?: StorageErrorOptions) {
+    super(message);
+    this.name = 'StorageAuthError';
+    this.detail = opts?.detail;
+    this.hint = opts?.hint;
+  }
+}
+
+export class StorageOfflineError extends Error {
+  detail?: string;
+  hint?: string;
+  constructor(message: string, opts?: StorageErrorOptions) {
+    super(message);
+    this.name = 'StorageOfflineError';
+    this.detail = opts?.detail;
+    this.hint = opts?.hint;
+  }
+}
+
 export class ConflictError extends Error {}
 export class NotFoundError extends Error {}

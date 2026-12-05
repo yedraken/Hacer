@@ -1,6 +1,7 @@
 //! Windows shell (spec §5): tray, Ctrl+Shift+Space quick add, Ctrl+Shift+V hold-to-talk,
 //! catchphrase listener, close-to-tray, OS keystore secrets and Dropbox loopback sign-in.
 
+mod local_sync;
 mod oauth;
 mod secrets;
 mod voice;
@@ -367,6 +368,15 @@ pub fn run() {
             secrets::secret_set,
             secrets::secret_delete,
             oauth::oauth_loopback,
+            local_sync::local_sync_suggestions,
+            local_sync::local_sync_read_file,
+            local_sync::local_sync_write_file,
+            local_sync::local_sync_stat,
+            local_sync::local_sync_list_dir,
+            local_sync::local_sync_read_in_dir,
+            local_sync::local_sync_write_in_dir,
+            local_sync::local_sync_delete_in_dir,
+            local_sync::local_sync_mkdir_in_dir,
             voice::native_record_start,
             voice::native_record_stop,
             voice::native_record_stop_text,

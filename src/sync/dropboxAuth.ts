@@ -1,7 +1,8 @@
-// Platform-specific Dropbox sign-in (spec §3.1 redirects).
-import { TAURI_OAUTH_PORT, WEB_ORIGIN } from '../config';
+// Platform-specific Dropbox sign-in (spec §3.1 redirects + code flow).
+import { cloudApps, TAURI_OAUTH_PORT, WEB_ORIGIN } from '../config';
 import { platform } from '../adapters/platform';
 import { authorizeUrl, createPkce, exchangeCode } from '../storage/dropbox';
+import { syncLog } from './syncLog';
 
 const PENDING_KEY = 'dropbox_pkce';
 const CALLBACK_PATH = '/auth/dropbox';
@@ -23,6 +24,7 @@ export async function connectDropbox(): Promise<boolean> {
   const state = randomState();
   const uri = redirectUri();
   const url = authorizeUrl(challenge, uri, state);
+  syncLog.info('Dropbox', 'auth', `Starting Dropbox OAuth (${platform}, redirect=${uri})`);
 
   if (platform === 'web') {
     sessionStorage.setItem(PENDING_KEY, JSON.stringify({ verifier, state }));
@@ -48,6 +50,11 @@ export async function connectDropbox(): Promise<boolean> {
       if (!u.pathname.startsWith(CALLBACK_PATH)) return;
       handle?.remove();
       await Browser.close().catch(() => {});
+      const err = u.searchParams.get('error_description') || u.searchParams.get('error');
+      if (err) {
+        syncLog.error('Dropbox', 'auth', `Dropbox returned OAuth error: ${err}`);
+        return reject(new Error(err));
+      }
       const code = u.searchParams.get('code');
       if (!code || u.searchParams.get('state') !== state) return reject(new Error('Sign-in cancelled'));
       try {
@@ -68,6 +75,11 @@ export async function completeWebRedirect(): Promise<boolean> {
   const pending = sessionStorage.getItem(PENDING_KEY);
   sessionStorage.removeItem(PENDING_KEY);
   history.replaceState(null, '', '/'); // keep the code out of history
+  const err = params.get('error_description') || params.get('error');
+  if (err) {
+    syncLog.error('Dropbox', 'auth', `Dropbox OAuth redirect error: ${err}`);
+    throw new Error(err);
+  }
   const code = params.get('code');
   if (!code || !pending) return false;
   const { verifier, state } = JSON.parse(pending) as { verifier: string; state: string };
@@ -78,10 +90,11 @@ export async function completeWebRedirect(): Promise<boolean> {
 
 /**
  * Sign in by code: Dropbox shows a code after you allow access, and you paste it here.
- * Needs no redirect set up anywhere, so it works on Android, Windows and the web alike.
+ * Needs no redirect URI set up anywhere, so it works on Android, Windows and the web alike.
  */
 export async function startDropboxCode(): Promise<{ verifier: string }> {
   const { verifier, challenge } = await createPkce();
+  syncLog.info('Dropbox', 'auth', 'Opening Dropbox authorization page (code flow, read+write scopes)');
   await openExternal(authorizeUrl(challenge, null, ''));
   return { verifier };
 }
@@ -90,8 +103,12 @@ export async function finishDropboxCode(code: string, verifier: string): Promise
   await exchangeCode(code, verifier, null);
 }
 
-/** Android and Windows sign in by code unless this build has a verified redirect set up. */
+/**
+ * Use the zero-config code flow by default whenever the user brought their own Dropbox app key
+ * (avoids Redirect URI setup errors) or on Android without a verified App Link.
+ */
 export function prefersCodeSignIn(): boolean {
+  if (cloudApps().dropbox?.trim()) return true;
   if (platform === 'capacitor') return !import.meta.env.VITE_WEB_ORIGIN;
   return false;
 }

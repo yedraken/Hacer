@@ -32,6 +32,13 @@ export interface TriageNativePlugin {
   openAppSettings(): Promise<void>;
   /** Google sign-in for Drive sync via Play services; returns a short-lived access token. */
   googleAuthorize(o: { scope: string }): Promise<{ accessToken: string }>;
+  /** Loopback OAuth for Google Desktop OAuth clients on Android (works without SHA-1). */
+  oauthLoopback(o: { url: string; port: number }): Promise<{ code: string; state: string }>;
+  /** Active backup file sync via Android Storage Access Framework (persisted read+write URI). */
+  pickSyncFile(): Promise<{ uri: string; name: string }>;
+  createSyncFile(o: { name?: string }): Promise<{ uri: string; name: string }>;
+  readSyncFile(o: { uri: string }): Promise<{ content: string }>;
+  writeSyncFile(o: { uri: string; content: string }): Promise<void>;
   /** Snapshot the home-screen widget reads (spec §9). */
   updateWidget(o: { json: string }): Promise<void>;
   addListener(event: 'capture' | 'command', cb: () => void): Promise<PluginListenerHandle>;

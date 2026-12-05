@@ -66,3 +66,53 @@ export function zip(files: { name: string; content: string }[]): Uint8Array {
   }
   return out;
 }
+
+/** Reads a ZIP archive (stored or deflate) back into UTF-8 text files for backup restore/merge. */
+export async function unzip(bytes: Uint8Array): Promise<{ name: string; content: string }[]> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const dec = new TextDecoder();
+  // Locate End of Central Directory (signature 0x06054b50) scanning backwards from the end.
+  let eocd = -1;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocd = i;
+      break;
+    }
+  }
+  if (eocd < 0) throw new Error('Not a valid ZIP archive');
+  const count = view.getUint16(eocd + 10, true);
+  let pos = view.getUint32(eocd + 16, true);
+  const files: { name: string; content: string }[] = [];
+
+  for (let i = 0; i < count && pos + 46 <= bytes.length; i++) {
+    if (view.getUint32(pos, true) !== 0x02014b50) break;
+    const method = view.getUint16(pos + 10, true);
+    const compSize = view.getUint32(pos + 20, true);
+    const nameLen = view.getUint16(pos + 28, true);
+    const extraLen = view.getUint16(pos + 30, true);
+    const commentLen = view.getUint16(pos + 32, true);
+    const localOffset = view.getUint32(pos + 42, true);
+    const name = dec.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+    pos += 46 + nameLen + extraLen + commentLen;
+    if (name.endsWith('/')) continue; // folder entry
+    if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) continue;
+    const lNameLen = view.getUint16(localOffset + 26, true);
+    const lExtraLen = view.getUint16(localOffset + 28, true);
+    const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+    const raw = bytes.subarray(dataStart, dataStart + compSize);
+    let plain: Uint8Array;
+    if (method === 0) {
+      plain = raw;
+    } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
+      const ds = new DecompressionStream('deflate-raw');
+      const w = ds.writable.getWriter();
+      void w.write(raw.slice());
+      void w.close();
+      plain = new Uint8Array(await new Response(ds.readable).arrayBuffer());
+    } else {
+      throw new Error(`Unsupported ZIP compression method (${method}) for ${name}`);
+    }
+    files.push({ name: name.startsWith('/') ? name : `/${name}`, content: dec.decode(plain) });
+  }
+  return files;
+}

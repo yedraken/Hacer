@@ -6,9 +6,9 @@ import { platform } from '../adapters/platform';
 import type { Runtime } from '../app/runtime';
 import { phraseProblem, settings, type AppSettings, type PaperStyle, type Theme } from '../app/settings';
 import { cloudApps, dropboxAppKey, setCloudApps } from '../config';
-import { finishDropboxCode, prefersCodeSignIn, startDropboxCode } from '../sync/dropboxAuth';
+import { connectDropbox, finishDropboxCode, prefersCodeSignIn, redirectUri, startDropboxCode } from '../sync/dropboxAuth';
 import { switchCloud } from '../app/runtime';
-import { GitHubConnect, SyncStatusPanel } from './SyncExtras';
+import { BackupFilePanel, GitHubConnect, SyncLogPanel, SyncStatusPanel } from './SyncExtras';
 import { VoiceCheck } from './VoiceCheck';
 import { DROPS, FOCUS_LIMITS } from '../core';
 import { ICS_TARGET, listCalendars } from '../app/calendarSync';
@@ -18,9 +18,9 @@ import { exportIcs, feedBlocked, stopCalendarFeed } from '../app/calendarFeed';
 import { tasksFromFiles } from '../app/taskService';
 import { localDb } from '../storage/db';
 import { Copy, ICON } from './icons';
-import { connectDropbox } from '../sync/dropboxAuth';
 import { encryption } from '../sync/encryption';
 import { googleAuth, googleConfigured } from '../sync/googleAuth';
+import { syncLog } from '../sync/syncLog';
 import { useConfiguredProviders, useEncryption, useSettings, useSyncStatus } from './hooks';
 
 const h3 = 'text-[17px] font-semibold leading-tight text-ink';
@@ -393,6 +393,7 @@ export function SyncSection({ rt }: { rt: Runtime }) {
   const enc = useEncryption();
   const [connected, setConnected] = useState(false);
   const [msg, setMsg] = useState('');
+  const [msgErr, setMsgErr] = useState(false);
   const [pass, setPass] = useState('');
   const [pass2, setPass2] = useState('');
   const [remember, setRemember] = useState(canRememberKeys);
@@ -403,6 +404,8 @@ export function SyncSection({ rt }: { rt: Runtime }) {
   const [codeFlow, setCodeFlow] = useState<{ verifier: string } | null>(null);
   const [code, setCode] = useState('');
   const [switching, setSwitching] = useState(false);
+  const [copiedUri, setCopiedUri] = useState(false);
+
   useEffect(() => {
     let live = true;
     void rt.cloud.isConnected().then((c) => live && setConnected(c)).catch(() => live && setConnected(false));
@@ -411,18 +414,28 @@ export function SyncSection({ rt }: { rt: Runtime }) {
     };
   }, [rt, provider, sync]);
 
-  const available = provider === 'dropbox' ? !!dropboxAppKey() : provider === 'github' ? true : googleConfigured();
-  const folder = provider === 'dropbox' ? 'Dropbox › Apps › (your app folder)' : provider === 'github' ? 'your GitHub repository' : 'My Drive › Hacer';
+  const available = provider === 'dropbox' ? !!dropboxAppKey() : provider === 'github' || provider === 'file' ? true : googleConfigured();
+  const folder =
+    provider === 'dropbox'
+      ? 'Dropbox › Apps › (your app folder)'
+      : provider === 'github'
+        ? 'your GitHub repository'
+        : provider === 'file'
+          ? 'your linked backup file or folder'
+          : 'My Drive › Hacer';
 
   const switchTo = async (p: AppSettings['syncProvider']) => {
     if (p === provider || switching) return;
     setSwitching(true);
     setMsg('');
+    setMsgErr(false);
     setCodeFlow(null);
+    setOwnKey(false);
     try {
       await switchCloud(rt, p);
     } catch (e) {
-      setMsg(e instanceof Error ? e.message : 'Couldn’t switch drives');
+      setMsgErr(true);
+      setMsg(e instanceof Error ? e.message : 'Couldn’t switch sync provider');
     } finally {
       setSwitching(false);
     }
@@ -432,42 +445,53 @@ export function SyncSection({ rt }: { rt: Runtime }) {
     setConnected(true);
     setCodeFlow(null);
     setCode('');
-    setMsg(`Connected. Syncing your tasks to ${provider === 'dropbox' ? 'Dropbox' : 'Google Drive'}…`);
+    setMsgErr(false);
+    const label = provider === 'dropbox' ? 'Dropbox' : provider === 'github' ? 'GitHub' : provider === 'file' ? 'your backup file' : 'Google Drive';
+    setMsg(`Connected. Syncing your tasks with ${label}…`);
     void rt.mirror.start();
   };
 
-  const connect = async () => {
+  const connect = async (forceRedirect = false) => {
     setMsg('');
+    setMsgErr(false);
     try {
       if (provider === 'dropbox') {
-        if (prefersCodeSignIn()) {
+        if (!forceRedirect && prefersCodeSignIn()) {
           setCodeFlow(await startDropboxCode());
           return;
         }
         if (!(await connectDropbox())) return; // web navigates away and back
-      } else await googleAuth.signIn();
+      } else if (provider === 'gdrive') {
+        await googleAuth.signIn('drive');
+      }
       connected$();
     } catch (e) {
-      const m = e instanceof Error ? e.message : 'Sign-in failed';
-      setMsg(provider === 'gdrive' && platform === 'capacitor' ? `${m}. Google Drive on Android needs this app registered in a Google Cloud project (package app.hacer and its signing SHA-1). Dropbox works without that.` : m);
+      const err = syncLog.recordError(provider === 'dropbox' ? 'Dropbox' : 'Google Drive', 'connect', e);
+      setMsgErr(true);
+      setMsg(err.hint ? `${err.message} — ${err.hint}` : err.message);
     }
   };
 
   const finishCode = async () => {
     if (!codeFlow || !code.trim()) return;
+    setMsg('');
+    setMsgErr(false);
     try {
       await finishDropboxCode(code, codeFlow.verifier);
       connected$();
-    } catch {
-      setMsg('That code didn’t work. Codes expire after a few minutes: get a new one and paste it straight away.');
+    } catch (e) {
+      const err = syncLog.recordError('Dropbox', 'code', e);
+      setMsgErr(true);
+      setMsg(err.hint ? `${err.message} — ${err.hint}` : err.message);
     }
   };
 
   const enable = async () => {
     const problem = passphraseProblem(pass);
-    if (problem) return setMsg(problem);
-    if (pass !== pass2) return setMsg('The two passphrases don’t match.');
+    if (problem) return (setMsgErr(true), setMsg(problem));
+    if (pass !== pass2) return (setMsgErr(true), setMsg('The two passphrases don’t match.'));
     setBusy(true);
+    setMsgErr(false);
     try {
       await encryption.enable(rt.cloud, pass, remember);
       await rt.service.renameAll(true); // re-upload everything encrypted, with id-based names
@@ -476,6 +500,7 @@ export function SyncSection({ rt }: { rt: Runtime }) {
       setPass2('');
       setMsg('Encryption is on. Other devices will ask for this passphrase.');
     } catch (e) {
+      setMsgErr(true);
       setMsg(e instanceof Error ? e.message : 'Could not turn on encryption');
     } finally {
       setBusy(false);
@@ -484,11 +509,13 @@ export function SyncSection({ rt }: { rt: Runtime }) {
 
   const unlock = async () => {
     setBusy(true);
+    setMsgErr(false);
     try {
       await encryption.unlock(pass, remember);
       setPass('');
       setMsg('Unlocked.');
     } catch (e) {
+      setMsgErr(true);
       setMsg(e instanceof WrongPassphraseError ? 'That passphrase doesn’t match.' : 'Could not unlock.');
     } finally {
       setBusy(false);
@@ -497,6 +524,7 @@ export function SyncSection({ rt }: { rt: Runtime }) {
 
   const disable = async () => {
     setBusy(true);
+    setMsgErr(false);
     await encryption.disable(rt.cloud);
     await rt.service.renameAll(false); // plain Markdown with readable names again
     await rt.mirror.sync();
@@ -508,170 +536,275 @@ export function SyncSection({ rt }: { rt: Runtime }) {
     <input type="password" autoComplete="new-password" spellCheck={false} data-1p-ignore data-testid={testid} aria-label={label} placeholder={label} className={input} value={value} onChange={(e) => set(e.target.value)} />
   );
 
+  const dbxRedirect = redirectUri();
+  const webOrigin = typeof location !== 'undefined' ? location.origin : '';
+
   return (
     <div className={section}>
       <h3 className={h3}>Sync</h3>
-      {(
-        <>
-          <p className={note}>Each task is a Markdown file in {folder}: Inbox, a folder per project under Projects, plus Incubator and Templates. Without sync, this device works on its own.</p>
-          <div className="flex gap-1" role="radiogroup" aria-label="Cloud drive" data-testid="sync-provider">
-            {(['dropbox', 'gdrive', 'github'] as const).map((p) => (
-              <button key={p} type="button" role="radio" aria-checked={provider === p} onClick={() => void switchTo(p)} className={`min-h-12 rounded-full px-4 text-[15px] ${provider === p ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
-                {p === 'dropbox' ? 'Dropbox' : p === 'github' ? 'GitHub' : 'Google Drive'}
-              </button>
-            ))}
-          </div>
-          {switching ? (
-            <p className={note}>Switching…</p>
-          ) : !available || ownKey ? (
-            <div className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="own-app">
-              <p className="text-[15px] font-medium text-ink">{provider === 'dropbox' ? 'Use your own Dropbox app' : 'Use your own Google client'}</p>
-              {provider === 'dropbox' ? (
-                <>
-                  <p className={note}>
-                    {available ? '' : 'This build has no Dropbox app key. '}Make a free app at dropbox.com/developers/apps (Scoped access, App folder), turn on files.content.write and files.content.read under Permissions, then paste its App key. It isn’t a secret.
-                  </p>
-                  <input className={input} aria-label="Dropbox app key" placeholder="App key" spellCheck={false} autoCapitalize="off" value={apps.dropbox ?? ''} onChange={(e) => setApps({ ...apps, dropbox: e.target.value.trim() })} />
-                </>
-              ) : (
-                <>
-                  <p className={note}>
-                    {available ? '' : 'This build has no Google client ID. '}In Google Cloud, enable the Drive API and create an OAuth client ({platform === 'tauri' ? 'type “Desktop app”' : 'type “Web application”, with this site as an authorised origin'}).
-                  </p>
-                  {platform === 'tauri' ? (
-                    <>
-                      <input className={input} aria-label="Google client ID" placeholder="…apps.googleusercontent.com" spellCheck={false} value={apps.googleDesktop ?? ''} onChange={(e) => setApps({ ...apps, googleDesktop: e.target.value.trim() })} />
-                      <input className={input} aria-label="Google client secret" placeholder="Client secret (desktop apps get one; it isn’t confidential)" spellCheck={false} value={apps.googleDesktopSecret ?? ''} onChange={(e) => setApps({ ...apps, googleDesktopSecret: e.target.value.trim() })} />
-                    </>
-                  ) : (
-                    <input className={input} aria-label="Google client ID" placeholder="…apps.googleusercontent.com" spellCheck={false} value={apps.googleWeb ?? ''} onChange={(e) => setApps({ ...apps, googleWeb: e.target.value.trim() })} />
-                  )}
-                </>
-              )}
-              <div className="flex flex-wrap gap-2">
+      <>
+        <p className={note}>Each task is a Markdown file in {folder}: Inbox, a folder per project under Projects, plus Incubator and Templates. Without sync, this device works on its own.</p>
+        <div className="flex flex-wrap gap-1" role="radiogroup" aria-label="Cloud drive" data-testid="sync-provider">
+          {(
+            [
+              ['file', 'Backup / File'],
+              ['github', 'GitHub'],
+              ['dropbox', 'Dropbox'],
+              ['gdrive', 'Google Drive'],
+            ] as const
+          ).map(([p, label]) => (
+            <button key={p} type="button" role="radio" aria-checked={provider === p} onClick={() => void switchTo(p)} className={`min-h-12 rounded-full px-4 text-[15px] ${provider === p ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {switching ? (
+          <p className={note}>Switching…</p>
+        ) : provider === 'file' ? (
+          <>
+            {connected && (
+              <div className="flex flex-wrap items-center gap-3">
+                <SyncStatusPanel rt={rt} />
+                <span className={note}>Active sync linked</span>
                 <button
                   type="button"
-                  className={btn}
-                  onClick={() => {
-                    setCloudApps(apps);
-                    setOwnKey(false);
-                    setMsg('Saved. Now connect.');
+                  className={ghost}
+                  onClick={async () => {
+                    rt.mirror.stop();
+                    await rt.cloud.disconnect();
+                    await rt.mirror.reset();
+                    await encryption.lock();
+                    setConnected(false);
                   }}
                 >
-                  Save
+                  Unlink file / folder
                 </button>
-                {ownKey && (
-                  <button type="button" className={ghost} onClick={() => setOwnKey(false)}>
-                    Cancel
-                  </button>
+              </div>
+            )}
+            <BackupFilePanel rt={rt} connected={connected} onConnected={connected$} />
+          </>
+        ) : !available || ownKey ? (
+          <div className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="own-app">
+            <p className="text-[15px] font-medium text-ink">{provider === 'dropbox' ? 'Set up your Dropbox app' : 'Set up your Google OAuth client'}</p>
+            {provider === 'dropbox' ? (
+              <>
+                <ol className={`${note} list-decimal pl-5`}>
+                  <li>
+                    Create a free app at <b>dropbox.com/developers/apps</b> (<b>Scoped access</b> → <b>App folder</b>).
+                  </li>
+                  <li>
+                    Open the <b>Permissions</b> tab, tick ALL FOUR boxes: <code>files.metadata.read</code>, <code>files.metadata.write</code>, <code>files.content.read</code>, and <code>files.content.write</code> — then scroll down and click <b>Submit</b>!
+                  </li>
+                  <li>
+                    Open the <b>Settings</b> tab, copy the <b>App key</b> (not secret), and paste it below. Code sign-in needs no Redirect URI; if you prefer browser redirect, add <code>{dbxRedirect}</code> under Redirect URIs.
+                  </li>
+                </ol>
+                {platform !== 'capacitor' && (
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 truncate rounded border border-rule bg-paper px-2 py-1 text-[12px] text-ink">{dbxRedirect}</code>
+                    <button
+                      type="button"
+                      className={`${ghost} min-h-9 border border-rule px-2 text-[13px]`}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(dbxRedirect);
+                        setCopiedUri(true);
+                        setTimeout(() => setCopiedUri(false), 1800);
+                      }}
+                    >
+                      {copiedUri ? 'Copied' : 'Copy URI'}
+                    </button>
+                  </div>
                 )}
-              </div>
-            </div>
-          ) : codeFlow ? (
-            <form
-              className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3"
-              data-testid="dropbox-code"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void finishCode();
-              }}
-            >
-              <p className={note}>Dropbox opened in your browser. Tap Allow, copy the code it shows, and paste it here.</p>
-              <input className={input} aria-label="Dropbox code" placeholder="Paste the code" spellCheck={false} autoCapitalize="off" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
-              <div className="flex flex-wrap gap-2">
-                <button type="submit" className={btn} disabled={!code.trim()}>
-                  Connect
-                </button>
-                <button type="button" className={ghost} onClick={() => void startDropboxCode().then(setCodeFlow)}>
-                  Open Dropbox again
-                </button>
-                <button type="button" className={ghost} onClick={() => setCodeFlow(null)}>
-                  Cancel
-                </button>
-              </div>
-            </form>
-          ) : !connected && provider === 'github' ? (
-            <GitHubConnect onConnected={() => (setConnected(true), void rt.mirror.start())} />
-          ) : connected ? (
-            <div className="flex flex-wrap items-center gap-3">
-              <SyncStatusPanel rt={rt} />
-              <span className={note}>Connected to {rt.cloud.name}</span>
-              <button type="button" className={ghost} onClick={() => void rt.mirror.sync()}>
-                Sync now
-              </button>
+                <input className={input} aria-label="Dropbox app key" placeholder="App key" spellCheck={false} autoCapitalize="off" value={apps.dropbox ?? ''} onChange={(e) => setApps({ ...apps, dropbox: e.target.value.trim() })} />
+              </>
+            ) : (
+              <>
+                <ol className={`${note} list-decimal pl-5`}>
+                  <li>
+                    In <b>console.cloud.google.com</b>, create/pick a project and enable <b>Google Drive API</b> (APIs &amp; Services → Library).
+                  </li>
+                  <li>
+                    Under <b>OAuth consent screen</b>, if Publishing status is “Testing”, add your Google email under <b>Test users</b>.
+                  </li>
+                  <li>
+                    Under <b>Credentials → Create OAuth client ID</b>, choose{' '}
+                    {platform === 'web' ? (
+                      <>
+                        <b>Web application</b> and add <code>{webOrigin}</code> under Authorized JavaScript origins.
+                      </>
+                    ) : (
+                      <>
+                        <b>Desktop app</b> (works on both Windows and Android with no SHA-1 needed) and paste both its Client ID and Client secret below.
+                      </>
+                    )}
+                  </li>
+                </ol>
+                {platform === 'web' && webOrigin && (
+                  <div className="flex items-center gap-2">
+                    <code className="flex-1 truncate rounded border border-rule bg-paper px-2 py-1 text-[12px] text-ink">{webOrigin}</code>
+                    <button
+                      type="button"
+                      className={`${ghost} min-h-9 border border-rule px-2 text-[13px]`}
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(webOrigin);
+                        setCopiedUri(true);
+                        setTimeout(() => setCopiedUri(false), 1800);
+                      }}
+                    >
+                      {copiedUri ? 'Copied' : 'Copy origin'}
+                    </button>
+                  </div>
+                )}
+                {platform !== 'web' ? (
+                  <>
+                    <input className={input} aria-label="Google client ID" placeholder="…apps.googleusercontent.com" spellCheck={false} value={apps.googleDesktop ?? ''} onChange={(e) => setApps({ ...apps, googleDesktop: e.target.value.trim() })} />
+                    <input className={input} aria-label="Google client secret" placeholder="Client secret (required by Google for Desktop OAuth clients)" spellCheck={false} value={apps.googleDesktopSecret ?? ''} onChange={(e) => setApps({ ...apps, googleDesktopSecret: e.target.value.trim() })} />
+                  </>
+                ) : (
+                  <input className={input} aria-label="Google client ID" placeholder="…apps.googleusercontent.com" spellCheck={false} value={apps.googleWeb ?? ''} onChange={(e) => setApps({ ...apps, googleWeb: e.target.value.trim() })} />
+                )}
+              </>
+            )}
+            <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                className={ghost}
-                onClick={async () => {
-                  rt.mirror.stop();
-                  await rt.cloud.disconnect();
-                  await rt.mirror.reset();
-                  await encryption.lock();
-                  setConnected(false);
+                className={btn}
+                onClick={() => {
+                  setCloudApps(apps);
+                  setOwnKey(false);
+                  setMsgErr(false);
+                  setMsg('Saved. Now connect.');
                 }}
               >
-                Sign out
+                Save
               </button>
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2">
-              <button type="button" className={`${btn} self-start`} onClick={() => void connect()} data-testid="connect-cloud">
-                Connect {provider === 'dropbox' ? 'Dropbox' : 'Google Drive'}
-              </button>
-              <div className="flex flex-wrap gap-x-4 gap-y-1">
-                {provider === 'dropbox' && !prefersCodeSignIn() && (
-                  <button type="button" className="text-[14px] text-ink-soft underline" onClick={() => void startDropboxCode().then(setCodeFlow).catch((e) => setMsg(String(e)))}>
-                    Sign in with a code instead
-                  </button>
-                )}
-                <button type="button" className="text-[14px] text-ink-soft underline" onClick={() => setOwnKey(true)}>
-                  Use my own {provider === 'dropbox' ? 'Dropbox app key' : 'Google client ID'}
+              {ownKey && (
+                <button type="button" className={ghost} onClick={() => setOwnKey(false)}>
+                  Cancel
                 </button>
-              </div>
+              )}
             </div>
-          )}
-          {msg && <p className={note} data-testid="sync-msg">{msg}</p>}
+          </div>
+        ) : codeFlow ? (
+          <form
+            className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3"
+            data-testid="dropbox-code"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void finishCode();
+            }}
+          >
+            <p className={note}>Dropbox opened in your browser requesting read + write access. Tap Allow, copy the code it shows, and paste it here.</p>
+            <input className={input} aria-label="Dropbox code" placeholder="Paste the code" spellCheck={false} autoCapitalize="off" autoComplete="off" value={code} onChange={(e) => setCode(e.target.value)} autoFocus />
+            <div className="flex flex-wrap gap-2">
+              <button type="submit" className={btn} disabled={!code.trim()}>
+                Connect
+              </button>
+              <button type="button" className={ghost} onClick={() => void startDropboxCode().then(setCodeFlow)}>
+                Open Dropbox again
+              </button>
+              <button type="button" className={ghost} onClick={() => setCodeFlow(null)}>
+                Cancel
+              </button>
+            </div>
+          </form>
+        ) : !connected && provider === 'github' ? (
+          <GitHubConnect onConnected={connected$} />
+        ) : connected ? (
+          <div className="flex flex-wrap items-center gap-3">
+            <SyncStatusPanel rt={rt} />
+            <span className={note}>Connected to {rt.cloud.name}</span>
+            <button type="button" className={ghost} onClick={() => void rt.mirror.sync()}>
+              Sync now
+            </button>
+            <button
+              type="button"
+              className={ghost}
+              onClick={async () => {
+                rt.mirror.stop();
+                await rt.cloud.disconnect();
+                await rt.mirror.reset();
+                await encryption.lock();
+                setConnected(false);
+              }}
+            >
+              Sign out
+            </button>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-2">
+            <button type="button" className={`${btn} self-start`} onClick={() => void connect()} data-testid="connect-cloud">
+              Connect {provider === 'dropbox' ? 'Dropbox' : 'Google Drive'}
+            </button>
+            <div className="flex flex-wrap gap-x-4 gap-y-1">
+              {provider === 'dropbox' && prefersCodeSignIn() && platform !== 'capacitor' && (
+                <button type="button" className="text-[14px] text-ink-soft underline" onClick={() => void connect(true)}>
+                  Sign in with browser redirect instead
+                </button>
+              )}
+              {provider === 'dropbox' && !prefersCodeSignIn() && (
+                <button type="button" className="text-[14px] text-ink-soft underline" onClick={() => void startDropboxCode().then(setCodeFlow).catch((e) => (setMsgErr(true), setMsg(String(e))))}>
+                  Sign in with a code instead
+                </button>
+              )}
+              <button type="button" className="text-[14px] text-ink-soft underline" onClick={() => setOwnKey(true)}>
+                {provider === 'dropbox' ? 'Edit Dropbox app key & permissions guide' : 'Use my own Google client ID'}
+              </button>
+            </div>
+          </div>
+        )}
 
-          {connected && (
-            <div className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="encryption">
-              <p className="text-[16px] font-medium text-ink">Encryption {enc === 'unlocked' ? 'is on' : enc === 'locked' ? 'is on (locked)' : enc === 'off' ? 'is off' : ''}</p>
-              <p className={note}>
-                Encrypts every task before it leaves this device (AES-256, key made from your passphrase on the device). {rt.cloud.name} only sees scrambled files named by task id.
-                The passphrase is never uploaded and can’t be recovered: if you forget it, the synced copy can’t be read (this device’s copy is still fine). Zapier drop files stay plain text.
-              </p>
-              {enc === 'off' && (
-                <>
-                  {passInput(pass, setPass, 'Create a passphrase', 'pass1')}
-                  {passInput(pass2, setPass2, 'Type it again', 'pass2')}
-                  {pass && passphraseProblem(pass) && <p className="text-[14px] text-pen-red">{passphraseProblem(pass)}</p>}
-                  {canRememberKeys && <Toggle on={remember} onChange={setRemember} label="Remember on this device" />}
-                  <button type="button" className={`${btn} self-start`} disabled={busy || !pass} onClick={() => void enable()}>
-                    Turn on encryption
-                  </button>
-                </>
-              )}
-              {enc === 'locked' && (
-                <>
-                  {passInput(pass, setPass, 'Passphrase', 'unlock-pass')}
-                  {canRememberKeys && <Toggle on={remember} onChange={setRemember} label="Remember on this device" />}
-                  <button type="button" className={`${btn} self-start`} disabled={busy || !pass} onClick={() => void unlock()}>
-                    Unlock sync
-                  </button>
-                </>
-              )}
-              {enc === 'unlocked' && (
-                <button type="button" className={`${ghost} self-start text-pen-red`} disabled={busy} onClick={() => void disable()}>
-                  Turn off encryption
+        {msg && (
+          <p className={`text-[14px] ${msgErr ? 'text-pen-red' : 'text-ink-soft'}`} data-testid="sync-msg">
+            {msg}
+          </p>
+        )}
+
+        {connected && (
+          <div className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="encryption">
+            <p className="text-[16px] font-medium text-ink">Encryption {enc === 'unlocked' ? 'is on' : enc === 'locked' ? 'is on (locked)' : enc === 'off' ? 'is off' : ''}</p>
+            <p className={note}>
+              Encrypts every task before it leaves this device (AES-256, key made from your passphrase on the device). {rt.cloud.name} only sees scrambled files named by task id.
+              The passphrase is never uploaded and can’t be recovered: if you forget it, the synced copy can’t be read (this device’s copy is still fine). Zapier drop files stay plain text.
+            </p>
+            {enc === 'off' && (
+              <>
+                {passInput(pass, setPass, 'Create a passphrase', 'pass1')}
+                {passInput(pass2, setPass2, 'Type it again', 'pass2')}
+                {pass && passphraseProblem(pass) && <p className="text-[14px] text-pen-red">{passphraseProblem(pass)}</p>}
+                {canRememberKeys && <Toggle on={remember} onChange={setRemember} label="Remember on this device" />}
+                <button type="button" className={`${btn} self-start`} disabled={busy || !pass} onClick={() => void enable()}>
+                  Turn on encryption
                 </button>
-              )}
-            </div>
-          )}
+              </>
+            )}
+            {enc === 'locked' && (
+              <>
+                {passInput(pass, setPass, 'Passphrase', 'unlock-pass')}
+                {canRememberKeys && <Toggle on={remember} onChange={setRemember} label="Remember on this device" />}
+                <button type="button" className={`${btn} self-start`} disabled={busy || !pass} onClick={() => void unlock()}>
+                  Unlock sync
+                </button>
+              </>
+            )}
+            {enc === 'unlocked' && (
+              <button type="button" className={`${ghost} self-start text-pen-red`} disabled={busy} onClick={() => void disable()}>
+                Turn off encryption
+              </button>
+            )}
+          </div>
+        )}
+
+        <SyncLogPanel provider={rt.cloud.name} />
+
+        {provider !== 'file' && (
           <p className={note}>
             Zapier / Make: have them create a plain .txt file in <code className="rounded bg-paper-2 px-1">{folder} › {DROPS}</code>. It becomes a task next time the app opens or gets focus.
             {provider === 'gdrive' && ' (Google Drive needs the full “drive” scope for this, because files made by Zapier are hidden from this app under the default scope.)'}
           </p>
-        </>
-      )}
+        )}
+      </>
     </div>
   );
 }
@@ -833,7 +966,7 @@ function CalendarPicker() {
   const load = async () => {
     setErr('');
     try {
-      if (platform !== 'capacitor' && !(await googleAuth.connected())) await googleAuth.signIn();
+      if (platform !== 'capacitor' && !(await googleAuth.connected())) await googleAuth.signIn('calendar');
       setList(await listCalendars());
     } catch (e) {
       setErr(String((e as Error).message ?? e));

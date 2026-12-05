@@ -42,9 +42,13 @@ import kotlinx.coroutines.launch
 class TriageNativePlugin : Plugin() {
     companion object {
         private const val REQ_GOOGLE_AUTH = 4711
+        private const val REQ_PICK_SYNC_FILE = 4712
+        private const val REQ_CREATE_SYNC_FILE = 4713
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    @Volatile
+    private var activeLoopbackServer: java.net.ServerSocket? = null
 
     override fun load() {
         CaptureQueue.listener = { notifyListeners("capture", JSObject()) }
@@ -55,6 +59,7 @@ class TriageNativePlugin : Plugin() {
     override fun handleOnDestroy() {
         CaptureQueue.listener = null
         CommandQueue.listener = null
+        runCatching { activeLoopbackServer?.close() }
         super.handleOnDestroy()
     }
 
@@ -156,9 +161,10 @@ class TriageNativePlugin : Plugin() {
         call.resolve()
     }
 
-    // ---------- Google sign-in for Drive sync ----------
+    // ---------- Google sign-in & loopback OAuth ----------
 
     private var pendingAuthCallId: String? = null
+    private var pendingSyncFileCallId: String? = null
 
     @PluginMethod
     fun googleAuthorize(call: PluginCall) {
@@ -179,9 +185,172 @@ class TriageNativePlugin : Plugin() {
             .addOnFailureListener { e -> call.reject(e.message ?: "Google sign-in failed") }
     }
 
+    /** Loopback OAuth for Google Desktop OAuth clients on Android (no SHA-1 fingerprint needed). */
+    @PluginMethod
+    fun oauthLoopback(call: PluginCall) {
+        val authUrl = call.getString("url") ?: return call.reject("url missing")
+        val port = call.getInt("port") ?: 53683
+        val settled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val rejectOnce: (String) -> Unit = { m -> if (settled.compareAndSet(false, true)) call.reject(m) }
+        val resolveOnce: (JSObject) -> Unit = { o -> if (settled.compareAndSet(false, true)) call.resolve(o) }
+        scope.launch(Dispatchers.IO) {
+            runCatching { activeLoopbackServer?.close() }
+            val server = try {
+                java.net.ServerSocket(port, 1, java.net.InetAddress.getByName("127.0.0.1")).apply {
+                    reuseAddress = true
+                    soTimeout = 300_000
+                }
+            } catch (e: Exception) {
+                rejectOnce("Could not bind loopback port $port: ${e.message}")
+                return@launch
+            }
+            activeLoopbackServer = server
+            activity.runOnUiThread {
+                runCatching {
+                    activity.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authUrl)))
+                }.onFailure {
+                    rejectOnce("Could not open browser: ${it.message}")
+                    runCatching { server.close() }
+                }
+            }
+            try {
+                while (!server.isClosed) {
+                    val sock = server.accept()
+                    sock.soTimeout = 10_000
+                    val reader = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream()))
+                    val firstLine = reader.readLine() ?: ""
+                    val path = firstLine.split(" ").getOrNull(1) ?: ""
+                    if (!path.startsWith("/auth/")) {
+                        sock.getOutputStream().write("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n".toByteArray())
+                        sock.close()
+                        continue
+                    }
+                    val parsed = Uri.parse("http://127.0.0.1$path")
+                    val err = parsed.getQueryParameter("error_description") ?: parsed.getQueryParameter("error")
+                    val html = if (err != null) {
+                        val safeErr = err.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+                        "<!doctype html><meta charset=utf-8><body style='font-family:system-ui;padding:2rem'><h2>Sign-in failed</h2><p>$safeErr</p></body>"
+                    } else {
+                        "<!doctype html><meta charset=utf-8><body style='font-family:system-ui;padding:2rem'><h2>Signed in</h2><p>Return to Hacer.</p></body>"
+                    }
+                    val bytes = html.toByteArray(Charsets.UTF_8)
+                    val header = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${bytes.size}\r\nConnection: close\r\n\r\n"
+                    sock.getOutputStream().write(header.toByteArray(Charsets.UTF_8))
+                    sock.getOutputStream().write(bytes)
+                    sock.close()
+                    if (err != null) {
+                        rejectOnce(err)
+                    } else {
+                        val code = parsed.getQueryParameter("code")
+                        val state = parsed.getQueryParameter("state")
+                        if (code != null && state != null) {
+                            resolveOnce(JSObject().put("code", code).put("state", state))
+                        } else {
+                            rejectOnce("Sign-in was cancelled")
+                        }
+                    }
+                    break
+                }
+            } catch (e: java.net.SocketTimeoutException) {
+                rejectOnce("Sign-in timed out")
+            } catch (e: Exception) {
+                rejectOnce(e.message ?: "Sign-in interrupted")
+            } finally {
+                runCatching { server.close() }
+                if (activeLoopbackServer === server) activeLoopbackServer = null
+            }
+        }
+    }
+
+    // ---------- Active backup file sync via Android Storage Access Framework ----------
+
+    @PluginMethod
+    fun pickSyncFile(call: PluginCall) {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        bridge.saveCall(call)
+        pendingSyncFileCallId = call.callbackId
+        @Suppress("DEPRECATION")
+        activity.startActivityForResult(intent, REQ_PICK_SYNC_FILE)
+    }
+
+    @PluginMethod
+    fun createSyncFile(call: PluginCall) {
+        val name = call.getString("name") ?: "hacer-sync.hacer.json"
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/json"
+            putExtra(Intent.EXTRA_TITLE, name)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
+        }
+        bridge.saveCall(call)
+        pendingSyncFileCallId = call.callbackId
+        @Suppress("DEPRECATION")
+        activity.startActivityForResult(intent, REQ_CREATE_SYNC_FILE)
+    }
+
+    @PluginMethod
+    fun readSyncFile(call: PluginCall) {
+        val uriStr = call.getString("uri") ?: return call.reject("uri missing")
+        scope.launch(Dispatchers.IO) {
+            try {
+                val uri = Uri.parse(uriStr)
+                val text = context.contentResolver.openInputStream(uri)?.use { it.bufferedReader(Charsets.UTF_8).readText() } ?: ""
+                call.resolve(JSObject().put("content", text))
+            } catch (e: Exception) {
+                call.reject("Could not read sync file: ${e.message}")
+            }
+        }
+    }
+
+    @PluginMethod
+    fun writeSyncFile(call: PluginCall) {
+        val uriStr = call.getString("uri") ?: return call.reject("uri missing")
+        val content = call.getString("content") ?: ""
+        scope.launch(Dispatchers.IO) {
+            try {
+                val uri = Uri.parse(uriStr)
+                val stream = context.contentResolver.openOutputStream(uri, "wt")
+                    ?: context.contentResolver.openOutputStream(uri, "w")
+                    ?: throw IllegalStateException("File is read-only or unavailable")
+                stream.use { it.write(content.toByteArray(Charsets.UTF_8)) }
+                call.resolve()
+            } catch (e: Exception) {
+                call.reject("Could not write sync file: ${e.message}")
+            }
+        }
+    }
+
+    private fun displayNameOf(uri: Uri): String {
+        context.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) return c.getString(0) ?: uri.lastPathSegment ?: "hacer-sync.hacer.json"
+        }
+        return uri.lastPathSegment ?: "hacer-sync.hacer.json"
+    }
+
     @Deprecated("Capacitor forwards onActivityResult here")
     override fun handleOnActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.handleOnActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_PICK_SYNC_FILE || requestCode == REQ_CREATE_SYNC_FILE) {
+            val call = pendingSyncFileCallId?.let { bridge.getSavedCall(it) } ?: return
+            pendingSyncFileCallId = null
+            try {
+                val uri = data?.data
+                if (resultCode != android.app.Activity.RESULT_OK || uri == null) {
+                    call.reject("Cancelled")
+                } else {
+                    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
+                    call.resolve(JSObject().put("uri", uri.toString()).put("name", displayNameOf(uri)))
+                }
+            } finally {
+                bridge.releaseCall(call)
+            }
+            return
+        }
         if (requestCode != REQ_GOOGLE_AUTH) return
         val call = pendingAuthCallId?.let { bridge.getSavedCall(it) } ?: return
         pendingAuthCallId = null
@@ -189,7 +358,7 @@ class TriageNativePlugin : Plugin() {
             val result = Identity.getAuthorizationClient(activity).getAuthorizationResultFromIntent(data)
             call.resolve(JSObject().put("accessToken", result.accessToken))
         } catch (e: ApiException) {
-            call.reject("Google sign-in was cancelled")
+            call.reject("Google sign-in failed (code ${e.statusCode}): ${e.message ?: "cancelled"}")
         } finally {
             bridge.releaseCall(call)
         }

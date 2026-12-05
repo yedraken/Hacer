@@ -31,3 +31,4 @@ export * from './search';
 export * from './csv';
 export * from './merge3';
 export * from './contexts';
+export * from './backup';

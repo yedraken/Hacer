@@ -1,14 +1,18 @@
 // GitHub as a sync drive: your tasks as Markdown in a (private) repository, every sync a commit.
 // Uses GitHub's REST API (works in the browser; no git binary, no server of ours). Auth is a
-// fine-grained personal access token with "Contents: read and write" on that one repository.
+// fine-grained personal access token with "Contents: Read and write" on that repository (or a classic PAT with "repo").
 import { secrets } from '../adapters/secrets';
 import { platform } from '../adapters/platform';
+import { syncLog } from '../sync/syncLog';
 import { ConflictError, NotFoundError, StorageAuthError, StorageOfflineError, type ListResult, type RemoteEntry, type StorageAdapter } from './storageAdapter';
 
 export const SECRET_GITHUB = 'github_token';
 const API = 'https://api.github.com';
 const LS_TOKEN = 'hacer.githubToken';
 const LS_REPO = 'hacer.githubRepo';
+
+const PERM_HINT =
+  'For a fine-grained token: give it access to this repository with "Contents: Read and write". For a classic token: tick the "repo" scope.';
 
 export interface GitHubRepo {
   owner: string;
@@ -17,18 +21,22 @@ export interface GitHubRepo {
 }
 
 export async function githubToken(): Promise<string | null> {
-  if (platform === 'web') return localStorage.getItem(LS_TOKEN);
+  if (platform === 'web') return typeof localStorage !== 'undefined' ? localStorage.getItem(LS_TOKEN) : null;
   return secrets.get(SECRET_GITHUB).catch(() => null);
 }
 
 export async function setGithubToken(t: string | null): Promise<void> {
-  if (platform === 'web') return t ? localStorage.setItem(LS_TOKEN, t) : localStorage.removeItem(LS_TOKEN);
+  if (platform === 'web') {
+    if (typeof localStorage === 'undefined') return;
+    return t ? localStorage.setItem(LS_TOKEN, t) : localStorage.removeItem(LS_TOKEN);
+  }
   if (t) await secrets.set(SECRET_GITHUB, t);
   else await secrets.remove(SECRET_GITHUB);
 }
 
 export function githubRepo(): GitHubRepo | null {
   try {
+    if (typeof localStorage === 'undefined') return null;
     const r = JSON.parse(localStorage.getItem(LS_REPO) ?? 'null') as GitHubRepo | null;
     return r?.owner && r.name ? { ...r, branch: r.branch || 'main' } : null;
   } catch {
@@ -37,6 +45,7 @@ export function githubRepo(): GitHubRepo | null {
 }
 
 export function setGithubRepo(r: GitHubRepo | null): void {
+  if (typeof localStorage === 'undefined') return;
   if (r) localStorage.setItem(LS_REPO, JSON.stringify(r));
   else localStorage.removeItem(LS_REPO);
 }
@@ -45,6 +54,14 @@ export function setGithubRepo(r: GitHubRepo | null): void {
 export function parseRepo(s: string): { owner: string; name: string } | null {
   const m = /(?:github\.com[/:])?([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(s.trim());
   return m ? { owner: m[1], name: m[2] } : null;
+}
+
+/** Extracts a bare repository name from either "owner/name" or just "name". */
+export function parseRepoName(s: string): string {
+  const full = parseRepo(s);
+  if (full) return full.name;
+  const bare = s.trim().replace(/[^a-zA-Z0-9._-]/g, '-').replace(/^-+|-+$/g, '');
+  return bare || 'hacer-tasks';
 }
 
 const enc = (path: string) => path.replace(/^\/+/, '').split('/').map(encodeURIComponent).join('/');
@@ -57,59 +74,176 @@ function toB64(text: string): string {
 }
 
 function fromB64(b64: string): string {
-  const bin = atob(b64.replace(/\s+/g, ''));
+  const cleaned = b64.replace(/\s+/g, '');
+  if (!cleaned) return '';
+  const bin = atob(cleaned);
   const out = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
   return new TextDecoder().decode(out);
 }
 
-async function call<T>(path: string, init: RequestInit = {}, token?: string | null): Promise<{ status: number; body: T }> {
+interface CallResult<T> {
+  status: number;
+  body: T;
+  headers: Headers;
+}
+
+function bodyMessage(body: unknown, status: number): string {
+  if (body && typeof body === 'object') {
+    const b = body as { message?: string; errors?: { message?: string }[] };
+    const extra = b.errors?.map((e) => e.message).filter(Boolean).join('; ');
+    if (b.message && extra) return `${b.message} (${extra})`;
+    if (b.message) return b.message;
+  }
+  return `GitHub HTTP ${status}`;
+}
+
+function isRateLimit(status: number, headers: Headers, msg: string): boolean {
+  if (status === 429) return true;
+  if (status !== 403) return false;
+  return headers.get('x-ratelimit-remaining') === '0' || /rate limit|abuse detection/i.test(msg);
+}
+
+async function call<T>(path: string, init: RequestInit = {}, token?: string | null, attempt = 0): Promise<CallResult<T>> {
   const t = token ?? (await githubToken());
-  if (!t) throw new StorageAuthError('Not signed in to GitHub');
+  if (!t) throw new StorageAuthError('Not signed in to GitHub.');
   let res: Response;
   try {
     res = await fetch(`${API}${path}`, {
       ...init,
-      headers: { Accept: 'application/vnd.github+json', Authorization: `Bearer ${t}`, 'X-GitHub-Api-Version': '2022-11-28', ...(init.body ? { 'Content-Type': 'application/json' } : {}), ...(init.headers ?? {}) },
+      headers: {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${t}`,
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(init.body ? { 'Content-Type': 'application/json' } : {}),
+        ...(init.headers ?? {}),
+      },
     });
-  } catch {
-    throw new StorageOfflineError('GitHub unreachable');
+  } catch (e) {
+    throw new StorageOfflineError('GitHub unreachable (network error)', { detail: e instanceof Error ? e.message : String(e) });
   }
-  if (res.status === 401) throw new StorageAuthError('GitHub rejected the token');
-  if (res.status === 403 && res.headers.get('x-ratelimit-remaining') === '0') throw new StorageOfflineError('GitHub rate limit; try again later');
   const body = (res.status === 204 ? null : await res.json().catch(() => null)) as T;
-  return { status: res.status, body };
+  const msg = bodyMessage(body, res.status);
+
+  if (res.status === 401) {
+    throw new StorageAuthError(`GitHub rejected the token: ${msg}`, {
+      detail: msg,
+      hint: 'Check that the token was pasted completely and has not expired or been revoked.',
+    });
+  }
+  if (isRateLimit(res.status, res.headers, msg)) {
+    const retryAfter = Number(res.headers.get('retry-after') ?? '0');
+    // Brief automatic backoff on secondary rate limits during multi-file syncs.
+    if (attempt < 1 && retryAfter > 0 && retryAfter <= 5) {
+      syncLog.warn('GitHub', 'rate-limit', `Secondary rate limit on ${path}; waiting ${retryAfter}s and retrying`);
+      await new Promise((r) => setTimeout(r, retryAfter * 1000));
+      return call<T>(path, init, token, attempt + 1);
+    }
+    throw new StorageOfflineError(`GitHub rate limit (${res.status}): ${msg}`, {
+      detail: retryAfter ? `Retry after ${retryAfter}s` : msg,
+      hint: 'Wait a minute and tap Sync now. Choosing a less frequent sync interval helps avoid GitHub rate limits.',
+    });
+  }
+  return { status: res.status, body, headers: res.headers };
 }
 
-/** For the settings page: who the token belongs to, and whether it can write to the repo. */
-export async function checkGithub(token: string, repo: { owner: string; name: string }): Promise<{ ok: boolean; message: string; branch?: string }> {
+/** For the settings page: checks token validity, repo access, write scopes and empty status. */
+export async function checkGithub(token: string, repo: { owner: string; name: string }): Promise<{ ok: boolean; message: string; branch?: string; empty?: boolean }> {
+  syncLog.info('GitHub', 'check', `Checking access to ${repo.owner}/${repo.name}…`);
   try {
-    const r = await call<{ permissions?: { push?: boolean }; default_branch?: string; message?: string }>(`/repos/${repo.owner}/${repo.name}`, {}, token);
-    if (r.status === 404) return { ok: false, message: 'Repository not found, or the token can’t see it.' };
-    if (r.status !== 200) return { ok: false, message: r.body?.message ?? `GitHub said ${r.status}` };
-    if (r.body.permissions && !r.body.permissions.push) return { ok: false, message: 'The token can read this repository but not write to it.' };
-    return { ok: true, message: 'Connected', branch: r.body.default_branch ?? 'main' };
+    const r = await call<{ permissions?: { push?: boolean }; default_branch?: string; private?: boolean; size?: number; message?: string }>(`/repos/${repo.owner}/${repo.name}`, {}, token);
+    if (r.status === 404) {
+      const msg = `Repository ${repo.owner}/${repo.name} was not found, or this token doesn't have access to it.`;
+      syncLog.error('GitHub', 'check', msg, PERM_HINT);
+      return { ok: false, message: `${msg} ${PERM_HINT}` };
+    }
+    if (r.status === 403) {
+      const msg = `GitHub denied access (${bodyMessage(r.body, r.status)}). ${PERM_HINT}`;
+      syncLog.error('GitHub', 'check', msg);
+      return { ok: false, message: msg };
+    }
+    if (r.status !== 200) {
+      const msg = bodyMessage(r.body, r.status);
+      syncLog.error('GitHub', 'check', msg);
+      return { ok: false, message: msg };
+    }
+    // For classic PATs, verify the `repo` scope is present for private repos (or `public_repo` for public).
+    const oauthScopes = r.headers.get('x-oauth-scopes');
+    if (oauthScopes !== null) {
+      const list = oauthScopes.split(',').map((s) => s.trim()).filter(Boolean);
+      const needs = r.body.private ? 'repo' : null;
+      if (needs && !list.includes('repo')) {
+        const msg = `This classic GitHub token has scopes "${oauthScopes || 'none'}" and is missing the "repo" scope needed to write to a private repository.`;
+        syncLog.error('GitHub', 'check', msg);
+        return { ok: false, message: msg };
+      }
+      if (!r.body.private && !list.includes('repo') && !list.includes('public_repo')) {
+        const msg = `This classic GitHub token has scopes "${oauthScopes || 'none'}" and is missing "repo" or "public_repo" write scope.`;
+        syncLog.error('GitHub', 'check', msg);
+        return { ok: false, message: msg };
+      }
+    }
+    if (r.body.permissions && !r.body.permissions.push) {
+      const msg = 'The token can read this repository but cannot write to it.';
+      syncLog.error('GitHub', 'check', msg, PERM_HINT);
+      return { ok: false, message: `${msg} ${PERM_HINT}` };
+    }
+    const branch = r.body.default_branch || 'main';
+    const empty = r.body.size === 0;
+    syncLog.info('GitHub', 'check', `Verified ${repo.owner}/${repo.name} (branch=${branch}${empty ? ', empty repo' : ''})`);
+    return { ok: true, message: empty ? `Connected to empty repo (${branch}). First sync will create the initial commit.` : `Connected (${branch})`, branch, empty };
   } catch (e) {
-    return { ok: false, message: e instanceof Error ? e.message : 'Couldn’t reach GitHub' };
+    const err = syncLog.recordError('GitHub', 'check', e);
+    return { ok: false, message: err.hint ? `${err.message} ${err.hint}` : err.message };
   }
 }
 
 /** Make a private repository for Hacer under the token's account. */
-export async function createGithubRepo(token: string, name: string): Promise<{ owner: string; name: string } | string> {
-  const r = await call<{ name?: string; owner?: { login: string }; message?: string; errors?: { message: string }[] }>('/user/repos', { method: 'POST', body: JSON.stringify({ name, private: true, auto_init: true, description: 'My Hacer tasks (Markdown)' }) }, token);
-  if (r.status === 201 && r.body.owner && r.body.name) return { owner: r.body.owner.login, name: r.body.name };
-  return r.body?.errors?.[0]?.message ?? r.body?.message ?? `GitHub said ${r.status}`;
+export async function createGithubRepo(token: string, rawName: string): Promise<{ owner: string; name: string } | string> {
+  const name = parseRepoName(rawName);
+  syncLog.info('GitHub', 'create-repo', `Creating private repository "${name}"…`);
+  try {
+    const r = await call<{ name?: string; owner?: { login: string }; message?: string; errors?: { message: string }[] }>(
+      '/user/repos',
+      { method: 'POST', body: JSON.stringify({ name, private: true, auto_init: true, description: 'My Hacer tasks (Markdown)' }) },
+      token,
+    );
+    if (r.status === 201 && r.body.owner && r.body.name) {
+      syncLog.info('GitHub', 'create-repo', `Created ${r.body.owner.login}/${r.body.name}`);
+      return { owner: r.body.owner.login, name: r.body.name };
+    }
+    const msg = bodyMessage(r.body, r.status);
+    syncLog.error('GitHub', 'create-repo', `Failed to create repo (${r.status}): ${msg}`);
+    if (r.status === 403) {
+      return `${msg}. Creating a repository requires "Administration: Read and write" (or create an empty repo on GitHub yourself and paste its owner/name above).`;
+    }
+    return msg;
+  } catch (e) {
+    const err = syncLog.recordError('GitHub', 'create-repo', e);
+    return err.message;
+  }
 }
 
-type Tree = { tree: { path: string; type: 'blob' | 'tree'; sha: string }[]; truncated: boolean };
-type Compare = { status: string; files?: { filename: string; status: string; sha: string; previous_filename?: string }[]; commits?: unknown[] };
+type Tree = { tree?: { path: string; type: 'blob' | 'tree'; sha: string }[]; truncated?: boolean; message?: string };
+type Compare = { status?: string; files?: { filename: string; status: string; sha: string; previous_filename?: string }[]; commits?: unknown[]; message?: string };
+type ContentWriteResp = {
+  content?: { sha: string };
+  commit?: { sha?: string; parents?: { sha?: string }[] };
+  message?: string;
+};
+
+function isConflict422(msg: string): boolean {
+  return /\bsha\b|does not match|wasn't supplied|already exists|is at .+ but expected/i.test(msg);
+}
 
 export class GitHubAdapter implements StorageAdapter {
   readonly name = 'GitHub';
+  private repoEmpty = false;
+  private lastHeadSha: string | null = null;
 
   private repo(): GitHubRepo {
     const r = githubRepo();
-    if (!r) throw new StorageAuthError('No repository chosen');
+    if (!r) throw new StorageAuthError('No GitHub repository chosen.');
     return r;
   }
 
@@ -122,22 +256,47 @@ export class GitHubAdapter implements StorageAdapter {
     return !!githubRepo() && !!(await githubToken());
   }
 
+  currentCursor(): string | null {
+    return this.lastHeadSha;
+  }
+
+  private advanceHeadFromCommit(commit?: { sha?: string; parents?: { sha?: string }[] }) {
+    if (!commit?.sha) return;
+    const parentSha = commit.parents?.[0]?.sha;
+    if (this.lastHeadSha === 'empty' || !parentSha || parentSha === this.lastHeadSha) {
+      this.lastHeadSha = commit.sha;
+    }
+  }
+
   private async head(): Promise<{ sha: string; time: number } | null> {
-    const r = await call<{ object?: { sha: string } }>(`${this.base()}/git/ref/heads/${encodeURIComponent(this.repo().branch)}`);
-    if (r.status === 404 || r.status === 409) return null; // empty repository
-    if (r.status !== 200 || !r.body.object) throw new StorageOfflineError(`GitHub said ${r.status}`);
+    const r = await call<{ object?: { sha: string }; message?: string }>(`${this.base()}/git/ref/heads/${encodeURIComponent(this.repo().branch)}`);
+    if (r.status === 404 || r.status === 409) {
+      this.repoEmpty = true;
+      return null; // empty repository or branch not created yet
+    }
+    if (r.status === 403) {
+      throw new StorageAuthError(`GitHub denied reading branch "${this.repo().branch}": ${bodyMessage(r.body, r.status)}`, { hint: PERM_HINT });
+    }
+    if (r.status !== 200 || !r.body?.object) {
+      throw new StorageOfflineError(`GitHub ref lookup failed (${r.status}): ${bodyMessage(r.body, r.status)}`);
+    }
+    this.repoEmpty = false;
     const c = await call<{ committer?: { date: string }; tree?: { sha: string } }>(`${this.base()}/git/commits/${r.body.object.sha}`);
     return { sha: r.body.object.sha, time: Date.parse(c.body?.committer?.date ?? '') || Date.now() };
   }
 
   async list(cursor: string | null): Promise<ListResult> {
     const head = await this.head();
-    if (!head) return { files: [], deleted: [], folders: [], cursor: 'empty', reset: true };
+    if (!head) {
+      this.lastHeadSha = 'empty';
+      return { files: [], deleted: [], folders: [], cursor: 'empty', reset: true };
+    }
+    this.lastHeadSha = head.sha;
     if (cursor && cursor === head.sha) return { files: [], deleted: [], folders: [], cursor, reset: false };
     if (cursor && cursor !== 'empty') {
       const c = await call<Compare>(`${this.base()}/compare/${cursor}...${head.sha}`);
       // Fall back to a full listing if history was rewritten, or the change set is too big to list.
-      if (c.status === 200 && c.body.status !== 'diverged' && c.body.status !== 'behind' && (c.body.files?.length ?? 0) < 300) {
+      if (c.status === 200 && c.body && c.body.status !== 'diverged' && c.body.status !== 'behind' && (c.body.files?.length ?? 0) < 300) {
         const files: RemoteEntry[] = [];
         const deleted: string[] = [];
         for (const f of c.body.files ?? []) {
@@ -149,9 +308,21 @@ export class GitHubAdapter implements StorageAdapter {
         }
         return { files, deleted, folders: [], cursor: head.sha, reset: false };
       }
+      if (c.status !== 200) {
+        syncLog.warn('GitHub', 'list', `Compare ${cursor.slice(0, 7)}...${head.sha.slice(0, 7)} returned ${c.status}; falling back to full tree`);
+      }
     }
-    const commit = await call<{ tree: { sha: string } }>(`${this.base()}/git/commits/${head.sha}`);
+    const commit = await call<{ tree?: { sha: string }; message?: string }>(`${this.base()}/git/commits/${head.sha}`);
+    if (commit.status !== 200 || !commit.body?.tree?.sha) {
+      throw new StorageOfflineError(`GitHub commit lookup failed (${commit.status}): ${bodyMessage(commit.body, commit.status)}`);
+    }
     const tree = await call<Tree>(`${this.base()}/git/trees/${commit.body.tree.sha}?recursive=1`);
+    if (tree.status !== 200 || !Array.isArray(tree.body?.tree)) {
+      throw new StorageOfflineError(`GitHub tree lookup failed (${tree.status}): ${bodyMessage(tree.body, tree.status)}`);
+    }
+    if (tree.body.truncated) {
+      syncLog.warn('GitHub', 'list', 'GitHub returned a truncated file tree (very large repository)');
+    }
     return {
       files: tree.body.tree.filter((e) => e.type === 'blob').map((e) => ({ path: `/${e.path}`, rev: e.sha, serverModified: head.time })),
       deleted: [],
@@ -162,26 +333,73 @@ export class GitHubAdapter implements StorageAdapter {
   }
 
   async download(path: string): Promise<{ content: string; rev: string }> {
-    const r = await call<{ content?: string; sha: string; encoding?: string }>(`${this.base()}/contents/${enc(path)}?ref=${encodeURIComponent(this.repo().branch)}`);
+    const r = await call<{ content?: string; sha: string; size?: number; encoding?: string; message?: string }>(
+      `${this.base()}/contents/${enc(path)}?ref=${encodeURIComponent(this.repo().branch)}`,
+    );
     if (r.status === 404) throw new NotFoundError(path);
-    if (r.status !== 200) throw new StorageOfflineError(`GitHub said ${r.status}`);
+    if (r.status === 403) {
+      throw new StorageAuthError(`GitHub denied reading ${path}: ${bodyMessage(r.body, r.status)}`, { hint: PERM_HINT });
+    }
+    if (r.status !== 200 || !r.body) {
+      throw new StorageOfflineError(`GitHub download ${path} failed (${r.status}): ${bodyMessage(r.body, r.status)}`);
+    }
     let content = r.body.content ?? '';
-    if (!content && r.body.sha) {
-      // Over 1 MB: the contents API leaves it out; fetch the blob.
-      const b = await call<{ content: string }>(`${this.base()}/git/blobs/${r.body.sha}`);
-      content = b.body.content;
+    if (!content && r.body.sha && (r.body.size ?? 1) > 0) {
+      // Over 1 MB: the contents API leaves content out; fetch the blob directly.
+      const b = await call<{ content?: string; message?: string }>(`${this.base()}/git/blobs/${r.body.sha}`);
+      if (b.status !== 200) throw new StorageOfflineError(`GitHub blob fetch failed (${b.status}): ${bodyMessage(b.body, b.status)}`);
+      content = b.body?.content ?? '';
     }
     return { content: fromB64(content), rev: r.body.sha };
   }
 
   async upload(path: string, content: string, rev: string | null): Promise<{ rev: string }> {
     const name = path.split('/').pop() ?? path;
-    const r = await call<{ content?: { sha: string }; message?: string }>(`${this.base()}/contents/${enc(path)}`, {
-      method: 'PUT',
-      body: JSON.stringify({ message: `${rev ? 'Update' : 'Add'} ${name}`, content: toB64(content), branch: this.repo().branch, ...(rev ? { sha: rev } : {}) }),
-    });
-    if (r.status === 409 || r.status === 422) throw new ConflictError(path); // sha mismatch / already exists
-    if (r.status !== 200 && r.status !== 201) throw new StorageOfflineError(r.body?.message ?? `GitHub said ${r.status}`);
+    const put = (includeBranch: boolean) =>
+      call<ContentWriteResp>(`${this.base()}/contents/${enc(path)}`, {
+        method: 'PUT',
+        body: JSON.stringify({
+          message: `${rev ? 'Update' : 'Add'} ${name}`,
+          content: toB64(content),
+          ...(includeBranch ? { branch: this.repo().branch } : {}),
+          ...(rev ? { sha: rev } : {}),
+        }),
+      });
+
+    // On a brand-new empty repo (no commits/branches yet), passing `branch` causes GitHub 404 "Branch main not found".
+    let r = await put(!this.repoEmpty);
+    if (r.status === 404 && !this.repoEmpty && /branch|not found|empty/i.test(bodyMessage(r.body, r.status))) {
+      syncLog.warn('GitHub', 'upload', `Branch "${this.repo().branch}" not found on ${path}; retrying without branch (empty repo bootstrap)`);
+      r = await put(false);
+    }
+
+    const msg = bodyMessage(r.body, r.status);
+    if (r.status === 409) throw new ConflictError(path);
+    if (r.status === 422) {
+      if (isConflict422(msg)) throw new ConflictError(path);
+      throw new StorageOfflineError(`GitHub rejected upload of ${path} (422): ${msg}`, { detail: msg });
+    }
+    if (r.status === 403) {
+      throw new StorageAuthError(`GitHub denied writing ${path}: ${msg}`, { detail: msg, hint: PERM_HINT });
+    }
+    if (r.status === 404) {
+      throw new StorageAuthError(`GitHub returned 404 writing ${path}: ${msg}`, { detail: msg, hint: PERM_HINT });
+    }
+    if (r.status !== 200 && r.status !== 201) {
+      throw new StorageOfflineError(`GitHub upload ${path} failed (${r.status}): ${msg}`, { detail: msg });
+    }
+
+    if (this.repoEmpty) {
+      this.repoEmpty = false;
+      // Sync stored branch name with whatever default branch GitHub initialized.
+      const info = await call<{ default_branch?: string }>(this.base()).catch(() => null);
+      if (info?.status === 200 && info.body?.default_branch && info.body.default_branch !== this.repo().branch) {
+        const cur = this.repo();
+        setGithubRepo({ ...cur, branch: info.body.default_branch });
+        syncLog.info('GitHub', 'upload', `Initialized empty repo on branch "${info.body.default_branch}"`);
+      }
+    }
+    this.advanceHeadFromCommit(r.body?.commit);
     return { rev: r.body.content!.sha };
   }
 
@@ -189,10 +407,22 @@ export class GitHubAdapter implements StorageAdapter {
     let sha = rev ?? null;
     if (!sha) sha = (await this.download(path)).rev;
     const name = path.split('/').pop() ?? path;
-    const r = await call<{ message?: string }>(`${this.base()}/contents/${enc(path)}`, { method: 'DELETE', body: JSON.stringify({ message: `Delete ${name}`, sha, branch: this.repo().branch }) });
+    const r = await call<ContentWriteResp>(`${this.base()}/contents/${enc(path)}`, {
+      method: 'DELETE',
+      body: JSON.stringify({ message: `Delete ${name}`, sha, branch: this.repo().branch }),
+    });
+    const msg = bodyMessage(r.body, r.status);
     if (r.status === 404) throw new NotFoundError(path);
-    if (r.status === 409 || r.status === 422) throw new ConflictError(path);
-    if (r.status !== 200) throw new StorageOfflineError(r.body?.message ?? `GitHub said ${r.status}`);
+    if (r.status === 409) throw new ConflictError(path);
+    if (r.status === 422) {
+      if (isConflict422(msg)) throw new ConflictError(path);
+      throw new StorageOfflineError(`GitHub rejected delete of ${path} (422): ${msg}`, { detail: msg });
+    }
+    if (r.status === 403) {
+      throw new StorageAuthError(`GitHub denied deleting ${path}: ${msg}`, { detail: msg, hint: PERM_HINT });
+    }
+    if (r.status !== 200) throw new StorageOfflineError(`GitHub delete ${path} failed (${r.status}): ${msg}`, { detail: msg });
+    this.advanceHeadFromCommit(r.body?.commit);
   }
 
   async createFolder(): Promise<void> {
@@ -208,5 +438,27 @@ export class GitHubAdapter implements StorageAdapter {
 
   async disconnect(): Promise<void> {
     await setGithubToken(null);
+    this.lastHeadSha = null;
+    this.repoEmpty = false;
+    syncLog.info('GitHub', 'auth', 'Signed out of GitHub.');
+  }
+
+  /** Actively verifies read + write + delete permissions on the connected GitHub repository. */
+  async testConnection(): Promise<{ ok: boolean; message: string; detail?: string }> {
+    const r = this.repo();
+    const probe = `/.hacer_sync_check_${Date.now()}.txt`;
+    syncLog.info('GitHub', 'test', `Testing read + write on ${r.owner}/${r.name} (${r.branch})…`);
+    try {
+      const listing = await this.list(null);
+      const uploaded = await this.upload(probe, 'ok', null);
+      await this.download(probe);
+      await this.remove(probe, uploaded.rev);
+      const msg = `Read + write verified on ${r.owner}/${r.name}@${this.repo().branch} (${listing.files.length} files).`;
+      syncLog.info('GitHub', 'test', msg);
+      return { ok: true, message: msg };
+    } catch (e) {
+      const err = syncLog.recordError('GitHub', 'test', e);
+      return { ok: false, message: err.message, detail: err.hint || err.detail };
+    }
   }
 }

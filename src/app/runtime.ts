@@ -5,6 +5,7 @@ import { localDb, migrateLegacyDb } from '../storage/db';
 import { calendarPort } from './calendarSync';
 import { startScheduler } from './scheduler';
 import { DropboxAdapter } from '../storage/dropbox';
+import { FileSyncAdapter } from '../storage/fileSync';
 import { GitHubAdapter } from '../storage/github';
 import { GoogleDriveAdapter } from '../storage/googleDrive';
 import type { StorageAdapter } from '../storage/storageAdapter';
@@ -38,7 +39,7 @@ export const remoteFolders = signal<string[]>([]);
 
 /** Settings → Sync: change drive in place (no reload). The old drive stays signed in. */
 export function adapterFor(p: AppSettings['syncProvider']): StorageAdapter {
-  return p === 'gdrive' ? new GoogleDriveAdapter() : p === 'github' ? new GitHubAdapter() : new DropboxAdapter();
+  return p === 'gdrive' ? new GoogleDriveAdapter() : p === 'github' ? new GitHubAdapter() : p === 'file' ? new FileSyncAdapter() : new DropboxAdapter();
 }
 
 /** Mobile data on Android with "Wi-Fi only" on: hold sync until Wi-Fi. */
