@@ -677,15 +677,78 @@ export class TaskService {
   }
 
   /** Done/undone. Done sets completed_at and, for repeating tasks, writes the next copy (A12.2). */
-  async setStatus(path: string, status: Status, undo = true): Promise<Task | null> {
+  /** Extracts the linked task title from a promoted step like "[[Wash whites]]" (ignoring trailing @who ⏳). */
+  linkedStepTitle(text: string): string | null {
+    const m = /^\[\[(.+?)\]\](?:\s+@\S+)?(?:\s*⏳)?$/.exec(text.trim());
+    return m ? m[1].trim() : null;
+  }
+
+  async setStatus(
+    path: string,
+    status: Status,
+    undo = true,
+    opts: { completeSubtasks?: boolean; fromLinkedStep?: boolean } = {},
+  ): Promise<Task | null> {
     const t = await this.get(path);
     if (!t || t.status === status) return t;
-    if (status === 'done' && blockedPaths(await this.allTasks()).has(path)) {
+    const all = await this.allTasks();
+    if (status === 'done' && blockedPaths(all).has(path)) {
       showSnackbar({ key: `blocked-${t.id}`, message: `“${t.title}” waits for another task first.` });
       return t;
     }
     const done = status === 'done';
-    const next = await this.update(path, { status, completed_at: done ? new Date().toISOString() : null }, { skipTodayCheck: true, history: { type: done ? 'completed' : t.status === 'done' ? 'reopened' : 'status', from: t.status, to: status } });
+    const remaining = t.subtasks.filter((s) => !s.done).length;
+    if (done && remaining > 0 && !opts.completeSubtasks) {
+      showSnackbar({
+        key: `steps-${t.id}`,
+        message: `Finish the ${remaining} remaining step${remaining === 1 ? '' : 's'} on “${t.title}” first`,
+        action: {
+          label: 'Complete all & finish',
+          run: () => void this.setStatus(path, 'done', undo, { completeSubtasks: true }),
+        },
+      });
+      return t;
+    }
+
+    const patch: TaskPatch = { status, completed_at: done ? new Date().toISOString() : null };
+    const prevSubtasks = t.subtasks;
+    if (done && remaining > 0 && opts.completeSubtasks) {
+      patch.subtasks = t.subtasks.map((s) => ({ ...s, done: true, text: s.text.replace(/\s*⏳$/, '') }));
+    }
+
+    const next = await this.update(path, patch, {
+      skipTodayCheck: true,
+      history: { type: done ? 'completed' : t.status === 'done' ? 'reopened' : 'status', from: t.status, to: status },
+    });
+
+    // If we auto-completed all subtasks, also complete any linked [[Title]] child tasks.
+    if (done && remaining > 0 && opts.completeSubtasks) {
+      for (const s of prevSubtasks) {
+        if (s.done) continue;
+        const linked = this.linkedStepTitle(s.text);
+        if (!linked) continue;
+        const child = all.find((x) => x.path !== path && x.title.toLowerCase() === linked.toLowerCase() && x.status !== 'done');
+        if (child) await this.setStatus(child.path, 'done', false, { completeSubtasks: true, fromLinkedStep: true });
+      }
+    }
+
+    // Bidirectional sync: if this task is a linked [[step]] inside a parent task, keep that step in sync.
+    if (!opts.fromLinkedStep && (status === 'done' || status === 'todo')) {
+      const titleLower = t.title.toLowerCase();
+      for (const parent of all) {
+        if (parent.path === path || !parent.subtasks.length) continue;
+        const idx = parent.subtasks.findIndex((s) => this.linkedStepTitle(s.text)?.toLowerCase() === titleLower);
+        if (idx < 0 || parent.subtasks[idx].done === done) continue;
+        const updatedSteps = parent.subtasks.map((s, i) => (i === idx ? { ...s, done, text: done ? s.text.replace(/\s*⏳$/, '') : s.text } : s));
+        await this.update(parent.path, { subtasks: updatedSteps }, { skipTodayCheck: true });
+        if (done && parent.status !== 'done' && updatedSteps.every((s) => s.done)) {
+          await this.setStatus(parent.path, 'done', true);
+        } else if (!done && parent.status === 'done') {
+          await this.setStatus(parent.path, 'todo', false);
+        }
+      }
+    }
+
     let copyPath: string | null = null;
     let copyContent: string | null = null;
     if (done && t.recurrence) {
@@ -719,7 +782,13 @@ export class TaskService {
           label: 'Undo',
           run: async () => {
             const now = await this.get(path);
-            if (now) await this.update(path, { status: t.status, completed_at: null }, { skipTodayCheck: true, history: { type: 'reopened' } });
+            if (now) {
+              await this.update(
+                path,
+                { status: t.status, completed_at: null, ...(opts.completeSubtasks ? { subtasks: prevSubtasks } : {}) },
+                { skipTodayCheck: true, history: { type: 'reopened' } },
+              );
+            }
             if (copyPath) {
               const f = await this.db.files.get(copyPath);
               if (f && f.content === copyContent) await this.markDeleted(copyPath); // untouched: remove it
@@ -748,8 +817,33 @@ export class TaskService {
   async toggleSubtask(path: string, index: number): Promise<void> {
     const t = await this.get(path);
     if (!t || !t.subtasks[index]) return;
-    const subtasks = t.subtasks.map((s, i) => (i === index ? { ...s, done: !s.done, text: !s.done ? s.text.replace(/\s*⏳$/, '') : s.text } : s));
-    await this.update(path, { subtasks });
+    const nextDone = !t.subtasks[index].done;
+    const subtasks = t.subtasks.map((s, i) => (i === index ? { ...s, done: nextDone, text: nextDone ? s.text.replace(/\s*⏳$/, '') : s.text } : s));
+    await this.update(path, { subtasks }, { skipTodayCheck: true });
+
+    // If this step links to a promoted child task, sync the child task's status too.
+    const linked = this.linkedStepTitle(t.subtasks[index].text);
+    if (linked) {
+      const child = (await this.allTasks()).find((x) => x.path !== path && x.title.toLowerCase() === linked.toLowerCase());
+      if (child && (child.status === 'done') !== nextDone) {
+        await this.setStatus(child.path, nextDone ? 'done' : 'todo', false, { completeSubtasks: true, fromLinkedStep: true });
+      }
+    }
+
+    // Auto-complete the parent when the last remaining step is checked off, or reopen if a step is unchecked.
+    if (nextDone && t.status !== 'done' && subtasks.length > 0 && subtasks.every((s) => s.done)) {
+      await this.setStatus(path, 'done', true);
+    } else if (!nextDone && t.status === 'done') {
+      await this.setStatus(path, 'todo', false);
+    }
+  }
+
+  async addSubtask(path: string, text: string): Promise<void> {
+    const clean = text.trim();
+    if (!clean) return;
+    const t = await this.get(path);
+    if (!t) return;
+    await this.update(path, { subtasks: [...t.subtasks, { text: clean, done: false }] }, { skipTodayCheck: true });
   }
 
   async toggleStar(path: string): Promise<void> {
@@ -825,18 +919,64 @@ export class TaskService {
     return built.task.path;
   }
 
-  /** A step becomes its own task; the step line becomes a [[link]] to it (A14). */
+  /**
+   * A step becomes its own task (inheriting the parent's project, due date if unset, and @contexts);
+   * the step line becomes a clickable [[link]] whose completion stays in sync with the task.
+   */
   async stepToTask(path: string, index: number): Promise<string | null> {
     const t = await this.get(path);
     const step = t?.subtasks[index];
     if (!t || !step) return null;
-    const text = step.text.replace(/\s*⏳$/, '');
-    const built = buildTask(text, classifyOffline(text, await this.learned()), { project: t.project, taken: await this.taken(), source: 'typed', nameById: this.nameById() });
+
+    // Avoid duplicating if the step is already linked to an existing task.
+    const existingLink = this.linkedStepTitle(step.text);
+    if (existingLink) {
+      const existing = (await this.allTasks()).find((x) => x.path !== path && x.title.toLowerCase() === existingLink.toLowerCase());
+      if (existing) {
+        showSnackbar({
+          key: `step-task-${existing.id}`,
+          message: `Already a task: “${existing.title}”`,
+          action: { label: 'Open', run: () => window.dispatchEvent(new CustomEvent('open-task', { detail: { path: existing.path } })) },
+        });
+        return existing.path;
+      }
+    }
+
+    const text = (existingLink ?? step.text).replace(/\s*⏳$/, '').trim();
+    if (!text) return null;
+    const built = buildTask(text, classifyOffline(text, await this.learned()), {
+      project: t.project,
+      taken: await this.taken(),
+      source: 'typed',
+      nameById: this.nameById(),
+    });
     if (!built) return null;
-    await this.writeTask({ ...built.task, status: step.done ? 'done' : 'todo' }, { type: 'created', via: `step of ${t.title}` });
-    const subtasks = t.subtasks.map((s, i) => (i === index ? { ...s, text: `[[${built.task.title}]]` } : s));
+
+    // Inherit parent's due date (when the step had none) and @context tags so it shows up in the same list.
+    const parentContexts = t.tags.filter((tag) => tag.startsWith('@'));
+    const tags = [...new Set([...built.task.tags, ...parentContexts])];
+    const childTask: Task = {
+      ...built.task,
+      status: step.done ? 'done' : 'todo',
+      completed_at: step.done ? new Date().toISOString() : null,
+      due_date: built.task.due_date ?? t.due_date,
+      tags,
+      notes: `Part of [[${t.title}]]`,
+    };
+    await this.writeTask(childTask, { type: 'created', via: `step of ${t.title}` });
+    const subtasks = t.subtasks.map((s, i) => (i === index ? { ...s, text: `[[${childTask.title}]]` } : s));
     await this.update(path, { subtasks }, { skipTodayCheck: true });
-    return built.task.path;
+    showSnackbar({
+      key: `step-task-${childTask.id}`,
+      message: `Created task “${childTask.title}”`,
+      action: {
+        label: 'Open',
+        run: () => {
+          if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('open-task', { detail: { path: childTask.path } }));
+        },
+      },
+    });
+    return childTask.path;
   }
 
   // ---------- Incubator (A18) ----------

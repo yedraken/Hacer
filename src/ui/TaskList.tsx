@@ -97,6 +97,14 @@ export function TaskList({ tasks, listKey, testId, sequence, suggestions, onKeep
       onDelegate={() => app.delegate(t)}
       onSnooze={() => setSnoozing(t)}
       onStatus={(x, y) => setWheel({ t, x, y })}
+      onToggleSubtask={(idx) => void svc.toggleSubtask(t.path, idx)}
+      onAddSubtask={(text) => void svc.addSubtask(t.path, text)}
+      onCompleteAllSubtasks={() => void svc.setStatus(t.path, 'done', true, { completeSubtasks: true })}
+      onOpenLinkedTask={(title) => {
+        const hit = all.find((x) => x.path !== t.path && x.title.toLowerCase() === title.toLowerCase());
+        if (hit) app.openTask(hit);
+        else app.openTask(t);
+      }}
       sizes={s.tshirtSizes}
       waitsFor={(t.blocked_by ?? []).map((id) => byId.get(id)).find((b) => b && b.status !== 'done')?.title ?? null}
     />

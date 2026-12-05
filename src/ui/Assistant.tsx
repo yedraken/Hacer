@@ -82,7 +82,7 @@ function ActionPill({ owner, actions, dropped }: { owner: string; actions: Actio
 }
 
 function Chat() {
-  const { rt } = useApp();
+  const { rt, openSettings } = useApp();
   const s = useSettings();
   const { chat, busy } = useAssistant();
   const [text, setText] = useState('');
@@ -98,7 +98,23 @@ function Chat() {
   };
   return (
     <div className="flex min-h-full flex-col gap-3" data-testid="assistant-chat">
-      {!ready && <p className="rounded-lg border border-rule bg-card p-3 text-[14px] text-ink-soft">{s.strictPrivacy ? 'Strict privacy is on, so the assistant is off. Nothing is sent to an AI.' : 'The assistant uses your own AI key (DeepSeek, OpenAI, Anthropic and others). Add one in Settings → AI.'}</p>}
+      {!ready && (
+        <div className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3" data-testid="assistant-no-key">
+          <p className="text-[14px] leading-relaxed text-ink-soft">
+            {s.strictPrivacy
+              ? 'Strict privacy is on, so the AI assistant is off. Nothing is sent to an AI.'
+              : 'The AI assistant uses your own API key (Groq, DeepSeek, OpenAI, Anthropic and others). Add one in Settings to start chatting and sorting tasks.'}
+          </p>
+          <button
+            type="button"
+            className={`${btn} self-start`}
+            data-testid="assistant-open-settings"
+            onClick={() => openSettings(s.strictPrivacy ? 'flow' : 'ai')}
+          >
+            {s.strictPrivacy ? 'Open Privacy settings' : 'Add an API key in Settings'}
+          </button>
+        </div>
+      )}
       {!chat.length && ready && (
         <p className={note}>
           Ask about your tasks (“what’s left for today?”), or tell it what to change (“move the dentist to Friday and add a reminder”). It sees your open tasks, never your private notes. Every change it makes has an Undo.
@@ -172,7 +188,8 @@ function Chat() {
 
 /** Paste a meeting transcript, notes or an email and sort it into tasks. */
 export function PasteTranscript({ onSorted, initial = '' }: { onSorted: (id: string) => void; initial?: string }) {
-  const { rt } = useApp();
+  const { rt, openSettings } = useApp();
+  const s = useSettings();
   const [text, setText] = useState(initial);
   const ready = rt.service.hasAi();
   return (
@@ -198,7 +215,13 @@ export function PasteTranscript({ onSorted, initial = '' }: { onSorted: (id: str
         <button type="submit" className={btn} disabled={!text.trim() || !ready}>
           Sort into tasks
         </button>
-        <span className="text-[13px] text-pencil">{ready ? 'You review every task before it’s added.' : 'Add an AI key in Settings → AI first.'}</span>
+        {ready ? (
+          <span className="text-[13px] text-pencil">You review every task before it’s added.</span>
+        ) : (
+          <button type="button" className={`${ghost} border border-rule text-[13px]`} onClick={() => openSettings(s.strictPrivacy ? 'flow' : 'ai')}>
+            {s.strictPrivacy ? 'Turn off Strict privacy in Settings' : 'Add an API key in Settings'}
+          </button>
+        )}
       </div>
     </form>
   );

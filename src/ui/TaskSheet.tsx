@@ -22,7 +22,7 @@ import {
 } from '../core';
 import { Checkbox } from './Checkbox';
 import { useApp } from './ctx';
-import { AlarmClock, ArrowDown, ArrowUp, CalendarPlus, ICON, Loader2, Mail, Plus, Repeat, Share2, Sparkles, Sprout, Star, Trash2, X } from './icons';
+import { AlarmClock, ArrowDown, ArrowUp, CalendarPlus, ICON, Link2, Loader2, Mail, Plus, Repeat, Share2, Sparkles, Sprout, Star, Trash2, X } from './icons';
 import { SectionTitle, Segmented, Sheet, chip, input, note } from './kit';
 import { Backlinks, useLinkables } from './NoteEditor';
 import { ChipEditor, Markdown, SnoozeMenu, StatusBadge, WaitsFor, useStatuses } from './round3';
@@ -84,12 +84,13 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
     });
     return chain.current;
   };
-  const flush = () => {
+  const flush = (): Promise<void> => {
     if (textTimer.current) clearTimeout(textTimer.current);
     textTimer.current = null;
     const p = pending.current;
     pending.current = {};
-    if (Object.keys(p).length) void save(p);
+    if (Object.keys(p).length) return save(p);
+    return chain.current;
   };
   const setText = (patch: TaskPatch) => {
     setT((c) => ({ ...c, ...patch }) as Task);
@@ -181,7 +182,7 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
       }
     >
       <div className="flex items-start gap-1">
-        <Checkbox checked={t.status === 'done'} onToggle={() => void service.setStatus(pathRef.current, t.status === 'done' ? 'todo' : 'done').then(() => t.status !== 'done' && close())} label="Done" />
+        <Checkbox checked={t.status === 'done'} onToggle={() => void service.setStatus(pathRef.current, t.status === 'done' ? 'todo' : 'done').then((next) => t.status !== 'done' && next?.status === 'done' && close())} label="Done" />
         <textarea aria-label="Title" rows={1} className="min-h-12 flex-1 resize-none [field-sizing:content] break-words bg-transparent py-2.5 text-[20px] font-semibold leading-snug text-ink focus:outline-none" value={t.title} onChange={(e) => setText({ title: e.target.value.replace(/\n/g, ' ') })} onBlur={flush} />
       </div>
       {(t.chips?.length || t.custom_status) ? (
@@ -304,38 +305,124 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
 
           <Field label="Steps">
             <ul className="flex flex-col" data-testid="subtasks">
-              {t.subtasks.map((st, i) => (
-                <li key={i} className="flex min-h-12 items-center gap-1">
-                  <Checkbox small checked={st.done} onToggle={() => void service.toggleSubtask(pathRef.current, i)} label={`Step ${i + 1}`} />
-                  <input className="min-h-12 min-w-0 flex-1 bg-transparent text-[16px] text-ink focus:outline-none" value={st.text} aria-label={`Step ${i + 1}`} onChange={(e) => setText({ subtasks: t.subtasks.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)) })} onBlur={flush} />
-                  <details className="relative">
-                    <summary className="grid size-10 cursor-pointer list-none place-items-center rounded-full text-pencil hover:bg-paper-2" aria-label="Step actions">
-                      ⋯
-                    </summary>
-                    <div className="absolute right-0 z-10 flex w-48 flex-col rounded-md border border-rule bg-card shadow-lg">
-                      {i > 0 && (
-                        <button type="button" className="min-h-11 px-3 text-left text-[14px]" onClick={() => steps(t.subtasks.map((x, j) => (j === i - 1 ? t.subtasks[i] : j === i ? t.subtasks[i - 1] : x)))}>
-                          <ArrowUp {...ICON} size={14} className="inline" /> Move up
+              {t.subtasks.map((st, i) => {
+                const linkedTitle = service.linkedStepTitle(st.text);
+                const linkedTask = linkedTitle ? app.allTasks.find((x) => x.path !== t.path && x.title.toLowerCase() === linkedTitle.toLowerCase()) : null;
+                const closeStepMenu = (e: React.MouseEvent<HTMLElement>) => {
+                  const det = e.currentTarget.closest('details');
+                  if (det) det.open = false;
+                };
+                return (
+                  <li key={i} className="flex min-h-12 items-center gap-1">
+                    <Checkbox small checked={st.done} onToggle={() => void flush().then(() => service.toggleSubtask(pathRef.current, i))} label={`Step ${i + 1}`} />
+                    {linkedTask ? (
+                      <button
+                        type="button"
+                        className={`flex min-h-12 min-w-0 flex-1 items-center gap-1.5 text-left text-[16px] underline decoration-rule underline-offset-2 hover:decoration-ink ${st.done ? 'text-pencil line-through' : 'text-ink'}`}
+                        onClick={() => void flush().then(() => app.openTask(linkedTask))}
+                      >
+                        <Link2 {...ICON} size={15} className="shrink-0 text-pencil" />
+                        <span className="truncate">{linkedTask.title}</span>
+                      </button>
+                    ) : (
+                      <input
+                        className={`min-h-12 min-w-0 flex-1 bg-transparent text-[16px] focus:outline-none ${st.done ? 'text-pencil line-through' : 'text-ink'}`}
+                        value={st.text}
+                        aria-label={`Step ${i + 1}`}
+                        onChange={(e) => setText({ subtasks: t.subtasks.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)) })}
+                        onBlur={() => void flush()}
+                      />
+                    )}
+                    <details className="relative">
+                      <summary className="grid size-10 cursor-pointer list-none place-items-center rounded-full text-pencil hover:bg-paper-2" aria-label="Step actions">
+                        ⋯
+                      </summary>
+                      <div className="absolute right-0 z-10 flex w-52 flex-col rounded-md border border-rule bg-card shadow-lg">
+                        {i > 0 && (
+                          <button
+                            type="button"
+                            className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                            onClick={(e) => {
+                              closeStepMenu(e);
+                              steps(t.subtasks.map((x, j) => (j === i - 1 ? t.subtasks[i] : j === i ? t.subtasks[i - 1] : x)));
+                            }}
+                          >
+                            <ArrowUp {...ICON} size={14} className="inline" /> Move up
+                          </button>
+                        )}
+                        {i < t.subtasks.length - 1 && (
+                          <button
+                            type="button"
+                            className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                            onClick={(e) => {
+                              closeStepMenu(e);
+                              steps(t.subtasks.map((x, j) => (j === i + 1 ? t.subtasks[i] : j === i ? t.subtasks[i + 1] : x)));
+                            }}
+                          >
+                            <ArrowDown {...ICON} size={14} className="inline" /> Move down
+                          </button>
+                        )}
+                        {linkedTask ? (
+                          <>
+                            <button
+                              type="button"
+                              className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                              onClick={(e) => {
+                                closeStepMenu(e);
+                                void flush().then(() => app.openTask(linkedTask));
+                              }}
+                            >
+                              Open linked task
+                            </button>
+                            <button
+                              type="button"
+                              className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                              onClick={(e) => {
+                                closeStepMenu(e);
+                                steps(t.subtasks.map((x, j) => (j === i ? { ...x, text: linkedTask.title } : x)));
+                              }}
+                            >
+                              Unlink (keep as plain step)
+                            </button>
+                          </>
+                        ) : (
+                          <button
+                            type="button"
+                            className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                            onClick={(e) => {
+                              closeStepMenu(e);
+                              void flush().then(() => service.stepToTask(pathRef.current, i));
+                            }}
+                          >
+                            Make step a task
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                          onClick={(e) => {
+                            closeStepMenu(e);
+                            void flush();
+                            app.delegate(t, i);
+                          }}
+                        >
+                          Delegate…
                         </button>
-                      )}
-                      {i < t.subtasks.length - 1 && (
-                        <button type="button" className="min-h-11 px-3 text-left text-[14px]" onClick={() => steps(t.subtasks.map((x, j) => (j === i + 1 ? t.subtasks[i] : j === i ? t.subtasks[i + 1] : x)))}>
-                          <ArrowDown {...ICON} size={14} className="inline" /> Move down
+                        <button
+                          type="button"
+                          className="min-h-11 px-3 text-left text-[14px] text-pen-red hover:bg-paper-2"
+                          onClick={(e) => {
+                            closeStepMenu(e);
+                            steps(t.subtasks.filter((_, j) => j !== i));
+                          }}
+                        >
+                          Remove
                         </button>
-                      )}
-                      <button type="button" className="min-h-11 px-3 text-left text-[14px]" onClick={() => void service.stepToTask(pathRef.current, i)}>
-                        Make step a task
-                      </button>
-                      <button type="button" className="min-h-11 px-3 text-left text-[14px]" onClick={() => (flush(), app.delegate(t, i))}>
-                        Delegate…
-                      </button>
-                      <button type="button" className="min-h-11 px-3 text-left text-[14px] text-pen-red" onClick={() => steps(t.subtasks.filter((_, j) => j !== i))}>
-                        Remove
-                      </button>
-                    </div>
-                  </details>
-                </li>
-              ))}
+                      </div>
+                    </details>
+                  </li>
+                );
+              })}
             </ul>
             <form
               className="flex items-center gap-1"
@@ -356,10 +443,14 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
                 </button>
               ))}
               {t.subtasks.length > 0 && (
-                <button type="button" className={chip(false)} onClick={() => {
-                  const n = prompt('Save these steps as a workflow called', t.title);
-                  if (n) void service.saveWorkflow(pathRef.current, n).then(() => service.workflowNames().then(setWorkflows));
-                }}>
+                <button
+                  type="button"
+                  className={chip(false)}
+                  onClick={() => {
+                    const n = prompt('Save these steps as a workflow called', t.title);
+                    if (n) void service.saveWorkflow(pathRef.current, n).then(() => service.workflowNames().then(setWorkflows));
+                  }}
+                >
                   Save as workflow
                 </button>
               )}

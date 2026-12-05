@@ -230,6 +230,14 @@ export function App() {
   }, [s.wifiContexts]);
 
   useEffect(() => (project ? pushBack(() => setProject(null)) : undefined), [project]);
+  useEffect(() => {
+    const onOpenTask = (e: Event) => {
+      const path = (e as CustomEvent<{ path?: string }>).detail?.path;
+      if (path) openTask(path);
+    };
+    window.addEventListener('open-task', onOpenTask);
+    return () => window.removeEventListener('open-task', onOpenTask);
+  }, [allTasks]);
 
   if (capture && rt) return <CaptureScreen request={capture} rt={rt} onDone={() => setCapture(null)} />;
   if (!rt || !files)
@@ -254,6 +262,11 @@ export function App() {
     share: setSharing,
     openProject: setProject,
     openNote: setNote,
+    openSettings: (group) => {
+      setAssistantOpen(null);
+      setSettingsGroup(group);
+      setShowSettings(true);
+    },
   };
   const today = new Date();
   const todayYmd = `${today.getFullYear()}-${String(today.getMonth() + 1).padStart(2, '0')}-${String(today.getDate()).padStart(2, '0')}`;

@@ -4,10 +4,16 @@ import { useRef, useState, type HTMLAttributes } from 'react';
 import { SIZE_LABEL, agoLabel, createdAt, describeReminder, isDeepWork, isEvent, isQuickWin, isStarred, optimalTime, subtaskProgress, type DecayStage, type Task } from '../core';
 import { ChipRow, StatusBadge } from './round3';
 import { Checkbox } from './Checkbox';
-import { AlarmClock, ArrowDown, ArrowUp, Bell, CalendarDays, GripVertical, ICON, Lock, Repeat, Star } from './icons';
+import { AlarmClock, ArrowDown, ArrowUp, Bell, CalendarDays, ChevronDown, ChevronRight, GripVertical, ICON, Link2, Lock, Plus, Repeat, Star } from './icons';
 
 const SWIPE_PX = 72;
 const LONG_SWIPE_PX = 190;
+const LINKED_RE = /^\[\[(.+?)\]\](?:\s+@\S+)?(?:\s*⏳)?$/;
+
+function linkedTitleOf(text: string): string | null {
+  const m = LINKED_RE.exec(text.trim());
+  return m ? m[1].trim() : null;
+}
 
 export function dueLabel(due: string | null): { text: string; overdue: boolean } | null {
   if (!due) return null;
@@ -33,6 +39,11 @@ export interface RowActions {
   onSnooze?: () => void;
   /** Hold or right-click the checkbox (S19). */
   onStatus?: (x: number, y: number) => void;
+  /** Inline subtask interactions right on the main list. */
+  onToggleSubtask?: (index: number) => void;
+  onAddSubtask?: (text: string) => void;
+  onCompleteAllSubtasks?: () => void;
+  onOpenLinkedTask?: (title: string) => void;
 }
 
 interface Props extends RowActions {
@@ -58,12 +69,15 @@ export function TaskRow(p: Props) {
   const [striking, setStriking] = useState(false);
   const [dx, setDx] = useState(0);
   const [open, setOpen] = useState(false);
+  const [stepsOpen, setStepsOpen] = useState(false);
+  const [newStep, setNewStep] = useState('');
   const drag = useRef<{ x: number; y: number; active: boolean } | null>(null);
   const holdT = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tod = optimalTime(task);
   const due = dueLabel(task.due_date);
   const created = showCreated ? createdAt(task.id) : null;
   const prog = subtaskProgress(task);
+  const remainingSteps = prog.total - prog.done;
   const remind = describeReminder(task, p.reminderDefault ?? null);
   const width = typeof window !== 'undefined' ? window.innerWidth : 400;
   const longSwipe = Math.min(LONG_SWIPE_PX, width * 0.55);
@@ -71,6 +85,12 @@ export function TaskRow(p: Props) {
   const complete = () => {
     if (locked) return;
     if (task.status === 'done') return p.onComplete();
+    // If subtasks remain unfinished, expand them inline so the user can check them off (or finish all via snackbar).
+    if (remainingSteps > 0) {
+      setStepsOpen(true);
+      p.onComplete();
+      return;
+    }
     setStriking(true);
     if (navigator.vibrate) navigator.vibrate(12);
     setTimeout(p.onComplete, 260);
@@ -86,169 +106,262 @@ export function TaskRow(p: Props) {
 
   return (
     <li className={`relative list-none overflow-hidden ${suggestion ? 'my-1 rounded-lg border border-dashed border-pencil' : ''}`} data-testid="task-row" data-decay={decay || undefined} onKeyDown={(e) => e.key === 'Enter' && e.target === e.currentTarget && p.onOpen()}>
-      {(dx !== 0 || open) && (
-        <div aria-hidden={!open} className={`absolute inset-0 flex items-center ${dx > 0 ? 'justify-start bg-hl/40 px-4 text-hl-ink' : 'justify-end bg-paper-2'}`}>
-          {dx > 0 ? (
-            <span className="font-hand text-xl">done ✓</span>
-          ) : dx < -longSwipe ? (
-            <span className="px-4 font-hand text-xl text-ink">delegate ✉</span>
+      <div className="relative overflow-hidden">
+        {(dx !== 0 || open) && (
+          <div aria-hidden={!open} className={`absolute inset-0 flex items-center ${dx > 0 ? 'justify-start bg-hl/40 px-4 text-hl-ink' : 'justify-end bg-paper-2'}`}>
+            {dx > 0 ? (
+              <span className="font-hand text-xl">{remainingSteps > 0 ? `${remainingSteps} steps left` : 'done ✓'}</span>
+            ) : dx < -longSwipe ? (
+              <span className="px-4 font-hand text-xl text-ink">delegate ✉</span>
+            ) : (
+              <span className="flex">
+                {buttons.map(([label, fn, cls]) =>
+                  fn ? (
+                    <button
+                      key={label}
+                      type="button"
+                      tabIndex={open ? 0 : -1}
+                      className={`min-h-12 px-3 text-[14px] font-medium ${cls}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setOpen(false);
+                        fn();
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ) : null,
+                )}
+              </span>
+            )}
+          </div>
+        )}
+        <div
+          className={`relative flex min-h-14 items-center gap-1 pr-1 ${selected ? 'bg-paper-2' : ''} ${dx || open ? 'bg-paper' : ''}`}
+          style={{ transform: open ? 'translateX(-21rem)' : dx ? `translateX(${dx}px)` : undefined, touchAction: 'pan-y', transition: drag.current?.active ? 'none' : 'transform 160ms ease' }}
+          onPointerDown={(e) => {
+            if (e.pointerType !== 'mouse' && !(e.target as HTMLElement).closest('[data-grip]')) drag.current = { x: e.clientX, y: e.clientY, active: false };
+          }}
+          onPointerMove={(e) => {
+            const d = drag.current;
+            if (!d) return;
+            const mx = e.clientX - d.x;
+            if (!d.active && Math.abs(mx) > 12 && Math.abs(mx) > Math.abs(e.clientY - d.y) * 1.5) d.active = true;
+            if (d.active) setDx(open ? Math.min(0, mx - 336) : mx);
+          }}
+          onPointerUp={() => {
+            const d = drag.current;
+            drag.current = null;
+            if (d?.active) {
+              if (dx > SWIPE_PX && !locked) complete();
+              else if (dx < -longSwipe && p.onDelegate) p.onDelegate();
+              else if (dx < -SWIPE_PX) setOpen(true);
+              else if (open && dx > -200) setOpen(false);
+            }
+            setDx(0);
+          }}
+          onPointerCancel={() => {
+            drag.current = null;
+            setDx(0);
+          }}
+        >
+          {order && <span className="w-5 shrink-0 text-right text-[14px] tabular-nums text-pencil">{order.n}.</span>}
+          {locked ? (
+            <span className="grid size-12 shrink-0 place-items-center text-pencil" title="Waits for the step before it" aria-label="Locked: do the step before first">
+              <Lock {...ICON} size={16} />
+            </span>
           ) : (
-            <span className="flex">
-              {buttons.map(([label, fn, cls]) =>
-                fn ? (
-                  <button
-                    key={label}
-                    type="button"
-                    tabIndex={open ? 0 : -1}
-                    className={`min-h-12 px-3 text-[14px] font-medium ${cls}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setOpen(false);
-                      fn();
-                    }}
-                  >
-                    {label}
-                  </button>
-                ) : null,
+            <span
+              className="contents"
+              onContextMenu={(e) => {
+                if (!p.onStatus) return;
+                e.preventDefault();
+                p.onStatus(e.clientX, e.clientY);
+              }}
+              onPointerDown={(e) => {
+                if (!p.onStatus || e.pointerType === 'mouse') return;
+                const { clientX, clientY } = e;
+                holdT.current = setTimeout(() => {
+                  if (navigator.vibrate) navigator.vibrate(15);
+                  p.onStatus!(clientX, clientY);
+                }, 500);
+              }}
+              onPointerUp={() => holdT.current && clearTimeout(holdT.current)}
+              onPointerLeave={() => holdT.current && clearTimeout(holdT.current)}
+            >
+              {decay >= 7 && task.status !== 'done' ? (
+                <span className="relative">
+                  <Checkbox checked={striking} onToggle={complete} label={`Complete ${task.title}`} accent={quick} />
+                  <span aria-label={`Untouched for ${decay}+ days`} className="pointer-events-none absolute -right-0.5 top-1 text-[12px] text-pen-red">
+                    ⚠
+                  </span>
+                </span>
+              ) : (
+                <Checkbox checked={striking || task.status === 'done'} onToggle={complete} label={`Complete ${task.title}`} accent={quick} />
               )}
             </span>
           )}
+          <button type="button" className="flex min-h-14 min-w-0 flex-1 flex-col justify-center gap-0.5 text-left" onClick={(e) => (e.stopPropagation(), open ? setOpen(false) : p.onOpen())}>
+            <span className={`flex items-center gap-1.5 truncate text-[16px] leading-snug ${deep || locked || decay >= 7 || task.status === 'done' ? 'text-pencil' : 'text-ink'} ${striking ? 'strike' : task.status === 'done' ? 'line-through decoration-2' : ''}`}>
+              {isStarred(task) && <Star {...ICON} size={14} className="shrink-0 fill-current text-ink" aria-label="Important" />}
+              <span className="truncate">{task.title}</span>
+              <StatusBadge status={task.custom_status} />
+            </span>
+            <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] leading-tight text-pencil">
+              {task.project !== 'Inbox' && <span className="truncate">{task.project}</span>}
+              {due && (
+                <span className={due.overdue ? 'font-medium text-pen-red' : ''}>
+                  {task.project !== 'Inbox' ? '· ' : ''}
+                  {due.text}
+                  {task.due_time && ` ${task.due_time}`}
+                </span>
+              )}
+              {isEvent(task) && <CalendarDays {...ICON} size={13} aria-label="Event" />}
+              {task.recurrence && <Repeat {...ICON} size={13} aria-label="Repeats" />}
+              {tod && (
+                <span title={tod === 'morning' ? 'Best in the morning' : 'Fine for the afternoon'} aria-label={tod === 'morning' ? 'Best in the morning' : 'Fine for the afternoon'}>
+                  {tod === 'morning' ? '☀' : '◐'}
+                </span>
+              )}
+              {locked && p.waitsFor && <span>· waits for {p.waitsFor}</span>}
+              {due?.overdue && task.status !== 'done' && <span className="rounded bg-pen-red px-1 text-[11px] font-bold text-paper">Overdue</span>}
+              {task.chips?.length ? <ChipRow chips={task.chips} small /> : null}
+              {remind && (
+                <span className="flex items-center gap-0.5">
+                  {task.reminder ? <AlarmClock {...ICON} size={13} aria-hidden /> : <Bell {...ICON} size={13} aria-hidden />}
+                  {remind}
+                </span>
+              )}
+              {decay >= 14 && <span className="hl px-1 text-[12px]">{decay} days</span>}
+              {created && <span data-testid="created-ago">· added {agoLabel(created)}</span>}
+              {prog.total > 0 && !p.onToggleSubtask && <span data-testid="subtask-progress">· {prog.done}/{prog.total}</span>}
+              {task.tags.includes('waiting') && <span>· waiting{task.assignee !== 'self' ? ` on ${task.assignee}` : ''}</span>}
+            </span>
+          </button>
+
+          {prog.total > 0 && p.onToggleSubtask && (
+            <button
+              type="button"
+              data-testid="subtask-progress"
+              aria-expanded={stepsOpen}
+              aria-label={`${stepsOpen ? 'Hide' : 'Show'} ${prog.total} steps (${prog.done} done)`}
+              onClick={(e) => {
+                e.stopPropagation();
+                setStepsOpen((v) => !v);
+              }}
+              className={`flex min-h-9 shrink-0 items-center gap-1 rounded-full border px-2.5 text-[12px] font-medium tabular-nums transition-colors ${
+                stepsOpen ? 'border-ink bg-ink text-paper' : remainingSteps > 0 ? 'border-rule bg-card text-ink hover:border-ink' : 'border-rule bg-paper-2 text-pencil'
+              }`}
+            >
+              {stepsOpen ? <ChevronDown {...ICON} size={13} /> : <ChevronRight {...ICON} size={13} />}
+              <span>
+                {prog.done}/{prog.total}
+              </span>
+            </button>
+          )}
+
+          {suggestion && (
+            <span className="flex shrink-0">
+              <button type="button" aria-label={`Keep ${task.title} on Today`} className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2" onClick={(e) => (e.stopPropagation(), suggestion.onKeep())}>
+                ✓
+              </button>
+              <button type="button" aria-label={`Not today: ${task.title}`} className="grid size-12 place-items-center rounded-full text-pencil hover:bg-paper-2" onClick={(e) => (e.stopPropagation(), suggestion.onSkip())}>
+                →
+              </button>
+            </span>
+          )}
+          {order && (
+            <span className="flex shrink-0">
+              <button type="button" aria-label="Move up" disabled={!order.onUp} onClick={(e) => (e.stopPropagation(), order.onUp?.())} className="grid size-12 place-items-center text-pencil hover:text-ink disabled:opacity-20">
+                <ArrowUp {...ICON} size={16} />
+              </button>
+              <button type="button" aria-label="Move down" disabled={!order.onDown} onClick={(e) => (e.stopPropagation(), order.onDown?.())} className="grid size-12 place-items-center text-pencil hover:text-ink disabled:opacity-20">
+                <ArrowDown {...ICON} size={16} />
+              </button>
+            </span>
+          )}
+          {!suggestion && (
+            <span data-testid="pill" className={`shrink-0 px-1.5 py-0.5 text-[14px] font-medium tabular-nums ${quick ? 'hl font-bold' : deep ? 'text-pencil' : 'text-ink-soft'}`}>
+              {p.sizes && SIZE_LABEL[task.estimated_minutes] ? <span className="mr-1 text-[11px] text-pencil">{SIZE_LABEL[task.estimated_minutes]}</span> : null}
+              {task.estimated_minutes}m
+            </span>
+          )}
+          <span className="sr-only">urgency {task.urgency_score} of 5</span>
+          {task.urgency_score >= 4 && (
+            <span aria-hidden className="w-3 shrink-0 text-center text-[15px] font-bold leading-none text-pen-red" title={`Urgency ${task.urgency_score}/5`}>
+              {task.urgency_score === 5 ? '!!' : '!'}
+            </span>
+          )}
+          {dragHandle !== undefined && (
+            <span {...(dragHandle ?? {})} data-grip aria-label={`Reorder ${task.title}`} className="grid size-12 shrink-0 cursor-grab touch-none place-items-center text-pencil hover:text-ink" onClick={(e) => e.stopPropagation()}>
+              <GripVertical {...ICON} size={18} />
+            </span>
+          )}
+        </div>
+      </div>
+
+      {stepsOpen && prog.total > 0 && p.onToggleSubtask && (
+        <div className="mb-2 ml-6 mr-2 rounded-lg border border-rule bg-card/70 px-2 py-1.5" data-testid="inline-subtasks" onClick={(e) => e.stopPropagation()}>
+          <ul className="flex flex-col">
+            {task.subtasks.map((st, i) => {
+              const linked = linkedTitleOf(st.text);
+              return (
+                <li key={i} className="flex min-h-10 items-center gap-1">
+                  <Checkbox small checked={st.done} onToggle={() => p.onToggleSubtask!(i)} label={`Step ${i + 1}: ${linked ?? st.text}`} />
+                  {linked && p.onOpenLinkedTask ? (
+                    <button
+                      type="button"
+                      className={`flex min-h-9 min-w-0 flex-1 items-center gap-1.5 text-left text-[14px] underline decoration-rule underline-offset-2 hover:decoration-ink ${st.done ? 'text-pencil line-through' : 'text-ink'}`}
+                      onClick={() => p.onOpenLinkedTask!(linked)}
+                    >
+                      <Link2 {...ICON} size={13} className="shrink-0 text-pencil" />
+                      <span className="truncate">{linked}</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className={`min-h-9 min-w-0 flex-1 truncate text-left text-[14px] ${st.done ? 'text-pencil line-through' : 'text-ink'}`}
+                      onClick={() => p.onToggleSubtask!(i)}
+                    >
+                      {st.text}
+                    </button>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          <div className="mt-1 flex flex-wrap items-center gap-2 border-t border-rule/60 pt-1">
+            {p.onAddSubtask && (
+              <form
+                className="flex min-w-36 flex-1 items-center gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newStep.trim()) return;
+                  p.onAddSubtask!(newStep.trim());
+                  setNewStep('');
+                }}
+              >
+                <Plus {...ICON} size={14} className="ml-2 shrink-0 text-pencil" />
+                <input
+                  className="min-h-9 min-w-0 flex-1 bg-transparent text-[13px] text-ink placeholder:text-pencil focus:outline-none"
+                  placeholder="Add a step…"
+                  aria-label={`Add a step to ${task.title}`}
+                  value={newStep}
+                  onChange={(e) => setNewStep(e.target.value)}
+                />
+              </form>
+            )}
+            {remainingSteps > 0 && p.onCompleteAllSubtasks && (
+              <button type="button" className="min-h-8 rounded-md px-2 text-[12px] font-medium text-ink-soft hover:bg-paper-2 hover:text-ink" onClick={p.onCompleteAllSubtasks}>
+                Complete all
+              </button>
+            )}
+            <button type="button" className="min-h-8 rounded-md px-2 text-[12px] text-pencil hover:bg-paper-2 hover:text-ink" onClick={p.onOpen}>
+              Edit steps
+            </button>
+          </div>
         </div>
       )}
-      <div
-        className={`relative flex min-h-14 items-center gap-1 pr-1 ${selected ? 'bg-paper-2' : ''} ${dx || open ? 'bg-paper' : ''}`}
-        style={{ transform: open ? 'translateX(-21rem)' : dx ? `translateX(${dx}px)` : undefined, touchAction: 'pan-y', transition: drag.current?.active ? 'none' : 'transform 160ms ease' }}
-        onPointerDown={(e) => {
-          if (e.pointerType !== 'mouse' && !(e.target as HTMLElement).closest('[data-grip]')) drag.current = { x: e.clientX, y: e.clientY, active: false };
-        }}
-        onPointerMove={(e) => {
-          const d = drag.current;
-          if (!d) return;
-          const mx = e.clientX - d.x;
-          if (!d.active && Math.abs(mx) > 12 && Math.abs(mx) > Math.abs(e.clientY - d.y) * 1.5) d.active = true;
-          if (d.active) setDx(open ? Math.min(0, mx - 336) : mx);
-        }}
-        onPointerUp={() => {
-          const d = drag.current;
-          drag.current = null;
-          if (d?.active) {
-            if (dx > SWIPE_PX && !locked) complete();
-            else if (dx < -longSwipe && p.onDelegate) p.onDelegate();
-            else if (dx < -SWIPE_PX) setOpen(true);
-            else if (open && dx > -200) setOpen(false);
-          }
-          setDx(0);
-        }}
-        onPointerCancel={() => {
-          drag.current = null;
-          setDx(0);
-        }}
-      >
-        {order && <span className="w-5 shrink-0 text-right text-[14px] tabular-nums text-pencil">{order.n}.</span>}
-        {locked ? (
-          <span className="grid size-12 shrink-0 place-items-center text-pencil" title="Waits for the step before it" aria-label="Locked: do the step before first">
-            <Lock {...ICON} size={16} />
-          </span>
-        ) : (
-          <span
-            className="contents"
-            onContextMenu={(e) => {
-              if (!p.onStatus) return;
-              e.preventDefault();
-              p.onStatus(e.clientX, e.clientY);
-            }}
-            onPointerDown={(e) => {
-              if (!p.onStatus || e.pointerType === 'mouse') return;
-              const { clientX, clientY } = e;
-              holdT.current = setTimeout(() => {
-                if (navigator.vibrate) navigator.vibrate(15);
-                p.onStatus!(clientX, clientY);
-              }, 500);
-            }}
-            onPointerUp={() => holdT.current && clearTimeout(holdT.current)}
-            onPointerLeave={() => holdT.current && clearTimeout(holdT.current)}
-          >
-          {decay >= 7 && task.status !== 'done' ? (
-          <span className="relative">
-            <Checkbox checked={striking} onToggle={complete} label={`Complete ${task.title}`} accent={quick} />
-            <span aria-label={`Untouched for ${decay}+ days`} className="pointer-events-none absolute -right-0.5 top-1 text-[12px] text-pen-red">⚠</span>
-          </span>
-        ) : (
-          <Checkbox checked={striking || task.status === 'done'} onToggle={complete} label={`Complete ${task.title}`} accent={quick} />
-          )}
-          </span>
-        )}
-        <button type="button" className="flex min-h-14 min-w-0 flex-1 flex-col justify-center gap-0.5 text-left" onClick={(e) => (e.stopPropagation(), open ? setOpen(false) : p.onOpen())}>
-          <span className={`flex items-center gap-1.5 truncate text-[16px] leading-snug ${deep || locked || decay >= 7 || task.status === 'done' ? 'text-pencil' : 'text-ink'} ${striking ? 'strike' : task.status === 'done' ? 'line-through decoration-2' : ''}`}>
-            {isStarred(task) && <Star {...ICON} size={14} className="shrink-0 fill-current text-ink" aria-label="Important" />}
-            <span className="truncate">{task.title}</span>
-            <StatusBadge status={task.custom_status} />
-          </span>
-          <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] leading-tight text-pencil">
-            {task.project !== 'Inbox' && <span className="truncate">{task.project}</span>}
-            {due && (
-              <span className={due.overdue ? 'font-medium text-pen-red' : ''}>
-                {task.project !== 'Inbox' ? '· ' : ''}
-                {due.text}
-                {task.due_time && ` ${task.due_time}`}
-              </span>
-            )}
-            {isEvent(task) && <CalendarDays {...ICON} size={13} aria-label="Event" />}
-            {task.recurrence && <Repeat {...ICON} size={13} aria-label="Repeats" />}
-            {tod && <span title={tod === 'morning' ? 'Best in the morning' : 'Fine for the afternoon'} aria-label={tod === 'morning' ? 'Best in the morning' : 'Fine for the afternoon'}>{tod === 'morning' ? '☀' : '◐'}</span>}
-            {locked && p.waitsFor && <span>· waits for {p.waitsFor}</span>}
-            {due?.overdue && task.status !== 'done' && <span className="rounded bg-pen-red px-1 text-[11px] font-bold text-paper">Overdue</span>}
-            {task.chips?.length ? <ChipRow chips={task.chips} small /> : null}
-            {remind && (
-              <span className="flex items-center gap-0.5">
-                {task.reminder ? <AlarmClock {...ICON} size={13} aria-hidden /> : <Bell {...ICON} size={13} aria-hidden />}
-                {remind}
-              </span>
-            )}
-            {decay >= 14 && <span className="hl px-1 text-[12px]">{decay} days</span>}
-            {created && <span data-testid="created-ago">· added {agoLabel(created)}</span>}
-            {prog.total > 0 && <span data-testid="subtask-progress">· {prog.done}/{prog.total}</span>}
-            {task.tags.includes('waiting') && <span>· waiting{task.assignee !== 'self' ? ` on ${task.assignee}` : ''}</span>}
-          </span>
-        </button>
-        {suggestion && (
-          <span className="flex shrink-0">
-            <button type="button" aria-label={`Keep ${task.title} on Today`} className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2" onClick={(e) => (e.stopPropagation(), suggestion.onKeep())}>
-              ✓
-            </button>
-            <button type="button" aria-label={`Not today: ${task.title}`} className="grid size-12 place-items-center rounded-full text-pencil hover:bg-paper-2" onClick={(e) => (e.stopPropagation(), suggestion.onSkip())}>
-              →
-            </button>
-          </span>
-        )}
-        {order && (
-          <span className="flex shrink-0">
-            <button type="button" aria-label="Move up" disabled={!order.onUp} onClick={(e) => (e.stopPropagation(), order.onUp?.())} className="grid size-12 place-items-center text-pencil hover:text-ink disabled:opacity-20">
-              <ArrowUp {...ICON} size={16} />
-            </button>
-            <button type="button" aria-label="Move down" disabled={!order.onDown} onClick={(e) => (e.stopPropagation(), order.onDown?.())} className="grid size-12 place-items-center text-pencil hover:text-ink disabled:opacity-20">
-              <ArrowDown {...ICON} size={16} />
-            </button>
-          </span>
-        )}
-        {!suggestion && (
-          <span data-testid="pill" className={`shrink-0 px-1.5 py-0.5 text-[14px] font-medium tabular-nums ${quick ? 'hl font-bold' : deep ? 'text-pencil' : 'text-ink-soft'}`}>
-            {p.sizes && SIZE_LABEL[task.estimated_minutes] ? <span className="mr-1 text-[11px] text-pencil">{SIZE_LABEL[task.estimated_minutes]}</span> : null}
-            {task.estimated_minutes}m
-          </span>
-        )}
-        <span className="sr-only">urgency {task.urgency_score} of 5</span>
-        {task.urgency_score >= 4 && (
-          <span aria-hidden className="w-3 shrink-0 text-center text-[15px] font-bold leading-none text-pen-red" title={`Urgency ${task.urgency_score}/5`}>
-            {task.urgency_score === 5 ? '!!' : '!'}
-          </span>
-        )}
-        {dragHandle !== undefined && (
-          <span {...(dragHandle ?? {})} data-grip aria-label={`Reorder ${task.title}`} className="grid size-12 shrink-0 cursor-grab touch-none place-items-center text-pencil hover:text-ink" onClick={(e) => e.stopPropagation()}>
-            <GripVertical {...ICON} size={18} />
-          </span>
-        )}
-      </div>
     </li>
   );
 }

@@ -21,6 +21,7 @@ export interface AppCtx {
   share: (t: Task) => void;
   openProject: (p: string) => void;
   openNote: (path: string) => void;
+  openSettings: (group?: string) => void;
 }
 
 export const Ctx = createContext<AppCtx | null>(null);
