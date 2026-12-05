@@ -370,6 +370,7 @@ pub fn run() {
             oauth::oauth_loopback,
             local_sync::local_sync_suggestions,
             local_sync::local_sync_read_file,
+            local_sync::local_sync_resolve_file,
             local_sync::local_sync_write_file,
             local_sync::local_sync_stat,
             local_sync::local_sync_list_dir,

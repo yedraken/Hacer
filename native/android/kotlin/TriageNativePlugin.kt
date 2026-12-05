@@ -32,6 +32,9 @@ import kotlinx.coroutines.launch
 /** The app's own native bridge: catchphrase service, quick-capture notification, capture queue, widget. */
 @CapacitorPlugin(
     name = "TriageNative",
+    // Without these, Capacitor never hands the file picker / Google sign-in results back to this
+    // plugin, and the call waits forever ("pick existing sync file" just hung).
+    requestCodes = [4711, 4712, 4713],
     permissions = [
         Permission(alias = "mic", strings = [Manifest.permission.RECORD_AUDIO]),
         Permission(alias = "notifications", strings = ["android.permission.POST_NOTIFICATIONS"]),
@@ -313,7 +316,8 @@ class TriageNativePlugin : Plugin() {
         scope.launch(Dispatchers.IO) {
             try {
                 val uri = Uri.parse(uriStr)
-                val stream = context.contentResolver.openOutputStream(uri, "wt")
+                // Some providers (Google Drive) don't support "wt"; fall back to "w", which they truncate.
+                val stream = runCatching { context.contentResolver.openOutputStream(uri, "wt") }.getOrNull()
                     ?: context.contentResolver.openOutputStream(uri, "w")
                     ?: throw IllegalStateException("File is read-only or unavailable")
                 stream.use { it.write(content.toByteArray(Charsets.UTF_8)) }

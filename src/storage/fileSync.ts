@@ -142,10 +142,12 @@ export async function tauriSyncSuggestions(): Promise<[string, string][]> {
 }
 
 export async function linkTauriTarget(mode: 'file' | 'folder', rawPath: string): Promise<FileSyncConfig> {
-  const target = rawPath.trim();
+  let target = rawPath.trim().replace(/^"(.*)"$/, '$1');
   if (!target) throw new Error('Enter a file or folder path.');
   const { invoke } = await import('@tauri-apps/api/core');
   if (mode === 'file') {
+    // A folder means the sync file inside it (hacer-sync.hacer.json).
+    target = await invoke<string>('local_sync_resolve_file', { path: target }).catch(() => target);
     const existing = await invoke<string | null>('local_sync_read_file', { path: target });
     if (existing && existing.trim()) {
       parseBackup(existing); // validate format before linking

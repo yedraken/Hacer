@@ -76,9 +76,30 @@ pub fn local_sync_suggestions() -> Vec<(String, String)> {
     out
 }
 
+/// A backup "file" path that is really a folder (C:\Users\Ayo\Documents\Hacer_backup, or a Google
+/// Drive folder) means the sync file inside it. Reading a folder as a file fails on Windows with
+/// "Access is denied (os error 5)".
+const SYNC_FILE_NAME: &str = "hacer-sync.hacer.json";
+
+fn file_target(path: &str) -> PathBuf {
+    let p = PathBuf::from(path.trim().trim_matches('"'));
+    if p.is_dir() || (!p.exists() && p.extension().is_none()) {
+        return p.join(SYNC_FILE_NAME);
+    }
+    p
+}
+
+/// The file Hacer will actually use for a backup path (shown when linking).
+#[tauri::command]
+pub fn local_sync_resolve_file(path: String) -> String {
+    file_target(&path).to_string_lossy().to_string()
+}
+
 #[tauri::command]
 pub fn local_sync_read_file(path: String) -> Result<Option<String>, String> {
-    let p = Path::new(&path);
+    let target = file_target(&path);
+    let path = target.to_string_lossy().to_string();
+    let p = target.as_path();
     if !p.exists() {
         return Ok(None);
     }
@@ -89,7 +110,9 @@ pub fn local_sync_read_file(path: String) -> Result<Option<String>, String> {
 
 #[tauri::command]
 pub fn local_sync_write_file(path: String, content: String) -> Result<u64, String> {
-    let p = Path::new(&path);
+    let target = file_target(&path);
+    let path = target.to_string_lossy().to_string();
+    let p = target.as_path();
     if let Some(parent) = p.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent).map_err(|e| format!("Could not create folder for {path}: {e}"))?;
@@ -111,7 +134,8 @@ pub fn local_sync_write_file(path: String, content: String) -> Result<u64, Strin
 
 #[tauri::command]
 pub fn local_sync_stat(path: String) -> Result<Option<u64>, String> {
-    let p = Path::new(&path);
+    let target = file_target(&path);
+    let p = target.as_path();
     if !p.exists() {
         return Ok(None);
     }
