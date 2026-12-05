@@ -9,6 +9,7 @@ import android.net.wifi.WifiManager
 import android.provider.Settings
 import android.os.Build
 import android.provider.CalendarContract
+import androidx.activity.result.ActivityResult
 import androidx.core.content.FileProvider
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
@@ -21,6 +22,7 @@ import com.getcapacitor.PermissionState
 import com.getcapacitor.Plugin
 import com.getcapacitor.PluginCall
 import com.getcapacitor.PluginMethod
+import com.getcapacitor.annotation.ActivityCallback
 import com.getcapacitor.annotation.CapacitorPlugin
 import com.getcapacitor.annotation.Permission
 import com.getcapacitor.annotation.PermissionCallback
@@ -32,9 +34,9 @@ import kotlinx.coroutines.launch
 /** The app's own native bridge: catchphrase service, quick-capture notification, capture queue, widget. */
 @CapacitorPlugin(
     name = "TriageNative",
-    // Without these, Capacitor never hands the file picker / Google sign-in results back to this
-    // plugin, and the call waits forever ("pick existing sync file" just hung).
-    requestCodes = [4711, 4712, 4713],
+    // Without this, Capacitor never hands the Google sign-in result back to this plugin and the call
+    // waits forever. (The sync-file picker uses @ActivityCallback instead.)
+    requestCodes = [4711],
     permissions = [
         Permission(alias = "mic", strings = [Manifest.permission.RECORD_AUDIO]),
         Permission(alias = "notifications", strings = ["android.permission.POST_NOTIFICATIONS"]),
@@ -45,8 +47,6 @@ import kotlinx.coroutines.launch
 class TriageNativePlugin : Plugin() {
     companion object {
         private const val REQ_GOOGLE_AUTH = 4711
-        private const val REQ_PICK_SYNC_FILE = 4712
-        private const val REQ_CREATE_SYNC_FILE = 4713
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -167,7 +167,6 @@ class TriageNativePlugin : Plugin() {
     // ---------- Google sign-in & loopback OAuth ----------
 
     private var pendingAuthCallId: String? = null
-    private var pendingSyncFileCallId: String? = null
 
     @PluginMethod
     fun googleAuthorize(call: PluginCall) {
@@ -274,10 +273,8 @@ class TriageNativePlugin : Plugin() {
             type = "*/*"
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
-        bridge.saveCall(call)
-        pendingSyncFileCallId = call.callbackId
-        @Suppress("DEPRECATION")
-        activity.startActivityForResult(intent, REQ_PICK_SYNC_FILE)
+        // Capacitor's own activity-result route: the picked file always comes back to onSyncFileResult.
+        startActivityForResult(call, intent, "onSyncFileResult")
     }
 
     @PluginMethod
@@ -289,10 +286,23 @@ class TriageNativePlugin : Plugin() {
             putExtra(Intent.EXTRA_TITLE, name)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
-        bridge.saveCall(call)
-        pendingSyncFileCallId = call.callbackId
-        @Suppress("DEPRECATION")
-        activity.startActivityForResult(intent, REQ_CREATE_SYNC_FILE)
+        startActivityForResult(call, intent, "onSyncFileResult")
+    }
+
+    @ActivityCallback
+    private fun onSyncFileResult(call: PluginCall?, result: ActivityResult) {
+        if (call == null) return
+        val uri = result.data?.data
+        if (result.resultCode != android.app.Activity.RESULT_OK || uri == null) {
+            call.reject("Cancelled")
+            return
+        }
+        // Keep access after a restart. Some providers grant read only; ask for both, then read alone.
+        val both = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        runCatching { context.contentResolver.takePersistableUriPermission(uri, both) }
+            .onFailure { runCatching { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } }
+        val name = runCatching { displayNameOf(uri) }.getOrDefault("hacer-sync.hacer.json")
+        call.resolve(JSObject().put("uri", uri.toString()).put("name", name))
     }
 
     @PluginMethod
@@ -338,23 +348,6 @@ class TriageNativePlugin : Plugin() {
     @Deprecated("Capacitor forwards onActivityResult here")
     override fun handleOnActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.handleOnActivityResult(requestCode, resultCode, data)
-        if (requestCode == REQ_PICK_SYNC_FILE || requestCode == REQ_CREATE_SYNC_FILE) {
-            val call = pendingSyncFileCallId?.let { bridge.getSavedCall(it) } ?: return
-            pendingSyncFileCallId = null
-            try {
-                val uri = data?.data
-                if (resultCode != android.app.Activity.RESULT_OK || uri == null) {
-                    call.reject("Cancelled")
-                } else {
-                    val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                    runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
-                    call.resolve(JSObject().put("uri", uri.toString()).put("name", displayNameOf(uri)))
-                }
-            } finally {
-                bridge.releaseCall(call)
-            }
-            return
-        }
         if (requestCode != REQ_GOOGLE_AUTH) return
         val call = pendingAuthCallId?.let { bridge.getSavedCall(it) } ?: return
         pendingAuthCallId = null

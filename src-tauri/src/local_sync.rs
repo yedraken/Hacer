@@ -89,6 +89,17 @@ fn file_target(path: &str) -> PathBuf {
     p
 }
 
+/// "Access is denied" with a next step: on Windows this is usually Controlled folder access
+/// (ransomware protection) guarding Documents, or a cloud folder that isn't available offline.
+fn explain(action: &str, path: &str, e: std::io::Error) -> String {
+    if e.kind() == std::io::ErrorKind::PermissionDenied {
+        return format!(
+            "Could not {action} {path}: Windows blocked access ({e}). If Windows Security → Virus & threat protection → Ransomware protection → Controlled folder access is on, allow Hacer there, or choose a folder outside Documents. For a Google Drive folder, right-click it → Offline access → Available offline."
+        );
+    }
+    format!("Could not {action} {path}: {e}")
+}
+
 /// The file Hacer will actually use for a backup path (shown when linking).
 #[tauri::command]
 pub fn local_sync_resolve_file(path: String) -> String {
@@ -103,9 +114,7 @@ pub fn local_sync_read_file(path: String) -> Result<Option<String>, String> {
     if !p.exists() {
         return Ok(None);
     }
-    fs::read_to_string(p)
-        .map(Some)
-        .map_err(|e| format!("Could not read {path}: {e}"))
+    fs::read_to_string(p).map(Some).map_err(|e| explain("read", &path, e))
 }
 
 #[tauri::command]
@@ -115,7 +124,7 @@ pub fn local_sync_write_file(path: String, content: String) -> Result<u64, Strin
     let p = target.as_path();
     if let Some(parent) = p.parent() {
         if !parent.as_os_str().is_empty() {
-            fs::create_dir_all(parent).map_err(|e| format!("Could not create folder for {path}: {e}"))?;
+            fs::create_dir_all(parent).map_err(|e| explain("create the folder for", &path, e))?;
         }
     }
     // Write to a sibling temp file then rename for crash-safe updates; fall back to direct write if needed.
@@ -123,10 +132,10 @@ pub fn local_sync_write_file(path: String, content: String) -> Result<u64, Strin
     if fs::write(&tmp, content.as_bytes()).is_ok() {
         if fs::rename(&tmp, p).is_err() {
             let _ = fs::remove_file(&tmp);
-            fs::write(p, content.as_bytes()).map_err(|e| format!("Could not write {path}: {e}"))?;
+            fs::write(p, content.as_bytes()).map_err(|e| explain("write", &path, e))?;
         }
     } else {
-        fs::write(p, content.as_bytes()).map_err(|e| format!("Could not write {path}: {e}"))?;
+        fs::write(p, content.as_bytes()).map_err(|e| explain("write", &path, e))?;
     }
     let ms = fs::metadata(p).map(|m| modified_ms(&m)).unwrap_or(0);
     Ok(ms)
