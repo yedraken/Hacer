@@ -93,10 +93,10 @@ describe('Dropbox read+write scopes and error handling', () => {
     globalThis.fetch = origFetch;
   });
 
-  it('requests all read+write scopes and force_reapprove in authorizeUrl', () => {
+  it('asks for the app\'s own permissions (no scope list) and force_reapprove in authorizeUrl', () => {
     const url = new URL(authorizeUrl('chal123', null, ''));
-    const scope = url.searchParams.get('scope') ?? '';
-    for (const s of DROPBOX_REQUIRED_SCOPES) expect(scope.split(' ')).toContain(s);
+    // A scope list the app hasn't ticked makes Dropbox refuse ("No scope requested can be granted").
+    expect(url.searchParams.get('scope')).toBe(null);
     expect(url.searchParams.get('force_reapprove')).toBe('true');
     expect(url.searchParams.get('token_access_type')).toBe('offline');
   });

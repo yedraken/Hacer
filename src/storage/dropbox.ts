@@ -99,7 +99,9 @@ export function authorizeUrl(challenge: string, redirectUri: string | null, stat
     code_challenge: challenge,
     code_challenge_method: 'S256',
     token_access_type: 'offline',
-    scope: DROPBOX_REQUIRED_SCOPES.join(' '),
+    // No "scope": Dropbox then grants every permission ticked on the app. Asking for scopes the app
+    // hasn't got makes Dropbox stop with "No scope requested can be granted for this app"; this
+    // way sign-in goes through and exchangeCode says exactly which boxes are missing.
     force_reapprove: 'true',
     ...(redirectUri ? { redirect_uri: redirectUri, state } : {}),
   });
