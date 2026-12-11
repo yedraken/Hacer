@@ -117,7 +117,7 @@ function Chat() {
       )}
       {!chat.length && ready && (
         <p className={note}>
-          Ask about your tasks (“what’s left for today?”), or tell it what to change (“move the dentist to Friday and add a reminder”). It sees your open tasks, never your private notes. Every change it makes has an Undo.
+          Ask about your tasks (“what’s left for today?”), or tell it what to change (“move the dentist to Friday and add a reminder”, “remind me every Monday at 9 to put the bins out”). It sees your open tasks, never your private notes. Every change it makes has an Undo.
         </p>
       )}
       <div className="flex flex-col gap-3">

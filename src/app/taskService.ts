@@ -10,6 +10,7 @@ import {
   IMPORTANT_TAG,
   INBOX,
   INCUBATOR,
+  NAG_TAG,
   PROJECT_META_FILE,
   TEMPLATES,
   TRASH,
@@ -43,6 +44,7 @@ import {
   parseProjectMeta,
   parseQuickAdd,
   parseTaskFile,
+  repeatStart,
   serializeProjectMeta,
   serializeTask,
   stage1,
@@ -1194,11 +1196,27 @@ export class TaskService {
   async createStructured(f: TaskFields & { title: string; subtasks?: string[] }, via: string, source: Source = 'assistant'): Promise<Task | null> {
     const project = f.pipeline_state === 'someday' ? INCUBATOR : f.pipeline_state === 'inbox' ? INBOX : (f.project ?? INBOX);
     const guess = classifyOffline(f.title, await this.learned());
-    const built = buildTask(f.title, { ...guess, ...(f.estimated_minutes ? { estimated_minutes: f.estimated_minutes } : {}), ...(f.urgency_score ? { urgency_score: f.urgency_score } : {}), ...(f.energy_level ? { energy_level: f.energy_level } : {}) }, { project, taken: await this.taken(), source, nameById: this.nameById() });
+    const built = buildTask(f.title, { ...guess, ...(f.estimated_minutes ? { estimated_minutes: f.estimated_minutes } : {}), ...(f.urgency_score ? { urgency_score: f.urgency_score } : {}), ...(f.energy_level ? { energy_level: f.energy_level } : {}), ...(f.category ? { category: f.category } : {}) }, { project, taken: await this.taken(), source, nameById: this.nameById() });
     if (!built) return null;
-    const due = f.due_date !== undefined ? f.due_date : f.pipeline_state === 'today' ? todayStr() : null;
-    const tags = [...new Set([...built.task.tags, ...(f.tags ?? []), ...(f.starred ? [IMPORTANT_TAG] : [])])];
-    const t: Task = { ...built.task, due_date: due, due_time: f.due_time ?? null, tags, notes: f.notes ?? '', subtasks: (f.subtasks ?? []).map((text) => ({ text, done: false })) };
+    let due = f.due_date !== undefined ? f.due_date : f.pipeline_state === 'today' ? todayStr() : null;
+    const dueTime = f.due_time ?? null;
+    // A repeating task sits on a day its rule allows, like one made with quick add.
+    if (f.repeat) due = repeatStart(f.repeat, due, dueTime);
+    const tags = [...new Set([...built.task.tags, ...(f.tags ?? []), ...(f.starred ? [IMPORTANT_TAG] : []), ...(f.must_not_miss ? [NAG_TAG] : [])])].filter((x) => !f.remove_tags?.includes(x));
+    const t: Task = {
+      ...built.task,
+      due_date: due,
+      due_time: dueTime,
+      tags,
+      notes: f.notes ?? '',
+      subtasks: (f.subtasks ?? []).map((text) => ({ text, done: false })),
+      ...(f.repeat ? { recurrence: f.repeat } : {}),
+      ...(f.reminder ? { reminder: f.reminder } : {}),
+      ...(f.status ? { status: f.status } : {}),
+      ...(f.custom_status ? { custom_status: f.custom_status } : {}),
+      ...(f.snooze_until ? { snoozed_until: isoLocal(new Date(`${f.snooze_until}:00`)) } : {}),
+      ...(f.waits_for?.length ? { blocked_by: f.waits_for } : {}),
+    };
     await this.writeTask(t, { type: 'created', via });
     return t;
   }
@@ -1235,6 +1253,8 @@ export class TaskService {
     if (f.notes) patch.notes = t.notes ? `${t.notes}\n\n${f.notes}` : f.notes;
     let tags = f.tags ? [...new Set([...t.tags, ...f.tags])] : t.tags;
     if (f.starred !== undefined) tags = f.starred ? [...new Set([...tags, IMPORTANT_TAG])] : tags.filter((x) => x !== IMPORTANT_TAG);
+    if (f.must_not_miss !== undefined) tags = f.must_not_miss ? [...new Set([...tags, NAG_TAG])] : tags.filter((x) => x !== NAG_TAG);
+    if (f.remove_tags?.length) tags = tags.filter((x) => !f.remove_tags!.includes(x));
     if (tags !== t.tags) patch.tags = tags;
     if (f.pipeline_state === 'someday') patch.project = INCUBATOR;
     else if (f.pipeline_state) {
@@ -1244,7 +1264,23 @@ export class TaskService {
       if (p.status && p.status !== t.status) patch.status = p.status;
     }
     if (f.project && f.pipeline_state !== 'someday' && f.pipeline_state !== 'inbox') patch.project = f.project;
-    return this.update(path, patch, { skipTodayCheck: true, history: { type: 'edited', via: 'assistant' } });
+    // Repeats, reminders and the rest of task details (same fields as the task sheet).
+    if (f.category) patch.category = f.category;
+    if (f.repeat !== undefined) {
+      patch.recurrence = f.repeat;
+      if (f.repeat) patch.due_date = repeatStart(f.repeat, patch.due_date !== undefined ? patch.due_date : t.due_date, patch.due_time !== undefined ? patch.due_time : t.due_time);
+    }
+    if (f.reminder !== undefined) patch.reminder = f.reminder;
+    if (f.status && t.status !== 'done' && !patch.status && f.status !== t.status) patch.status = f.status;
+    if (f.custom_status !== undefined) patch.custom_status = f.custom_status;
+    if (f.snooze_until !== undefined) patch.snoozed_until = f.snooze_until ? isoLocal(new Date(`${f.snooze_until}:00`)) : null;
+    if (f.waits_for) {
+      const all = await this.allTasks();
+      patch.blocked_by = f.waits_for.filter((id) => id !== t.id && !createsLoop(all, t.id, id));
+    }
+    // The changed fields go in the history (and let "reminders: this device's tasks" pick a new reminder up).
+    const fields = diffTask(t, { ...t, ...patch, tags: patch.tags ?? t.tags, subtasks: t.subtasks });
+    return this.update(path, patch, { skipTodayCheck: true, history: { type: 'edited', via: 'assistant', ...(Object.keys(fields).length ? { fields } : {}) } });
   }
 
   async appendSteps(path: string, steps: string[]): Promise<Task | null> {
