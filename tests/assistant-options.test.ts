@@ -1,11 +1,15 @@
 // The AI assistant can set everything the task sheet can: repeats, reminders, must-not-miss,
 // status, snooze, category, waits-for. "Remind me every Monday" is ONE repeating task.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DEFAULT_SETTINGS } from '../src/app/settings';
 import { TaskService } from '../src/app/taskService';
 import { PROVIDER_ORDER } from '../src/ai/providers';
 import { AI_PROVIDERS, SETTING_SPECS, assistantSystemPrompt, checkSettings, describeMutation, needsTap, parseAssistantReply, parseRec, parseTaskFile, readSetting, reminderValue, repeatRule, repeatStart, serializeTask, settingsPatch, voiceSystemPrompt } from '../src/core';
 import type { Capture, CaptureStore, FileStore, KeyValue, LocalDb, LocalFile } from '../src/storage/repo';
+
+// Suggestion cards live in the browser database (IndexedDB), which tests don't have; moving a task
+// to the bin clears its cards.
+vi.mock('../src/app/cards', () => ({ cardStore: { add: async () => undefined, remove: async () => undefined } }));
 
 function makeDb(): LocalDb {
   const files = new Map<string, LocalFile>();
