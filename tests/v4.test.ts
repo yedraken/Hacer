@@ -76,13 +76,13 @@ describe('assistant (S33)', () => {
 
   it('validates mutations and drops unknown targets', () => {
     const r = parseAssistantReply(
-      '```json\n{"chat_reply":"Done.","mutations":[{"action":"CREATE_TASK","payload":{"title":"Prep for marketing meeting","estimated_minutes":15,"pipeline_state":"today"}},{"action":"APPEND_SUBTASKS","target_id":"t1","payload":["Review metrics","Draft slides"]},{"action":"COMPLETE_TASK","target_id":"nope"},{"action":"DELETE_TASK","target_id":"t1"}]}\n```',
+      '```json\n{"chat_reply":"Done.","mutations":[{"action":"CREATE_TASK","payload":{"title":"Prep for marketing meeting","estimated_minutes":15,"pipeline_state":"today"}},{"action":"APPEND_SUBTASKS","target_id":"t1","payload":["Review metrics","Draft slides"]},{"action":"COMPLETE_TASK","target_id":"nope"},{"action":"DELETE_TASK","target_id":"nope"},{"action":"FORMAT_DISK"}]}\n```',
       new Set(['t1']),
     )!;
     expect(r.chat_reply).toBe('Done.');
     expect(r.mutations).toHaveLength(2);
     expect(r.mutations[0]).toMatchObject({ action: 'CREATE_TASK', payload: { title: 'Prep for marketing meeting', estimated_minutes: 15, pipeline_state: 'today' } });
-    expect(r.dropped).toBe(2);
+    expect(r.dropped).toBe(3);
     expect(mutationSummary(r.mutations)).toBe('Created 1 task, changed 1');
   });
 

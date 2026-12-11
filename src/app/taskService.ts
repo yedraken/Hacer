@@ -400,6 +400,21 @@ export class TaskService {
     }
   }
 
+  /** D32: remind on arriving at a place (null stops it), as “Remind me when I’m here” does. */
+  async setPlace(path: string, place: Chip | null): Promise<Task | null> {
+    const t = await this.get(path);
+    if (!t) return null;
+    const chips = [...(t.chips ?? []).filter((c) => c.type !== 'place'), ...(place ? [place] : [])];
+    const tags = place ? [...new Set([...t.tags, 'remind-here'])] : t.tags.filter((x) => x !== 'remind-here');
+    return this.update(path, { chips, tags }, { skipTodayCheck: true });
+  }
+
+  /** Assistant Undo: take back an event it added, without learning "not an event" from it. */
+  async dropCalendarEvent(path: string): Promise<void> {
+    const t = await this.get(path);
+    if (t?.calendar_event && this.calendar) await this.calendar.remove(t.calendar_event).catch(() => {});
+  }
+
   async removeFromCalendar(path: string): Promise<void> {
     const t = await this.get(path);
     if (!t) return;
@@ -1089,9 +1104,14 @@ export class TaskService {
 
   /** Delete = move to the bin for 30 days (configurable). Undo restores it. */
   async remove(path: string, withUndo = true, reason?: string): Promise<void> {
+    await this.removeToBin(path, withUndo, reason);
+  }
+
+  /** As remove(), returning where the file went in the bin (for the assistant's Undo). */
+  async removeToBin(path: string, withUndo = true, reason?: string): Promise<string | null> {
     const t = await this.get(path);
     const f = await this.db.files.get(path);
-    if (!f) return;
+    if (!f) return null;
     const binPath = await this.moveFile(path, `/${TRASH}${path}`);
     await this.writeTrashIndex([...(await this.trashIndex()).filter((e) => e.path.toLowerCase() !== binPath.toLowerCase()), { path: binPath, from: path, at: Date.now(), title: t?.title ?? path }]);
     if (t) {
@@ -1101,6 +1121,7 @@ export class TaskService {
       await cardStore.remove(`rep-${t.id}`);
     }
     showSnackbar({ key: `del-${path}`, message: withUndo ? `${reason ?? 'Moved to bin'}: ${t?.title ?? ''}` : reason ?? 'Removed', action: withUndo ? { label: 'Undo', run: () => void this.restore(binPath) } : undefined });
+    return binPath;
   }
 
   async restore(binPath: string): Promise<string | null> {

@@ -123,7 +123,15 @@ export function App() {
       return () => window.removeEventListener(name, fn);
     };
     const offs = [
-      on('open-settings', () => setShowSettings(true)),
+      on('open-settings', (e) => {
+        // The assistant can open a section (signing in to sync, choosing a calendar…).
+        const group = (e as CustomEvent<string | undefined>).detail;
+        if (group) {
+          setAssistantOpen(null);
+          setSettingsGroup(group);
+        }
+        setShowSettings(true);
+      }),
       on('open-focus', () => setFocus(true)),
       on('open-task', (e) => {
         const p = (e as CustomEvent<string>).detail;

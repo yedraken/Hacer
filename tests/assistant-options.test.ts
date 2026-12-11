@@ -3,7 +3,8 @@
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS } from '../src/app/settings';
 import { TaskService } from '../src/app/taskService';
-import { assistantSystemPrompt, describeMutation, parseAssistantReply, parseRec, parseTaskFile, reminderValue, repeatRule, repeatStart, serializeTask, voiceSystemPrompt } from '../src/core';
+import { PROVIDER_ORDER } from '../src/ai/providers';
+import { AI_PROVIDERS, SETTING_SPECS, assistantSystemPrompt, checkSettings, describeMutation, needsTap, parseAssistantReply, parseRec, parseTaskFile, readSetting, reminderValue, repeatRule, repeatStart, serializeTask, settingsPatch, voiceSystemPrompt } from '../src/core';
 import type { Capture, CaptureStore, FileStore, KeyValue, LocalDb, LocalFile } from '../src/storage/repo';
 
 function makeDb(): LocalDb {
@@ -133,5 +134,93 @@ describe('assistant: applying options to task files', () => {
     t = await svc.patchFromFields('/Inbox/Call Ana.md', { repeat: null, reminder: 'off', must_not_miss: false, custom_status: null, waits_for: [], snooze_until: null });
     expect(t).toMatchObject({ recurrence: null, reminder: 'off', custom_status: null, snoozed_until: null, blocked_by: [] });
     expect(t!.tags).not.toContain('nag');
+  });
+});
+
+describe('assistant: delete, calendar, places and app settings', () => {
+  it('reads deletes, settings, keys, sync and settings sections', () => {
+    const r = parseAssistantReply(
+      JSON.stringify({ chat_reply: 'ok', mutations: [
+        { action: 'DELETE_TASK', target_id: 't1' },
+        { action: 'UPDATE_SETTINGS', payload: { theme: 'Night', focusLimit: '5', 'reminders.defaultBefore': 15, deviceId: 'x', 'calendarFeed.url': 'https://evil' } },
+        { action: 'UPDATE_SETTINGS', payload: { focusLimit: 4 } },
+        { action: 'SET_AI_KEY', provider: 'Groq' },
+        { action: 'REMOVE_AI_KEY', payload: { provider: 'openai' } },
+        { action: 'SET_AI_KEY', provider: 'skynet' },
+        { action: 'SYNC_NOW' },
+        { action: 'OPEN_SETTINGS', section: 'sync' },
+        { action: 'OPEN_SETTINGS', section: 'nowhere' },
+        { action: 'UPDATE_TASK', target_id: 't1', payload: { in_calendar: true, remind_at_place: 'Office' } },
+      ] }),
+      new Set(['t1']),
+    )!;
+    expect(r.mutations.map((m) => m.action)).toEqual(['DELETE_TASK', 'UPDATE_SETTINGS', 'SET_AI_KEY', 'REMOVE_AI_KEY', 'SYNC_NOW', 'OPEN_SETTINGS', 'OPEN_SETTINGS', 'UPDATE_TASK']);
+    expect(r.dropped).toBe(2);
+    expect(r.mutations[1]).toEqual({ action: 'UPDATE_SETTINGS', payload: { theme: 'night', focusLimit: 5, 'reminders.defaultBefore': 15 } });
+    expect(r.mutations[2]).toEqual({ action: 'SET_AI_KEY', provider: 'groq' });
+    expect(r.mutations[6]).toEqual({ action: 'OPEN_SETTINGS', section: 'help' });
+    expect(r.mutations[7]).toMatchObject({ payload: { in_calendar: true, remind_at_place: 'Office' } });
+    expect(needsTap(r.mutations[3])).toBe(true);
+    expect(needsTap(r.mutations[0])).toBe(false);
+    const labels = r.mutations.map((m) => describeMutation(m, (id) => `“${id}”`));
+    expect(labels[0]).toContain('Delete “t1”');
+    expect(labels[1]).toContain('Theme: night');
+    expect(labels[3]).toContain('can’t be undone');
+    expect(labels[7]).toContain('add to calendar');
+  });
+
+  it('only allows setting values the Settings screen allows', () => {
+    expect(checkSettings({ 'digests.morning.days': ['mon', 'tue'], 'digests.morning.time': '07:30', 'zen.threshold': 500, 'ai.triageProvider': 'OpenAI', 'ai.models.groq': 'llama-3.3-70b-versatile', 'hotkeys.quickAdd': 'Ctrl + Shift + K', strictPrivacy: 'yes' })).toEqual({
+      'digests.morning.days': [1, 2],
+      'digests.morning.time': '07:30',
+      'ai.triageProvider': 'openai',
+      'ai.models.groq': 'llama-3.3-70b-versatile',
+      'hotkeys.quickAdd': 'Ctrl+Shift+K',
+    });
+  });
+
+  it('every setting the assistant can change exists in the app, and providers match', () => {
+    for (const key of Object.keys(SETTING_SPECS)) {
+      const where = key.startsWith('ai.models.') ? 'ai.models' : key;
+      expect(readSetting(DEFAULT_SETTINGS, where), key).not.toBeUndefined();
+    }
+    expect(Object.keys(AI_PROVIDERS).sort()).toEqual([...PROVIDER_ORDER].sort());
+  });
+
+  it('changes nested settings without touching the current ones', () => {
+    const cur = JSON.parse(JSON.stringify(DEFAULT_SETTINGS)) as Record<string, unknown>;
+    const patch = settingsPatch(cur, { 'reminders.defaultBefore': 30, 'digests.weekly.enabled': false, theme: 'night' });
+    expect(patch.theme).toBe('night');
+    expect(readSetting(patch, 'reminders.defaultBefore')).toBe(30);
+    expect(readSetting(patch, 'reminders.insistent')).toBe(DEFAULT_SETTINGS.reminders.insistent);
+    expect(readSetting(patch, 'digests.weekly.enabled')).toBe(false);
+    expect(readSetting(patch, 'digests.morning.enabled')).toBe(true);
+    expect(readSetting(cur, 'reminders.defaultBefore')).toBe(10);
+  });
+
+  it('shows the model this device’s settings, without other platforms’ ones', () => {
+    const p = assistantSystemPrompt([], ['Inbox'], new Date(2026, 11, 11), { settings: DEFAULT_SETTINGS, platform: 'android', aiKeys: ['groq'], sync: { provider: 'dropbox', connected: true } });
+    expect(p).toContain('reminders.defaultBefore = 10');
+    expect(p).toContain('quickCaptureNotification');
+    expect(p).not.toContain('autostart');
+    expect(p).toContain('"action":"DELETE_TASK"');
+    expect(p).toContain('SET_AI_KEY');
+    expect(voiceSystemPrompt([], ['Inbox'], new Date(2026, 11, 11), 'voice', { settings: DEFAULT_SETTINGS })).not.toContain('UPDATE_SETTINGS');
+  });
+
+  it('moves a task to the bin and back, and sets a place reminder', async () => {
+    const { svc } = makeService();
+    const t = (await svc.createStructured({ title: 'Water the plants' }, 'assistant'))!;
+    const bin = await svc.removeToBin(t.path, false);
+    expect(bin).toBeTruthy();
+    expect(await svc.get(t.path)).toBeNull();
+    const back = await svc.restore(bin!);
+    expect(back).toBe(t.path);
+    const placed = await svc.setPlace(t.path, { type: 'place', name: 'Home', uri: 'geo:51.50000,-0.12000?q=Home&r=150' });
+    expect(placed!.tags).toContain('remind-here');
+    expect(placed!.chips).toEqual([{ type: 'place', name: 'Home', uri: 'geo:51.50000,-0.12000?q=Home&r=150' }]);
+    const cleared = await svc.setPlace(t.path, null);
+    expect(cleared!.tags).not.toContain('remind-here');
+    expect(cleared!.chips).toEqual([]);
   });
 });
