@@ -16,6 +16,7 @@ import {
   projectsOf,
   voiceSystemPrompt,
   type Mutation,
+  type PromptOptions,
   type Task,
 } from '../core';
 import { remoteFolders } from './runtime';
@@ -93,6 +94,9 @@ async function context(): Promise<{ tasks: Task[]; byId: Map<string, Task>; proj
   const tasks = tasksFromFiles(await localDb.files.all());
   return { tasks, byId: new Map(tasks.map((t) => [t.id, t])), projects: projectsOf(tasks, remoteFolders.get()) };
 }
+
+/** What the model needs to know about this device's settings to set reminders sensibly. */
+const promptOptions = (): PromptOptions => ({ defaultReminder: settings.get().reminders.defaultBefore });
 
 export function errorText(e: unknown): string {
   if (e instanceof AiNotConfiguredError) return settings.get().strictPrivacy ? 'Strict privacy is on, so nothing is sent to an AI.' : 'Add an AI key in Settings → AI first.';
@@ -183,7 +187,7 @@ export const assistant = {
       let reply = null;
       let raw = '';
       for (let i = 0; i < 2 && !reply; i++) {
-        raw = await chatJson(assistantSystemPrompt(minimizeTasks(tasks), projects), history, settings.get().ai);
+        raw = await chatJson(assistantSystemPrompt(minimizeTasks(tasks), projects, new Date(), promptOptions()), history, settings.get().ai);
         reply = parseAssistantReply(raw, new Set(byId.keys()));
       }
       if (!reply) throw new Error('unreadable reply');
@@ -259,7 +263,7 @@ export const assistant = {
       let reply = null;
       for (let i = 0; i < 2 && !reply; i++) {
         const text = note.transcript.length > MAX_SORT_CHARS ? `${note.transcript.slice(0, MAX_SORT_CHARS)}\n[…cut: the text was too long]` : note.transcript;
-        const raw = await chatJson(voiceSystemPrompt(minimizeTasks(tasks), projects, new Date(), note.source ?? 'voice'), [{ role: 'user', content: text }], settings.get().ai, 3000);
+        const raw = await chatJson(voiceSystemPrompt(minimizeTasks(tasks), projects, new Date(), note.source ?? 'voice', promptOptions()), [{ role: 'user', content: text }], settings.get().ai, 3000);
         reply = parseAssistantReply(raw, new Set(byId.keys()));
       }
       if (!reply) throw new Error('unreadable reply');

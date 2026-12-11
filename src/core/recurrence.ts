@@ -168,6 +168,18 @@ export function firstOn(rec: string, from: Date, anchorYmd?: string | null): str
 }
 
 /**
+ * The day a repeating task starts on: its date if the rule allows that day, else the next day that
+ * fits. With no date: the first day from today, or from tomorrow once today's time has passed.
+ */
+export function repeatStart(rec: string, due: string | null | undefined, time: string | null | undefined, now: Date = new Date()): string | null {
+  if (!parseRec(rec)) return due ?? null;
+  if (due) return firstOn(rec, parseYmd(due), due) ?? due;
+  const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+  const passed = !!time && time <= hhmm;
+  return firstOn(rec, passed ? addDays(now, 1) : day0(now), ymd(now));
+}
+
+/**
  * Next occurrence strictly after today (A12.2): a daily task done 3 days late creates one copy
  * for tomorrow, not three overdue ones. The old due date anchors weekly/monthly/every rules.
  */
