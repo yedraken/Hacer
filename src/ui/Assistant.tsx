@@ -23,12 +23,16 @@ function ActionRow({ a, owner, i, canSkip }: { a: Action; owner: string; i: numb
       <span className={`mt-0.5 grid size-5 shrink-0 place-items-center rounded-full ${a.state === 'applied' ? 'bg-ink text-paper' : 'border border-rule'}`}>{a.state === 'applied' && <Check {...ICON} size={12} />}</span>
       <span className={`min-w-0 flex-1 text-[14px] leading-snug ${a.state === 'undone' || a.state === 'skipped' ? 'text-pencil line-through' : 'text-ink'}`}>
         {a.label}
-        {a.state === 'failed' && <span className="block text-[13px] text-pen-red">{stateText.failed}</span>}
+        {a.state === 'failed' && <span className="block text-[13px] text-pen-red">{a.note ?? stateText.failed}</span>}
       </span>
       {a.state === 'applied' ? (
-        <button type="button" className="min-h-9 shrink-0 rounded-lg px-2 text-[13px] text-ink-soft hover:bg-paper-2" onClick={() => void assistant.undo(owner, i)}>
-          Undo
-        </button>
+        a.undo ? (
+          <button type="button" className="min-h-9 shrink-0 rounded-lg px-2 text-[13px] text-ink-soft hover:bg-paper-2" onClick={() => void assistant.undo(owner, i)}>
+            Undo
+          </button>
+        ) : (
+          <span className="min-h-9 shrink-0 px-2 text-[13px] leading-9 text-pencil">{stateText.applied}</span>
+        )
       ) : a.state !== 'skipped' ? (
         <span className="flex shrink-0 gap-1">
           <button type="button" className="min-h-9 rounded-lg bg-ink px-2.5 text-[13px] text-paper" onClick={() => void assistant.apply(owner, i)}>
@@ -58,7 +62,7 @@ function ActionPill({ owner, actions, dropped }: { owner: string; actions: Actio
         <button type="button" className="flex min-h-9 items-center gap-1.5 rounded-full border border-rule bg-paper-2 px-3 text-[13px] text-ink" onClick={() => setOpen(!open)} aria-expanded={open}>
           <Sparkles {...ICON} size={14} /> {label}
         </button>
-        {applied.length > 0 && (
+        {applied.some((a) => a.undo) && (
           <button type="button" className="flex min-h-9 items-center gap-1 rounded-full px-2 text-[13px] text-ink-soft hover:bg-paper-2" onClick={() => void assistant.undo(owner, 'all')}>
             <Undo2 {...ICON} size={14} /> Undo
           </button>
@@ -117,7 +121,7 @@ function Chat() {
       )}
       {!chat.length && ready && (
         <p className={note}>
-          Ask about your tasks (“what’s left for today?”), or tell it what to change (“move the dentist to Friday and add a reminder”, “remind me every Monday at 9 to put the bins out”). It sees your open tasks, never your private notes. Every change it makes has an Undo.
+          Ask about your tasks (“what’s left for today?”), or tell it what to change (“move the dentist to Friday and add a reminder”, “remind me every Monday at 9 to put the bins out”, “turn on dark mode”). It sees your open tasks and settings, never your private notes or AI keys. Changes come with an Undo; removing a key waits for your tap.
         </p>
       )}
       <div className="flex flex-col gap-3">
@@ -353,7 +357,7 @@ export function VoiceNoteSheet({ id, onClose }: { id: string; onClose: () => voi
             <section className="flex flex-col gap-1">
               <div className="flex items-center gap-2">
                 <p className="flex-1 text-[13px] font-semibold uppercase tracking-wide text-pencil">Actions</p>
-                {applied.length > 0 && (
+                {applied.some((a) => a.undo) && (
                   <button type="button" className="flex min-h-9 items-center gap-1 rounded-lg px-2 text-[13px] text-ink-soft hover:bg-paper-2" onClick={() => void assistant.undo(v.id, 'all')}>
                     <Undo2 {...ICON} size={14} /> Undo all
                   </button>

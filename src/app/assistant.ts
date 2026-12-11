@@ -4,28 +4,43 @@
 // Private notes are never part of the context. Chats and voice notes stay on this device (local kv),
 // they are not synced.
 import { AiAuthError, AiNotConfiguredError, AiRateLimitError, chatJson, type ChatMessage } from '../ai/llm';
+import { keyVault } from '../ai/keyVault';
+import { PROVIDERS, detectProvider, isSafeBaseUrl, keyLooksValid, type ProviderId } from '../ai/providers';
+import { platform } from '../adapters/platform';
 import { localDb } from '../storage/db';
 import {
+  SETTING_SPECS,
   assistantSystemPrompt,
   describeMutation,
   isLongDictation,
   MAX_SORT_CHARS,
   minimizeTasks,
   mutationSummary,
+  needsTap,
   parseAssistantReply,
   projectsOf,
+  settingsPatch,
   voiceSystemPrompt,
+  type Chip,
   type Mutation,
   type PromptOptions,
   type Task,
 } from '../core';
-import { remoteFolders } from './runtime';
-import { settings } from './settings';
+import { getRuntime, remoteFolders, switchCloud } from './runtime';
+import { cleanPhrase, phraseProblem, settings, type AppSettings } from './settings';
 import { showSnackbar } from './events';
 import { tasksFromFiles, type TaskService } from './taskService';
 
 export interface Undo {
   restore: { path: string; content: string | null }[];
+  /** Settings as they were before (top-level keys). */
+  settings?: Record<string, unknown>;
+  /** Where a deleted task went in the bin. */
+  bin?: string;
+  /** The task whose calendar event this change added (Undo removes the event)… */
+  calendarAdded?: string;
+  /** …or removed (Undo adds it back). */
+  calendarRemoved?: string;
 }
 
 export type ActionState = 'proposed' | 'applied' | 'undone' | 'failed' | 'skipped';
@@ -33,8 +48,16 @@ export interface Action {
   m: Mutation;
   label: string;
   state: ActionState;
+  /** Absent once applied: this change can't be undone (a key removed, Sync now). */
   undo?: Undo;
+  /** Why it couldn't be done, in plain words. */
+  note?: string;
 }
+
+/** A change that couldn't be made, with a message for the user. */
+class ActionError extends Error {}
+
+const here: PromptOptions['platform'] = platform === 'tauri' ? 'windows' : platform === 'capacitor' ? 'android' : 'web';
 
 export interface ChatTurn {
   id: string;
@@ -95,8 +118,144 @@ async function context(): Promise<{ tasks: Task[]; byId: Map<string, Task>; proj
   return { tasks, byId: new Map(tasks.map((t) => [t.id, t])), projects: projectsOf(tasks, remoteFolders.get()) };
 }
 
-/** What the model needs to know about this device's settings to set reminders sensibly. */
-const promptOptions = (): PromptOptions => ({ defaultReminder: settings.get().reminders.defaultBefore });
+/** Place chips already on tasks ("Home", "Office"), by lower-case name. */
+function savedPlaces(tasks: Task[]): Map<string, Chip> {
+  const m = new Map<string, Chip>();
+  for (const t of tasks) for (const c of t.chips ?? []) if (c.type === 'place' && c.name.trim() && !m.has(c.name.trim().toLowerCase())) m.set(c.name.trim().toLowerCase(), c);
+  return m;
+}
+
+const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T) => Promise.race([p.catch(() => fallback), new Promise<T>((r) => setTimeout(() => r(fallback), ms))]);
+
+/** What the model may know about this device: default reminder, places, and (chat only) settings. Never keys. */
+async function promptOptions(tasks: Task[], withApp: boolean): Promise<PromptOptions> {
+  const s = settings.get();
+  const o: PromptOptions = { defaultReminder: s.reminders.defaultBefore, platform: here, places: [...savedPlaces(tasks).values()].map((c) => c.name).slice(0, 30) };
+  if (!withApp) return o;
+  const rt = await withTimeout(getRuntime(), 2000, null);
+  const connected = rt ? await withTimeout(rt.cloud.isConnected(), 2000, false) : false;
+  return { ...o, settings: s, aiKeys: keyVault.configured(), contexts: s.contexts.map((c) => c.name), sync: { provider: s.syncProvider, connected } };
+}
+
+const openSettings = (section: string) => window.dispatchEvent(new CustomEvent('open-settings', { detail: section }));
+
+/** Saves a key on this device and, like Settings › AI, uses it if nothing else is set up. */
+async function saveKey(id: ProviderId, key: string): Promise<void> {
+  await keyVault.set(id, key, settings.get().rememberKeys);
+  const ai = settings.get().ai;
+  const patch: Partial<typeof ai> = {};
+  if (!ai.triageProvider || !keyVault.has(ai.triageProvider)) patch.triageProvider = id;
+  if ((!ai.sttProvider || !keyVault.has(ai.sttProvider)) && PROVIDERS[id].sttModel) patch.sttProvider = id;
+  if (Object.keys(patch).length) await settings.update({ ai: { ...ai, ...patch } });
+}
+
+/** The key is typed into a box on this device: it never passes through the model. */
+async function askForKey(provider: string): Promise<void> {
+  const id = provider as ProviderId;
+  const info = PROVIDERS[id];
+  if (!info) throw new ActionError('Unknown AI provider.');
+  const ai = settings.get().ai;
+  if (id === 'custom' && (!isSafeBaseUrl(ai.custom.baseUrl) || !ai.custom.model)) throw new ActionError('Set up the custom provider in Settings › Sorting & AI first.');
+  const key = window.prompt(`Paste your ${info.label} key (${info.keyHint}).\nIt stays on this device and is never sent to the assistant.`)?.trim();
+  if (!key) throw new ActionError('No key was entered.');
+  if (!keyLooksValid(id, key)) throw new ActionError(`That doesn’t look like a ${info.label} key (${info.keyHint}).`);
+  await saveKey(id, key);
+}
+
+/** Keys typed into the chat are saved on this device and replaced before anything is sent. */
+async function keepKeysOut(text: string): Promise<string> {
+  let out = text;
+  for (const k of text.match(/\b(?:sk-ant-[\w-]{20,}|sk-or-(?:v1-)?[A-Za-z0-9]{20,}|gsk_[A-Za-z0-9]{20,}|sk-[\w-]{20,})/g) ?? []) {
+    const id = detectProvider(k) ?? (/deepseek/i.test(text) ? 'deepseek' : /open\s?ai|chat\s?gpt|\bgpt/i.test(text) ? 'openai' : null);
+    if (id && keyLooksValid(id, k) && (await saveKey(id, k).then(() => true, () => false))) {
+      out = out.replace(k, `[${PROVIDERS[id].label} key, saved on this device and hidden from you]`);
+    } else {
+      out = out.replace(k, '[an AI key, not sent]');
+      showSnackbar({ key: 'key-in-chat', message: 'That looked like an AI key, so it wasn’t sent. Say which provider it’s for, or add it in Settings › Sorting & AI.' });
+    }
+  }
+  return out;
+}
+
+/** Writes settings the way the Settings screen does (hotkeys and the sync drive need more than a save). */
+async function writeSettings(patch: Record<string, unknown>): Promise<void> {
+  const { syncProvider, ...rest } = patch;
+  if ('hotkeys' in rest && platform === 'tauri') {
+    const { invoke } = await import('@tauri-apps/api/core');
+    try {
+      await invoke('set_hotkeys', rest.hotkeys as Record<string, unknown>);
+    } catch (e) {
+      throw new ActionError(`Couldn’t register the hotkey: ${String(e)}`);
+    }
+  }
+  if (Object.keys(rest).length) await settings.update(rest as Partial<AppSettings>);
+  if (syncProvider !== undefined && syncProvider !== settings.get().syncProvider) {
+    try {
+      const rt = await getRuntime();
+      await switchCloud(rt, syncProvider as AppSettings['syncProvider']);
+      if (!(await rt.cloud.isConnected().catch(() => false))) showSnackbar({ key: 'sync-switch', message: `Now syncing with ${rt.cloud.name}. Sign in to start.`, action: { label: 'Sign in', run: () => openSettings('sync') } });
+    } catch (e) {
+      throw new ActionError(`Couldn’t switch sync: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+}
+
+async function applySettings(asked: Record<string, unknown>): Promise<Undo> {
+  const s = settings.get();
+  const changes = { ...asked };
+  for (const [k, v] of Object.entries(changes)) {
+    const spec = SETTING_SPECS[k];
+    if (spec?.only && spec.only !== here) throw new ActionError(`“${spec.label}” is a ${spec.only === 'windows' ? 'Windows' : 'Android'} setting.`);
+    if ((k === 'ai.triageProvider' || k === 'ai.sttProvider') && v !== null) {
+      const id = v as ProviderId;
+      if (!keyVault.has(id)) throw new ActionError(`There’s no ${PROVIDERS[id].label} key on this device yet.`);
+      if (k === 'ai.sttProvider' && !(id === 'custom' ? s.ai.custom.sttModel : PROVIDERS[id].sttModel)) throw new ActionError(`${PROVIDERS[id].label} can’t turn speech into text.`);
+    }
+    if (k === 'activeContext' && v !== null) {
+      const c = s.contexts.find((x) => x.name.toLowerCase() === String(v).toLowerCase());
+      if (!c) throw new ActionError(`There’s no context called “${String(v)}”.`);
+      changes[k] = c.name;
+    }
+    if (k === 'wake.phrase') {
+      const problem = phraseProblem(String(v));
+      if (problem) throw new ActionError(problem);
+      changes[k] = cleanPhrase(String(v));
+    }
+  }
+  const cur = s as unknown as Record<string, unknown>;
+  const patch = settingsPatch(cur, changes);
+  if (changes.doneStay === 'keep' && s.doneStay !== 'keep') patch.doneClearedAt = Date.now();
+  const prev = Object.fromEntries(Object.keys(patch).map((k) => [k, cur[k]]));
+  await writeSettings(patch);
+  return { restore: [], settings: prev };
+}
+
+/** "here" = this device's location now; otherwise a place already saved on a task. */
+async function resolvePlace(name: string | null, tasks: Task[]): Promise<Chip | null> {
+  if (name === null) return null;
+  if (name.trim().toLowerCase() !== 'here') {
+    const hit = savedPlaces(tasks).get(name.trim().toLowerCase());
+    if (!hit) throw new ActionError(`There’s no saved place called “${name}”. Open a task while you’re there and tap “Remind me when I’m here” once.`);
+    return hit;
+  }
+  let pos: { lat: number; lng: number } | null = null;
+  if (platform === 'capacitor') {
+    const { TriageNative } = await import('../adapters/nativePlugin');
+    pos = await TriageNative.currentLocation().catch(() => null);
+  } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
+    pos = await new Promise((res) => navigator.geolocation.getCurrentPosition((p) => res({ lat: p.coords.latitude, lng: p.coords.longitude }), () => res(null), { timeout: 15_000, maximumAge: 300_000 }));
+  }
+  if (!pos) throw new ActionError('Couldn’t get this device’s location. Check that location is on for Hacer.');
+  return { type: 'place', name: 'Here', uri: `geo:${pos.lat.toFixed(5)},${pos.lng.toFixed(5)}?q=Here&r=150` };
+}
+
+/** Android needs "Allow all the time" to remind on arrival; say so once, like the task sheet does. */
+async function checkBackgroundLocation(): Promise<void> {
+  if (platform !== 'capacitor') return;
+  const { TriageNative } = await import('../adapters/nativePlugin');
+  const { granted } = await TriageNative.backgroundLocationStatus().catch(() => ({ granted: true }));
+  if (!granted) showSnackbar({ key: 'bg-location', message: 'To remind you when you arrive, Android needs location “Allow all the time” for Hacer.', action: { label: 'Open settings', run: () => void TriageNative.openAppSettings() } });
+}
 
 export function errorText(e: unknown): string {
   if (e instanceof AiNotConfiguredError) return settings.get().strictPrivacy ? 'Strict privacy is on, so nothing is sent to an AI.' : 'Add an AI key in Settings → AI first.';
@@ -105,15 +264,55 @@ export function errorText(e: unknown): string {
   return 'Couldn’t reach the AI. Check your connection and try again.';
 }
 
+/** App changes: no task file involved. 'done' = made, but there's nothing to undo. */
+async function applyApp(m: Mutation): Promise<Undo | 'done'> {
+  switch (m.action) {
+    case 'UPDATE_SETTINGS':
+      return applySettings(m.payload);
+    case 'SET_AI_KEY':
+      await askForKey(m.provider);
+      return 'done';
+    case 'REMOVE_AI_KEY': {
+      const id = m.provider as ProviderId;
+      if (!keyVault.has(id)) throw new ActionError(`There’s no ${PROVIDERS[id]?.label ?? m.provider} key on this device.`);
+      await keyVault.remove(id);
+      return 'done';
+    }
+    case 'SYNC_NOW': {
+      try {
+        const rt = await getRuntime();
+        if (!(await rt.cloud.isConnected().catch(() => false))) throw new ActionError('Sync isn’t connected yet. Sign in from Settings › Sync & encryption.');
+        await rt.mirror.sync();
+      } catch (e) {
+        throw e instanceof ActionError ? e : new ActionError(`Couldn’t sync: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      return 'done';
+    }
+    case 'OPEN_SETTINGS':
+      openSettings(m.section);
+      return 'done';
+    default:
+      throw new ActionError('Not an app change.');
+  }
+}
+
 /** Runs one change and records how to put things back exactly as they were. */
-async function applyOne(s: TaskService, m: Mutation, byId: Map<string, Task>): Promise<Undo | null> {
+async function applyOne(s: TaskService, m: Mutation, byId: Map<string, Task>, tasks: Task[]): Promise<Undo | 'done' | null> {
+  if (m.action === 'UPDATE_SETTINGS' || m.action === 'SET_AI_KEY' || m.action === 'REMOVE_AI_KEY' || m.action === 'SYNC_NOW' || m.action === 'OPEN_SETTINGS') return applyApp(m);
   const before = await s.livePaths();
   const target = m.action === 'CREATE_TASK' ? null : byId.get(m.target_id);
   if (m.action !== 'CREATE_TASK' && !target) return null;
   const fresh = target ? await s.byId(target.id) : null;
   if (target && !fresh) return null;
+  if (m.action === 'DELETE_TASK') {
+    const bin = await s.removeToBin(fresh!.path, false, `Moved to the bin: ${fresh!.title}`);
+    return bin ? { restore: [], bin } : null;
+  }
+  // A place is looked up before anything is written, so a failure changes nothing.
+  const placeAsked = m.action === 'CREATE_TASK' || m.action === 'UPDATE_TASK' ? m.payload.remind_at_place : undefined;
+  const place = placeAsked !== undefined ? await resolvePlace(placeAsked, tasks) : undefined;
   const old = fresh ? { path: fresh.path, content: await s.readRaw(fresh.path) } : null;
-  let ok: unknown;
+  let ok: Task | null = null;
   switch (m.action) {
     case 'CREATE_TASK':
       ok = await s.createStructured(m.payload, 'assistant');
@@ -132,29 +331,61 @@ async function applyOne(s: TaskService, m: Mutation, byId: Map<string, Task>): P
     }
   }
   if (!ok) return null;
+  const extra: Pick<Undo, 'calendarAdded' | 'calendarRemoved'> = {};
+  if (m.action === 'CREATE_TASK' || m.action === 'UPDATE_TASK') {
+    if (place !== undefined) {
+      ok = (await s.setPlace(ok.path, place)) ?? ok;
+      if (place) void checkBackgroundLocation();
+    }
+    if (m.payload.in_calendar === true && !ok.calendar_event) {
+      await s.addToCalendar(ok.path);
+      const now = await s.byId(ok.id);
+      if (now?.calendar_event) extra.calendarAdded = now.path;
+    } else if (m.payload.in_calendar === false && (ok.calendar_event || ok.tags.includes('event'))) {
+      if (ok.calendar_event) extra.calendarRemoved = ok.path;
+      await s.removeFromCalendar(ok.path);
+    }
+  }
   const after = await s.livePaths();
   const restore: Undo['restore'] = [];
   // New files (the created task, a repeating task's next copy, a moved file's new name) go away…
   for (const p of after) if (!before.has(p) && !/^\/_history\//i.test(p)) restore.push({ path: p, content: null });
   // …and the original comes back as it was.
   if (old) restore.push({ path: old.path, content: old.content });
-  return { restore };
+  return { restore, ...extra };
 }
 
 export async function undoAction(a: Action): Promise<boolean> {
   if (!svc || !a.undo) return false;
-  for (const r of a.undo.restore) await svc.writeRaw(r.path, r.content);
+  const u = a.undo;
+  if (u.bin) {
+    if ((await svc.readRaw(u.bin)) !== null) await svc.restore(u.bin);
+    return true;
+  }
+  if (u.settings) await writeSettings(u.settings);
+  // An event this change added comes out of the calendar while the task still points at it.
+  if (u.calendarAdded) await svc.dropCalendarEvent(u.calendarAdded);
+  for (const r of u.restore) await svc.writeRaw(r.path, r.content);
+  if (u.calendarRemoved) {
+    await svc.update(u.calendarRemoved, { calendar_event: null }, { skipTodayCheck: true, history: false });
+    await svc.addToCalendar(u.calendarRemoved);
+  }
   return true;
 }
 
 async function runActions(actions: Action[]): Promise<void> {
   if (!svc) return;
-  const { byId } = await context();
+  const { byId, tasks } = await context();
   for (const a of actions) {
     if (a.state === 'applied') continue;
-    const undo = await applyOne(svc, a.m, byId).catch(() => null);
-    a.state = undo ? 'applied' : 'failed';
-    if (undo) a.undo = undo;
+    a.note = undefined;
+    const r = await applyOne(svc, a.m, byId, tasks).catch((e) => {
+      if (e instanceof ActionError) a.note = e.message;
+      return null;
+    });
+    a.state = r ? 'applied' : 'failed';
+    if (r && r !== 'done') a.undo = r;
+    else delete a.undo;
   }
 }
 
@@ -176,25 +407,29 @@ export const assistant = {
   async send(text: string, label?: string): Promise<void> {
     await load();
     if (busy || !text.trim()) return;
-    const user: ChatTurn = { id: uid(), role: 'user', text: label ?? text.trim(), ...(label ? { prompt: text.trim() } : {}) };
-    chat = [...chat, user];
     busy = true;
+    // A key typed into the chat is saved here and never sent to the model or kept in the chat.
+    const said = label ? text.trim() : await keepKeysOut(text.trim());
+    const user: ChatTurn = { id: uid(), role: 'user', text: label ?? said, ...(label ? { prompt: said } : {}) };
+    chat = [...chat, user];
     emit();
     try {
       const { tasks, byId, projects } = await context();
       const history: ChatMessage[] = chat.slice(-SEND_TURNS).filter((t) => !t.error).map((t) => ({ role: t.role, content: t.role === 'assistant' ? (t.raw ?? JSON.stringify({ chat_reply: t.text, mutations: [] })) : (t.prompt ?? t.text) }));
       while (history[0]?.role === 'assistant') history.shift();
+      const options = await promptOptions(tasks, true);
       let reply = null;
       let raw = '';
       for (let i = 0; i < 2 && !reply; i++) {
-        raw = await chatJson(assistantSystemPrompt(minimizeTasks(tasks), projects, new Date(), promptOptions()), history, settings.get().ai);
+        raw = await chatJson(assistantSystemPrompt(minimizeTasks(tasks), projects, new Date(), options), history, settings.get().ai);
         reply = parseAssistantReply(raw, new Set(byId.keys()));
       }
       if (!reply) throw new Error('unreadable reply');
       const titleOf = (id: string) => `“${byId.get(id)?.title ?? 'a task'}”`;
       const actions: Action[] = reply.mutations.map((m) => ({ m, label: describeMutation(m, titleOf), state: 'proposed' }));
       const turn: ChatTurn = { id: uid(), role: 'assistant', text: reply.chat_reply || mutationSummary(reply.mutations), raw: JSON.stringify({ chat_reply: reply.chat_reply, mutations: reply.mutations }), actions, dropped: reply.dropped };
-      if (settings.get().assistantAutoApply) await runActions(actions);
+      // Auto-apply skips what can't be undone (removing a key): that waits for a tap.
+      if (settings.get().assistantAutoApply) await runActions(actions.filter((a) => !needsTap(a.m)));
       chat = [...chat, turn];
     } catch (e) {
       chat = [...chat, { id: uid(), role: 'assistant', text: e instanceof Error && e.message === 'unreadable reply' ? 'The AI sent something I couldn’t read. Try asking again.' : errorText(e), error: true }];
@@ -218,7 +453,7 @@ export const assistant = {
     if (!actions) return;
     // Newest first, so a later change to the same task is undone before an earlier one.
     const list = (index === 'all' ? actions : [actions[index]]).filter((a) => a.state === 'applied').reverse();
-    for (const a of list) if (await undoAction(a)) a.state = 'undone';
+    for (const a of list) if (await undoAction(a).catch(() => false)) a.state = 'undone';
     await Promise.all([saveChat(), saveVoice()]);
     emit();
   },
@@ -263,7 +498,7 @@ export const assistant = {
       let reply = null;
       for (let i = 0; i < 2 && !reply; i++) {
         const text = note.transcript.length > MAX_SORT_CHARS ? `${note.transcript.slice(0, MAX_SORT_CHARS)}\n[…cut: the text was too long]` : note.transcript;
-        const raw = await chatJson(voiceSystemPrompt(minimizeTasks(tasks), projects, new Date(), note.source ?? 'voice', promptOptions()), [{ role: 'user', content: text }], settings.get().ai, 3000);
+        const raw = await chatJson(voiceSystemPrompt(minimizeTasks(tasks), projects, new Date(), note.source ?? 'voice', await promptOptions(tasks, false)), [{ role: 'user', content: text }], settings.get().ai, 3000);
         reply = parseAssistantReply(raw, new Set(byId.keys()));
       }
       if (!reply) throw new Error('unreadable reply');
