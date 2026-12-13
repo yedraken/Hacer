@@ -172,6 +172,27 @@ interface TrashEntry {
 }
 const TRASH_INDEX = `/${TRASH}/_index.json`;
 
+/** Same-page fallback for the Web Locks API, keyed like it. */
+const pageLocks = new Map<string, Promise<unknown>>();
+
+/**
+ * Runs fn while holding the named lock. Web Locks reach every window, tab and copy of the app that
+ * shares this database (a second Hacer.exe on Windows uses the same WebView2 profile); without them,
+ * a queue on this page.
+ */
+export function withLock<T>(name: string, fn: () => Promise<T>): Promise<T> {
+  const locks = typeof navigator !== 'undefined' ? (navigator as { locks?: { request?: (n: string, f: () => Promise<T>) => Promise<T> } }).locks : undefined;
+  if (locks?.request) return locks.request(name, fn);
+  const run = (pageLocks.get(name) ?? Promise.resolve()).then(fn, fn);
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  );
+  pageLocks.set(name, tail);
+  void tail.then(() => pageLocks.get(name) === tail && pageLocks.delete(name));
+  return run;
+}
+
 export class TaskService {
   private active = 0;
   private queue: (() => void)[] = [];
@@ -225,19 +246,29 @@ export class TaskService {
     await this.db.captures.put(c);
     const snack = opts.snackbar ?? true;
     const key = `cap-${c.id}`;
-    const done = this.triage(c).then((t) => {
+    const done = this.triage(c).then(async (t) => {
       if (snack && t) showSnackbar({ key, message: `Added: ${t.title}${t.due_date ? ` · ${dayLabel(t.due_date).toLowerCase()}${t.due_time ? ` ${t.due_time}` : ''}` : ''}`, action: { label: 'Undo', run: () => void this.remove(t.path, false) } });
-      else if (snack) showSnackbar({ key, message: `Saved: ${parseQuickAdd(c.raw).title} · waiting for AI` });
+      else if (snack && (await this.waiting(c.id))) showSnackbar({ key, message: `Saved: ${parseQuickAdd(c.raw).title} · waiting for AI` });
       return t;
     });
     return { capture: c, done };
   }
 
+  /** Still waiting to become a task (not yet triaged here or in another window, and not discarded). */
+  private async waiting(id: string): Promise<boolean> {
+    return (await this.db.captures.all()).some((c) => c.id === id);
+  }
+
+  /**
+   * Each capture becomes one task. Triage can start from several places at once (the capture itself,
+   * "retry waiting" on focus or a settings change, another window or a second copy of the app), so it
+   * runs under a lock per capture and only if the capture is still waiting.
+   */
   triage(c: Capture): Promise<Task | null> {
     if (!this.triageHere) return Promise.resolve(null);
     const existing = this.inFlight.get(c.id);
     if (existing) return existing;
-    const p = this.runTriage(c).finally(() => this.inFlight.delete(c.id));
+    const p = withLock(`hacer-capture-${c.id}`, async () => ((await this.waiting(c.id)) ? this.runTriage(c) : null)).finally(() => this.inFlight.delete(c.id));
     this.inFlight.set(c.id, p);
     return p;
   }
@@ -305,8 +336,8 @@ export class TaskService {
     await this.db.kv.set('refine', q);
   }
 
-  /** Returns a result, null (model gave nothing usable) or undefined (try later). */
-  private async llm(text: string): Promise<TriageResult | null | undefined> {
+  /** Returns a result, null (model gave nothing usable) or undefined (try later). Protected for tests. */
+  protected async llm(text: string): Promise<TriageResult | null | undefined> {
     for (;;) {
       const wait = this.pausedUntil - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
@@ -329,7 +360,8 @@ export class TaskService {
 
   async triageManually(c: Capture, minutes: Minutes, category: Category): Promise<Task | null> {
     const parsed = parseQuickAdd(c.raw);
-    return this.createFromCapture(c, { estimated_minutes: minutes, category, urgency_score: parsed.urgency ?? 3, tags: parsed.tags }, 'manual', false);
+    // Waits for an AI triage of the same capture that's still running, then does nothing if it made the task.
+    return withLock(`hacer-capture-${c.id}`, async () => ((await this.waiting(c.id)) ? this.createFromCapture(c, { estimated_minutes: minutes, category, urgency_score: parsed.urgency ?? 3, tags: parsed.tags }, 'manual', false) : null));
   }
 
   private async taken(): Promise<Set<string>> {
@@ -337,6 +369,8 @@ export class TaskService {
   }
 
   private async createFromCapture(c: Capture, triage: TriageResult, via: string, offlineEvent: boolean): Promise<Task | null> {
+    // Discarded while the AI was thinking: make nothing.
+    if (!(await this.waiting(c.id))) return null;
     const parsed = parseQuickAdd(c.raw);
     const project = parsed.someday ? INCUBATOR : (parsed.project ?? c.project);
     const built = buildTask(parsed.title, triage, { project, taken: await this.taken(), source: c.source, nameById: this.nameById() });
@@ -638,7 +672,24 @@ export class TaskService {
 
   // ---------- file edits ----------
 
+  /**
+   * Writes a task file. A new task never replaces another task's file: when two tasks with the same
+   * title are made at the same moment, both picked the same free name, and the second wrote over the
+   * first. New files are now named and written one at a time, and a taken name gets the next free one
+   * (the caller's task is updated to the final path).
+   */
   private async writeTask(t: Task, history?: Omit<HistoryEvent, 't'>): Promise<void> {
+    if (history?.type !== 'created') return this.putTask(t, history);
+    return withLock('hacer-new-task-file', async () => {
+      const there = await this.db.files.get(t.path);
+      if (there && !there.deleted && (!isTaskContent(there.content) || parseTaskFile(there.path, there.content, newId).id !== t.id)) {
+        t.path = uniquePath(t.project, this.nameById() ? t.id : t.title, await this.taken());
+      }
+      return this.putTask(t, history);
+    });
+  }
+
+  private async putTask(t: Task, history?: Omit<HistoryEvent, 't'>): Promise<void> {
     const prev = await this.db.files.get(t.path);
     // S19 / D18: pipeline_state is a mirror for other tools, refreshed on every write.
     const open = new Set(tasksFromFiles(await this.db.files.all()).filter((x) => x.status !== 'done').map((x) => x.id));

@@ -373,19 +373,37 @@ export async function undoAction(a: Action): Promise<boolean> {
   return true;
 }
 
+/** Actions being applied or undone right now: a double tap on Apply must not make the change twice. */
+const running = new WeakSet<Action>();
+/** Voice notes being sorted, or added as one task, right now. */
+const sorting = new Set<string>();
+const addingAsTask = new Set<string>();
+
+/** Claims the actions that nothing else is applying or undoing (synchronously, before any await). */
+function claim(actions: Action[]): Action[] {
+  const mine = actions.filter((a) => a && !running.has(a));
+  mine.forEach((a) => running.add(a));
+  return mine;
+}
+
 async function runActions(actions: Action[]): Promise<void> {
   if (!svc) return;
-  const { byId, tasks } = await context();
-  for (const a of actions) {
-    if (a.state === 'applied') continue;
-    a.note = undefined;
-    const r = await applyOne(svc, a.m, byId, tasks).catch((e) => {
-      if (e instanceof ActionError) a.note = e.message;
-      return null;
-    });
-    a.state = r ? 'applied' : 'failed';
-    if (r && r !== 'done') a.undo = r;
-    else delete a.undo;
+  const mine = claim(actions.filter((a) => a?.state !== 'applied'));
+  try {
+    const { byId, tasks } = await context();
+    for (const a of mine) {
+      if (a.state === 'applied') continue;
+      a.note = undefined;
+      const r = await applyOne(svc, a.m, byId, tasks).catch((e) => {
+        if (e instanceof ActionError) a.note = e.message;
+        return null;
+      });
+      a.state = r ? 'applied' : 'failed';
+      if (r && r !== 'done') a.undo = r;
+      else delete a.undo;
+    }
+  } finally {
+    mine.forEach((a) => running.delete(a));
   }
 }
 
@@ -452,8 +470,12 @@ export const assistant = {
     const actions = chat.find((t) => t.id === turnOrNote)?.actions ?? voice.find((v) => v.id === turnOrNote)?.actions;
     if (!actions) return;
     // Newest first, so a later change to the same task is undone before an earlier one.
-    const list = (index === 'all' ? actions : [actions[index]]).filter((a) => a.state === 'applied').reverse();
-    for (const a of list) if (await undoAction(a).catch(() => false)) a.state = 'undone';
+    const list = claim((index === 'all' ? actions : [actions[index]]).filter((a) => a?.state === 'applied').reverse());
+    try {
+      for (const a of list) if (a.state === 'applied' && (await undoAction(a).catch(() => false))) a.state = 'undone';
+    } finally {
+      list.forEach((a) => running.delete(a));
+    }
     await Promise.all([saveChat(), saveVoice()]);
     emit();
   },
@@ -487,39 +509,50 @@ export const assistant = {
 
   async sortVoice(id: string, transcript?: string): Promise<void> {
     const note = voice.find((v) => v.id === id);
-    if (!note) return;
-    if (transcript !== undefined) note.transcript = transcript.trim();
-    note.status = 'sorting';
-    note.error = undefined;
-    note.actions = note.actions.filter((a) => a.state === 'applied');
-    emit();
+    // One sort per note at a time: two replies would both add their changes.
+    if (!note || sorting.has(id)) return;
+    sorting.add(id);
     try {
-      const { tasks, byId, projects } = await context();
-      let reply = null;
-      for (let i = 0; i < 2 && !reply; i++) {
-        const text = note.transcript.length > MAX_SORT_CHARS ? `${note.transcript.slice(0, MAX_SORT_CHARS)}\n[…cut: the text was too long]` : note.transcript;
-        const raw = await chatJson(voiceSystemPrompt(minimizeTasks(tasks), projects, new Date(), note.source ?? 'voice', await promptOptions(tasks, false)), [{ role: 'user', content: text }], settings.get().ai, 3000);
-        reply = parseAssistantReply(raw, new Set(byId.keys()));
+      if (transcript !== undefined) note.transcript = transcript.trim();
+      note.status = 'sorting';
+      note.error = undefined;
+      note.actions = note.actions.filter((a) => a.state === 'applied');
+      emit();
+      try {
+        const { tasks, byId, projects } = await context();
+        let reply = null;
+        for (let i = 0; i < 2 && !reply; i++) {
+          const text = note.transcript.length > MAX_SORT_CHARS ? `${note.transcript.slice(0, MAX_SORT_CHARS)}\n[…cut: the text was too long]` : note.transcript;
+          const raw = await chatJson(voiceSystemPrompt(minimizeTasks(tasks), projects, new Date(), note.source ?? 'voice', await promptOptions(tasks, false)), [{ role: 'user', content: text }], settings.get().ai, 3000);
+          reply = parseAssistantReply(raw, new Set(byId.keys()));
+        }
+        if (!reply) throw new Error('unreadable reply');
+        const titleOf = (tid: string) => `“${byId.get(tid)?.title ?? 'a task'}”`;
+        note.summary = reply.summary ?? reply.chat_reply;
+        note.actions = [...note.actions, ...reply.mutations.map((m) => ({ m, label: describeMutation(m, titleOf), state: 'proposed' as const }))];
+        note.status = 'ready';
+      } catch (e) {
+        note.status = 'failed';
+        note.error = e instanceof Error && e.message === 'unreadable reply' ? 'The AI sent something I couldn’t read.' : errorText(e);
       }
-      if (!reply) throw new Error('unreadable reply');
-      const titleOf = (tid: string) => `“${byId.get(tid)?.title ?? 'a task'}”`;
-      note.summary = reply.summary ?? reply.chat_reply;
-      note.actions = [...note.actions, ...reply.mutations.map((m) => ({ m, label: describeMutation(m, titleOf), state: 'proposed' as const }))];
-      note.status = 'ready';
-    } catch (e) {
-      note.status = 'failed';
-      note.error = e instanceof Error && e.message === 'unreadable reply' ? 'The AI sent something I couldn’t read.' : errorText(e);
+      await saveVoice();
+      emit();
+      if (note.status === 'ready' && !openVoice) showSnackbar({ key: `vn-${note.id}`, message: `Voice note sorted: ${mutationSummary(note.actions.map((a) => a.m)).toLowerCase()}` });
+    } finally {
+      sorting.delete(id);
     }
-    await saveVoice();
-    emit();
-    if (note.status === 'ready' && !openVoice) showSnackbar({ key: `vn-${id}`, message: `Voice note sorted: ${mutationSummary(note.actions.map((a) => a.m)).toLowerCase()}` });
   },
 
-  /** Fallback: the whole transcript as one quick-add task. */
+  /** Fallback: the whole transcript as one quick-add task (once, however often it's tapped). */
   async addAsTask(id: string): Promise<void> {
     const note = voice.find((v) => v.id === id);
-    if (!note || !svc) return;
-    await svc.capture(note.transcript.replace(/\s+/g, ' ').slice(0, 300), note.source === 'paste' ? 'share' : 'voice');
+    if (!note || !svc || addingAsTask.has(id)) return;
+    addingAsTask.add(id);
+    try {
+      await svc.capture(note.transcript.replace(/\s+/g, ' ').slice(0, 300), note.source === 'paste' ? 'share' : 'voice');
+    } finally {
+      addingAsTask.delete(id);
+    }
   },
 
   async removeVoice(id: string): Promise<void> {
