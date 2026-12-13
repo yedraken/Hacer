@@ -311,6 +311,15 @@ fn take_hotkey_failures(app: AppHandle) -> Vec<(String, String)> {
 
 pub fn run() {
     tauri::Builder::default()
+        // One copy of Hacer at a time (must be the first plugin). Closing the window only hides it in
+        // the tray, so opening Hacer again from the Start menu used to start a second copy: both turned
+        // every capture into a task (duplicates), synced and reminded. Now the running copy comes forward.
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            // A second start-with-Windows launch stays in the tray.
+            if !args.iter().any(|a| a == "--minimized") {
+                show_main(app);
+            }
+        }))
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(tauri_plugin_autostart::MacosLauncher::LaunchAgent, Some(vec!["--minimized"])))

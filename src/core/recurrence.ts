@@ -239,6 +239,12 @@ export const HABITS: [RegExp, string][] = [
   [/\b(bins?|rubbish|recycling|timesheets?|groceries|grocery shop|weekly review|meal prep|laundry|change (the )?(bed)?sheets|hoover|vacuum|mow)\b/i, 'weekly'],
   [/\b(meds|medication|tablets|vitamins|water (the )?plants|journal|stretch|walk the dog|feed the (cat|dog)|duolingo)\b/i, 'daily'],
   [/\b(standup|stand-up)\b/i, 'weekdays'],
+  // A title that starts with its rhythm ("Daily: write 500 words") isn't read as a repeat by quick add,
+  // since it's often a name ("Daily standup notes"); offer it instead.
+  [/^\s*(daily|every ?day)\b/i, 'daily'],
+  [/^\s*weekly\b/i, 'weekly'],
+  [/^\s*fortnightly\b/i, 'every:2w'],
+  [/^\s*monthly\b/i, 'monthly'],
 ];
 
 /** Likely rhythm of a task from its words; null if nothing suggests it repeats. `learned` maps a title key to the user's answer. */

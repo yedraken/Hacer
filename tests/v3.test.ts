@@ -129,6 +129,11 @@ describe('recurrence', () => {
   it('detects repeats', () => {
     expect(suggestRec('Pay rent')).toBe('monthly');
     expect(suggestRec('Take the bins out')).toBe('weekly');
+    // A title that starts with its rhythm: offered as a repeat (quick add keeps it as the name).
+    expect(suggestRec('Daily please ensure you put work towards the systematic review')).toBe('daily');
+    expect(suggestRec('Weekly report to Sam')).toBe('weekly');
+    expect(suggestRec('Daily standup notes')).toBe('weekdays');
+    expect(suggestRec('Review the daily log')).toBeNull();
     const fridays = [new Date(2026, 10, 13), new Date(2026, 10, 20), new Date(2026, 10, 27)];
     expect(patternFromHistory(fridays)).toBe('weekly:fri');
   });
