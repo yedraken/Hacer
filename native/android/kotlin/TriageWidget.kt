@@ -74,9 +74,9 @@ internal val Highlight = ColorProvider(day = Color(0xFFB9F27C), night = Color(0x
 internal val HighlightInk = ColorProvider(day = Color(0xFF17330A), night = Color(0xFF0B2104))
 internal val Rule = ColorProvider(day = Color(0xFFDBE5F2), night = Color(0xFF1D2A39))
 
-data class WItem(val path: String, val title: String, val minutes: Int, val project: String, val quick: Boolean, val due: String?, val time: String?)
+data class WItem(val path: String, val title: String, val minutes: Int, val project: String, val quick: Boolean, val due: String?, val time: String?, val week: String? = null)
 data class WProject(val name: String, val open: Int, val sequential: Boolean)
-data class WSnap(val items: List<WItem>, val projects: List<WProject>)
+data class WSnap(val items: List<WItem>, val projects: List<WProject>, val currentWeek: String = "")
 
 object WidgetData {
     private const val PREFS = "smarttriage_widget"
@@ -103,7 +103,16 @@ object WidgetData {
             val items = a?.let { arr ->
                 (0 until arr.length()).map { i ->
                     val t = arr.getJSONObject(i)
-                    WItem(t.optString("path"), t.optString("title"), t.optInt("minutes"), t.optString("project"), t.optBoolean("quick"), t.optString("due").ifEmpty { null }?.takeIf { it != "null" }, t.optString("time").ifEmpty { null }?.takeIf { it != "null" })
+                    WItem(
+                        t.optString("path"),
+                        t.optString("title"),
+                        t.optInt("minutes"),
+                        t.optString("project"),
+                        t.optBoolean("quick"),
+                        t.optString("due").ifEmpty { null }?.takeIf { it != "null" },
+                        t.optString("time").ifEmpty { null }?.takeIf { it != "null" },
+                        t.optString("week").ifEmpty { null }?.takeIf { it != "null" },
+                    )
                 }
             } ?: emptyList()
             val projects = o.optJSONArray("projects")?.let { p ->
@@ -112,7 +121,7 @@ object WidgetData {
                     WProject(x.optString("name"), x.optInt("open"), x.optString("flow") == "sequential")
                 }
             } ?: emptyList()
-            WSnap(items, projects)
+            WSnap(items, projects, o.optString("currentWeek"))
         }.getOrDefault(WSnap(emptyList(), emptyList()))
     }
 
@@ -140,14 +149,21 @@ object WidgetData {
         return Triple(type, s.getString("lastPath", "") ?: "", s.getString("lastTitle", "") ?: "")
     }
 
-    /** What to show now: due today or overdue (minus anything just ticked), else what's next. */
+    /** What to show now: due today or overdue (minus anything just ticked), else this week / up next. */
     fun visible(c: Context, snap: WSnap): Pair<String, List<WItem>> {
         val today = Alarms.today()
         val skip = handled(c)
         val open = snap.items.filter { it.path.isEmpty() || it.path !in skip }
         val due = open.filter { it.due != null && it.due <= today }.sortedWith(compareBy({ it.due ?: "" }, { it.time ?: "99" }))
         if (due.isNotEmpty()) return "Today" to due
-        return "Up next" to open.filter { it.due == null || it.due > today }
+        val curW = snap.currentWeek
+        val rest = open.filter { it.due == null || it.due > today }.sortedBy { item ->
+            when {
+                item.due == null && item.week != null && (curW.isEmpty() || item.week <= curW) -> 0
+                else -> 1
+            }
+        }
+        return "Up next" to rest
     }
 
     /**
@@ -276,11 +292,20 @@ internal fun UndoLine(context: Context) {
 }
 
 @Composable
-internal fun TaskLine(context: Context, item: WItem) {
+internal fun TaskLine(context: Context, item: WItem, currentWeek: String = "") {
     val today = Alarms.today()
-    val overdue = item.due != null && item.due < today
+    val overdueDate = item.due != null && item.due < today
+    val overdueWeek = item.due == null && item.week != null && currentWeek.isNotEmpty() && item.week < currentWeek
+    val overdue = overdueDate || overdueWeek
+    val weekTag = when {
+        item.due != null || item.week == null -> null
+        overdueWeek -> "last week"
+        currentWeek.isEmpty() || item.week == currentWeek -> "this week"
+        else -> item.week
+    }
     val meta = listOfNotNull(
-        if (overdue) "overdue" else null,
+        if (overdueDate) "overdue" else null,
+        weekTag,
         item.time,
         "${item.minutes}m",
         item.project.takeIf { it.isNotEmpty() && it != "Inbox" },
@@ -323,7 +348,7 @@ private fun PhoneLayout(context: Context, snap: WSnap, height: Float) {
         } else {
             // Scrolls when the widget is smaller than the list.
             LazyColumn(GlanceModifier.fillMaxWidth()) {
-                items(list.take(30)) { TaskLine(context, it) }
+                items(list.take(30)) { TaskLine(context, it, snap.currentWeek) }
             }
         }
     }
@@ -352,7 +377,7 @@ private fun TabletLayout(context: Context, snap: WSnap) {
             Header(context, title, if (title == "Today") list.size else 0)
             UndoLine(context)
             LazyColumn {
-                items(list.take(30)) { TaskLine(context, it) }
+                items(list.take(30)) { TaskLine(context, it, snap.currentWeek) }
             }
         }
     }

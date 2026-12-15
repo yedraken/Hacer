@@ -71,7 +71,11 @@ import {
   HABITS_PATH,
   applyPipeline,
   CONTEXT_WORDS,
+  contextTag,
   dayLabel,
+  isWeekBasedRec,
+  nextWeekOccurrence,
+  weekLabel,
   type TaskFields,
   type Draft,
   archivable,
@@ -118,27 +122,31 @@ export interface CalendarPort {
   label(): string;
 }
 
-const parseCache = new Map<string, Task>();
+const parseCache = new Map<string, { content: string; task: Task | null }>();
 /** Active task files (Inbox + projects), parsed. Notes, Incubator, Templates, bin and history are excluded. */
 export function tasksFromFiles(files: LocalFile[], filter: (p: string) => boolean = isActiveTaskPath): Task[] {
   const out: Task[] = [];
   for (const f of files) {
     if (f.deleted || !filter(f.path)) continue;
-    const key = f.path + '\u0000' + f.content;
-    let t = parseCache.get(key);
-    if (!t) {
-      if (!isTaskContent(f.content) && f.content.trim()) continue; // a note (A14)
-      t = parseTaskFile(f.path, f.content, newId);
-      parseCache.set(key, t);
+    const hit = parseCache.get(f.path);
+    if (hit && hit.content === f.content) {
+      if (hit.task) out.push(hit.task);
+      continue;
     }
+    if (!isTaskContent(f.content) && f.content.trim()) {
+      parseCache.set(f.path, { content: f.content, task: null });
+      continue; // a note (A14)
+    }
+    const t = parseTaskFile(f.path, f.content, newId);
+    parseCache.set(f.path, { content: f.content, task: t });
     out.push(t);
   }
-  if (parseCache.size > 8000) parseCache.clear();
   return out;
 }
 
 export const incubatorFromFiles = (files: LocalFile[]) => tasksFromFiles(files, isIncubatorPath);
 export const trashFromFiles = (files: LocalFile[]) => tasksFromFiles(files, (p) => areaOf(p) === 'trash' && p.toLowerCase().endsWith('.md'));
+export const archivedFromFiles = (files: LocalFile[]) => tasksFromFiles(files, (p) => areaOf(p) === 'archive' && p.toLowerCase().endsWith('.md'));
 
 /** Project settings files (spec §8: parallel / sequential; §8.2 goal). */
 export function metasFromFiles(files: LocalFile[]): Record<string, ProjectMeta> {
@@ -234,7 +242,7 @@ export class TaskService {
     const known = new Set(this.getSettings().contexts.map((x) => x.name.toLowerCase()));
     const fresh = [...new Set(parsed.contexts)].filter((n) => !known.has(n) && !CONTEXT_WORDS.includes(n));
     if (fresh.length) void import('./settings').then(({ settings }) => settings.update({ contexts: [...settings.get().contexts, ...fresh.map((n) => ({ name: n[0].toUpperCase() + n.slice(1), kind: 'list' as const, mutedProjects: [], mutedTags: [] }))] }));
-    if (!parsed.due_date && !parsed.someday && c.due === undefined) {
+    if (!parsed.due_date && !parsed.due_week && !parsed.someday && c.due === undefined) {
       // A repeating task starts on its first real day ("every 3rd Tuesday" isn't today), so it shows up
       // on the right day instead of sitting undated. Today counts unless its time has already passed.
       const now = new Date();
@@ -247,8 +255,10 @@ export class TaskService {
     const snack = opts.snackbar ?? true;
     const key = `cap-${c.id}`;
     const done = this.triage(c).then(async (t) => {
-      if (snack && t) showSnackbar({ key, message: `Added: ${t.title}${t.due_date ? ` · ${dayLabel(t.due_date).toLowerCase()}${t.due_time ? ` ${t.due_time}` : ''}` : ''}`, action: { label: 'Undo', run: () => void this.remove(t.path, false) } });
-      else if (snack && (await this.waiting(c.id))) showSnackbar({ key, message: `Saved: ${parseQuickAdd(c.raw).title} · waiting for AI` });
+      if (snack && t) {
+        const when = t.due_date ? ` · ${dayLabel(t.due_date).toLowerCase()}${t.due_time ? ` ${t.due_time}` : ''}` : t.due_week ? ` · ${weekLabel(t.due_week)?.text ?? t.due_week}` : '';
+        showSnackbar({ key, message: `Added: ${t.title}${when}`, action: { label: 'Undo', run: () => void this.remove(t.path, false) } });
+      } else if (snack && (await this.waiting(c.id))) showSnackbar({ key, message: `Saved: ${parseQuickAdd(c.raw).title} · waiting for AI` });
       return t;
     });
     return { capture: c, done };
@@ -342,7 +352,8 @@ export class TaskService {
       const wait = this.pausedUntil - Date.now();
       if (wait > 0) await new Promise((r) => setTimeout(r, wait));
       try {
-        return await triageWithLlm(text, this.getSettings().ai);
+        const s = this.getSettings();
+        return await triageWithLlm(text, s.ai, s.categories);
       } catch (e) {
         if (e instanceof AiRateLimitError) {
           this.pausedUntil = Date.now() + e.retryAfterMs;
@@ -379,11 +390,14 @@ export class TaskService {
       return null;
     }
     const t = built.task;
-    // A time with no date means today ("call Sam at 3pm"); a repeat with no date starts at its first day.
+    // A time with no date means today ("call Sam at 3pm"); a repeat with no date starts at its first day
+    // unless it is a flexible weekly task (due_week without due_date).
     let due = c.due !== undefined ? c.due : (parsed.due_date ?? (parsed.time ? todayStr() : null));
-    if (!due && parsed.recurrence) due = firstOn(parsed.recurrence, new Date());
+    if (!due && !parsed.due_week && parsed.recurrence) due = firstOn(parsed.recurrence, new Date());
     const event = !parsed.subjectDate && (looksLikeEvent(c.raw, { time: parsed.time, due_date: due }) || (offlineEvent && !!due && !!parsed.time));
     t.due_date = event || parsed.someday ? due : await this.fitToday(due, t.title);
+    t.start_date = parsed.someday ? null : parsed.start_date;
+    t.due_week = t.due_date || parsed.someday ? null : parsed.due_week;
     t.due_time = parsed.time;
     t.recurrence = parsed.recurrence;
     t.reminder = parsed.reminder;
@@ -503,7 +517,8 @@ export class TaskService {
   async addToToday(path: string): Promise<boolean> {
     const t = await this.get(path);
     if (!t) return false;
-    await this.update(path, { due_date: todayStr() }, { skipTodayCheck: true, history: { type: 'today' } });
+    const today = todayStr();
+    await this.update(path, { due_date: today, ...(t.start_date && t.start_date > today ? { start_date: null } : {}) }, { skipTodayCheck: true, history: { type: 'today' } });
     return true;
   }
 
@@ -720,6 +735,8 @@ export class TaskService {
   async update(path: string, patch: TaskPatch, opts: { skipTodayCheck?: boolean; history?: Omit<HistoryEvent, 't'> | false } = {}): Promise<Task | null> {
     const t = await this.get(path);
     if (!t) return null;
+    if (patch.due_date && patch.due_week === undefined) patch = { ...patch, due_week: null };
+    else if (patch.due_week && patch.due_date === undefined) patch = { ...patch, due_date: null, due_time: null };
     if (!opts.skipTodayCheck && patch.due_date !== undefined && patch.due_date !== t.due_date) patch = { ...patch, due_date: await this.fitToday(patch.due_date, t.title, path) };
     const next: Task = { ...t, ...patch, tags: patch.tags ?? t.tags, subtasks: patch.subtasks ?? t.subtasks };
     const project = patch.project !== undefined ? cleanProject(patch.project) : t.project;
@@ -742,6 +759,32 @@ export class TaskService {
     }
     void this.syncCalendar(t, next);
     return next;
+  }
+
+  /** Strip a @context tag from all open tasks (returns prior raw contents for Undo). */
+  async stripContextTag(name: string): Promise<{ restore: { path: string; content: string }[]; count: number }> {
+    const tag = contextTag(name).toLowerCase();
+    const tasks = (await this.allTasks()).filter((t) => t.status !== 'done' && t.tags.some((g) => g.toLowerCase() === tag));
+    const restore: { path: string; content: string }[] = [];
+    for (const t of tasks) {
+      const raw = await this.readRaw(t.path);
+      if (raw !== null) restore.push({ path: t.path, content: raw });
+      await this.update(t.path, { tags: t.tags.filter((g) => g.toLowerCase() !== tag) }, { skipTodayCheck: true, history: { type: 'edited', note: `Removed ${tag}` } });
+    }
+    return { restore, count: tasks.length };
+  }
+
+  /** Reassign open tasks from a removed category to a fallback category (returns prior raw contents for Undo). */
+  async reassignCategory(oldName: string, fallback: string): Promise<{ restore: { path: string; content: string }[]; count: number }> {
+    const low = oldName.toLowerCase();
+    const tasks = (await this.allTasks()).filter((t) => t.status !== 'done' && t.category.toLowerCase() === low);
+    const restore: { path: string; content: string }[] = [];
+    for (const t of tasks) {
+      const raw = await this.readRaw(t.path);
+      if (raw !== null) restore.push({ path: t.path, content: raw });
+      await this.update(t.path, { category: fallback }, { skipTodayCheck: true, history: { type: 'edited', note: `Category ${oldName} removed` } });
+    }
+    return { restore, count: tasks.length };
   }
 
   /** Done/undone. Done sets completed_at and, for repeating tasks, writes the next copy (A12.2). */
@@ -820,24 +863,39 @@ export class TaskService {
     let copyPath: string | null = null;
     let copyContent: string | null = null;
     if (done && t.recurrence) {
-      const nextDue = nextOccurrence(t.recurrence, t.due_date, new Date());
-      if (nextDue) {
-        const id = instanceId(t.id, nextDue);
+      const flexibleNextWeek = !t.due_date && t.due_week ? nextWeekOccurrence(t.recurrence, t.due_week, new Date()) : null;
+      if (flexibleNextWeek) {
+        const id = instanceId(t.id, flexibleNextWeek);
         if (!(await this.byId(id))) {
           const folder = folderFor(t.project);
-          const stem = this.nameById() ? id : `${fileStem(t.title.replace(/\s*\(\d{4}-\d{2}-\d{2}\)$/, ''))} (${nextDue})`;
+          const stem = this.nameById() ? id : `${fileStem(t.title.replace(/\s*\((?:\d{4}-\d{2}-\d{2}|\d{4}-W\d{2})\)$/, ''))} (${flexibleNextWeek})`;
           const taken = await this.taken();
           copyPath = `${folder}/${stem}.md`;
           for (let n = 2; taken.has(copyPath.toLowerCase()); n++) copyPath = `${folder}/${stem} ${n}.md`;
-          let reminder = t.reminder ?? null;
-          if (reminder && /^\d{4}-\d{2}-\d{2}T/.test(reminder) && t.due_date) {
-            const shift = Date.parse(nextDue) - Date.parse(t.due_date);
-            const r = new Date(new Date(reminder).getTime() + shift);
-            reminder = `${r.getFullYear()}-${String(r.getMonth() + 1).padStart(2, '0')}-${String(r.getDate()).padStart(2, '0')}T${String(r.getHours()).padStart(2, '0')}:${String(r.getMinutes()).padStart(2, '0')}`;
-          }
-          const copy: Task = { ...t, id, path: copyPath, status: 'todo', due_date: nextDue, completed_at: null, reminder, subtasks: t.subtasks.map((s) => ({ ...s, done: false })) };
+          const copy: Task = { ...t, id, path: copyPath, status: 'todo', due_date: null, due_week: flexibleNextWeek, due_time: null, completed_at: null, reminder: null, subtasks: t.subtasks.map((s) => ({ ...s, done: false })) };
           copyContent = serializeTask(copy);
           await this.writeTask(copy, { type: 'created', via: 'recurrence' });
+        }
+      } else {
+        const nextDue = nextOccurrence(t.recurrence, t.due_date, new Date());
+        if (nextDue) {
+          const id = instanceId(t.id, nextDue);
+          if (!(await this.byId(id))) {
+            const folder = folderFor(t.project);
+            const stem = this.nameById() ? id : `${fileStem(t.title.replace(/\s*\((?:\d{4}-\d{2}-\d{2}|\d{4}-W\d{2})\)$/, ''))} (${nextDue})`;
+            const taken = await this.taken();
+            copyPath = `${folder}/${stem}.md`;
+            for (let n = 2; taken.has(copyPath.toLowerCase()); n++) copyPath = `${folder}/${stem} ${n}.md`;
+            let reminder = t.reminder ?? null;
+            if (reminder && /^\d{4}-\d{2}-\d{2}T/.test(reminder) && t.due_date) {
+              const shift = Date.parse(nextDue) - Date.parse(t.due_date);
+              const r = new Date(new Date(reminder).getTime() + shift);
+              reminder = `${r.getFullYear()}-${String(r.getMonth() + 1).padStart(2, '0')}-${String(r.getDate()).padStart(2, '0')}T${String(r.getHours()).padStart(2, '0')}:${String(r.getMinutes()).padStart(2, '0')}`;
+            }
+            const copy: Task = { ...t, id, path: copyPath, status: 'todo', due_date: nextDue, due_week: null, completed_at: null, reminder, subtasks: t.subtasks.map((s) => ({ ...s, done: false })) };
+            copyContent = serializeTask(copy);
+            await this.writeTask(copy, { type: 'created', via: 'recurrence' });
+          }
         }
       }
     }
@@ -1270,14 +1328,20 @@ export class TaskService {
     const guess = classifyOffline(f.title, await this.learned());
     const built = buildTask(f.title, { ...guess, ...(f.estimated_minutes ? { estimated_minutes: f.estimated_minutes } : {}), ...(f.urgency_score ? { urgency_score: f.urgency_score } : {}), ...(f.energy_level ? { energy_level: f.energy_level } : {}), ...(f.category ? { category: f.category } : {}) }, { project, taken: await this.taken(), source, nameById: this.nameById() });
     if (!built) return null;
-    let due = f.due_date !== undefined ? f.due_date : f.pipeline_state === 'today' ? todayStr() : null;
-    const dueTime = f.due_time ?? null;
-    // A repeating task sits on a day its rule allows, like one made with quick add.
-    if (f.repeat) due = repeatStart(f.repeat, due, dueTime);
+    let due = f.due_date !== undefined ? f.due_date : f.due_week ? null : f.pipeline_state === 'today' ? todayStr() : null;
+    let dueWeek = due ? null : (f.due_week ?? null);
+    const dueTime = due ? (f.due_time ?? null) : null;
+    // A repeating task sits on a day its rule allows, unless it's a flexible weekly task (due_week without due_date).
+    if (f.repeat && !(dueWeek && isWeekBasedRec(f.repeat))) {
+      due = repeatStart(f.repeat, due, dueTime);
+      if (due) dueWeek = null;
+    }
     const tags = [...new Set([...built.task.tags, ...(f.tags ?? []), ...(f.starred ? [IMPORTANT_TAG] : []), ...(f.must_not_miss ? [NAG_TAG] : [])])].filter((x) => !f.remove_tags?.includes(x));
     const t: Task = {
       ...built.task,
       due_date: due,
+      start_date: f.start_date ?? null,
+      due_week: dueWeek,
       due_time: dueTime,
       tags,
       notes: f.notes ?? '',
@@ -1318,6 +1382,8 @@ export class TaskService {
     const patch: TaskPatch = {};
     if (f.title) patch.title = f.title;
     if (f.due_date !== undefined) patch.due_date = f.due_date;
+    if (f.start_date !== undefined) patch.start_date = f.start_date;
+    if (f.due_week !== undefined) patch.due_week = f.due_week;
     if (f.due_time !== undefined) patch.due_time = f.due_time;
     if (f.estimated_minutes) patch.estimated_minutes = f.estimated_minutes;
     if (f.urgency_score) patch.urgency_score = f.urgency_score;
@@ -1332,6 +1398,7 @@ export class TaskService {
     else if (f.pipeline_state) {
       const p = applyPipeline(t, f.pipeline_state);
       if (f.due_date === undefined && 'due_date' in p) patch.due_date = p.due_date;
+      if (f.due_week === undefined && 'due_week' in p) patch.due_week = p.due_week;
       if (p.project) patch.project = p.project;
       if (p.status && p.status !== t.status) patch.status = p.status;
     }
@@ -1340,7 +1407,12 @@ export class TaskService {
     if (f.category) patch.category = f.category;
     if (f.repeat !== undefined) {
       patch.recurrence = f.repeat;
-      if (f.repeat) patch.due_date = repeatStart(f.repeat, patch.due_date !== undefined ? patch.due_date : t.due_date, patch.due_time !== undefined ? patch.due_time : t.due_time);
+      const effDue = patch.due_date !== undefined ? patch.due_date : t.due_date;
+      const effWeek = patch.due_week !== undefined ? patch.due_week : t.due_week;
+      if (f.repeat && !(effWeek && !effDue && isWeekBasedRec(f.repeat))) {
+        patch.due_date = repeatStart(f.repeat, effDue, patch.due_time !== undefined ? patch.due_time : t.due_time);
+        if (patch.due_date) patch.due_week = null;
+      }
     }
     if (f.reminder !== undefined) patch.reminder = f.reminder;
     if (f.status && t.status !== 'done' && !patch.status && f.status !== t.status) patch.status = f.status;
@@ -1417,12 +1489,34 @@ export class TaskService {
     return mode === 'morning' ? moved : [];
   }
 
-  /** Auto-archive done tasks older than N days. */
-  async autoArchive(days: number): Promise<void> {
+  /** Auto-archive done tasks older than N days. Returns the number moved. */
+  async autoArchive(days: number): Promise<number> {
+    let moved = 0;
     for (const t of archivable(await this.allTasks(), days)) {
       const folder = folderFor(t.project);
       await this.moveFile(t.path, `/_Archive/${t.project}${t.path.slice(folder.length)}`);
+      moved++;
     }
+    return moved;
+  }
+
+  /** Restore a task from /_Archive/ back to its project (or Inbox) avoiding collisions. */
+  async restoreArchived(archivePath: string): Promise<string | null> {
+    const f = await this.db.files.get(archivePath);
+    if (!f || f.deleted) return null;
+    const rel = archivePath.replace(/^\/_Archive\//i, '');
+    const slash = rel.lastIndexOf('/');
+    const proj = slash > 0 ? rel.slice(0, slash) : INBOX;
+    const fileName = slash >= 0 ? rel.slice(slash + 1) : rel;
+    const baseFolder = folderFor(proj);
+    const taken = await this.taken();
+    let dest = `${baseFolder}/${fileName}`;
+    let n = 2;
+    while (taken.has(dest.toLowerCase())) {
+      dest = `${baseFolder}/${fileName.replace(/\.md$/i, '')} (${n++}).md`;
+    }
+    await this.moveFile(archivePath, dest);
+    return dest;
   }
 
   // ---- S21 workflows and attachments ----
@@ -1461,7 +1555,10 @@ export class TaskService {
     await this.writeFile(`/Templates/Workflows/${fileStem(name, 40)}.md`, `# ${name}\n\n${t.subtasks.map((s) => `- [ ] ${s.text}`).join('\n')}\n`);
   }
 
-  /** Images are stored as base64 text next to the tasks, so they sync (and encrypt) like everything else. */
+  /** Optional on-demand fetcher wired by runtime (Mirror.fetchFileNow) for lazy-synced attachments. */
+  fetchAttachment: ((path: string) => Promise<string | null>) | null = null;
+
+  /** Images & PDFs are stored as base64 text next to the tasks, so they sync (and encrypt) like everything else. */
   async addAttachment(taskId: string, name: string, dataUrl: string): Promise<string> {
     const safe = fileStem(name.replace(/\.[^.]+$/, ''), 40) + (/\.(\w{2,4})$/.exec(name)?.[0] ?? '');
     const path = `/_attachments/${taskId}/${safe}.b64`;
@@ -1470,8 +1567,15 @@ export class TaskService {
   }
 
   async attachmentUrl(ref: string): Promise<string | null> {
-    const f = await this.db.files.get(`/_attachments/${ref.replace(/^attachment:/, '')}.b64`);
-    return f && !f.deleted && f.content.startsWith('data:') ? f.content : null;
+    const path = `/_attachments/${ref.replace(/^attachment:/, '')}.b64`;
+    const f = await this.db.files.get(path);
+    if (!f || f.deleted) return null;
+    if (f.content.startsWith('data:')) return f.content;
+    if (f.content.startsWith('__hacer_lazy__:') && this.fetchAttachment) {
+      const fetched = await this.fetchAttachment(path);
+      return fetched && fetched.startsWith('data:') ? fetched : null;
+    }
+    return null;
   }
 
   // ---- S25 habits ----

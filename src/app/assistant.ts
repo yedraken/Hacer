@@ -9,8 +9,11 @@ import { PROVIDERS, detectProvider, isSafeBaseUrl, keyLooksValid, type ProviderI
 import { platform } from '../adapters/platform';
 import { localDb } from '../storage/db';
 import {
+  CATEGORIES,
   SETTING_SPECS,
   assistantSystemPrompt,
+  contextKey,
+  contextsInUse,
   describeMutation,
   isLongDictation,
   MAX_SORT_CHARS,
@@ -130,11 +133,14 @@ const withTimeout = <T,>(p: Promise<T>, ms: number, fallback: T) => Promise.race
 /** What the model may know about this device: default reminder, places, and (chat only) settings. Never keys. */
 async function promptOptions(tasks: Task[], withApp: boolean): Promise<PromptOptions> {
   const s = settings.get();
-  const o: PromptOptions = { defaultReminder: s.reminders.defaultBefore, platform: here, places: [...savedPlaces(tasks).values()].map((c) => c.name).slice(0, 30) };
+  const categories = s.categories?.length ? s.categories : [...CATEGORIES];
+  const o: PromptOptions = { defaultReminder: s.reminders.defaultBefore, platform: here, places: [...savedPlaces(tasks).values()].map((c) => c.name).slice(0, 30), categories };
   if (!withApp) return o;
   const rt = await withTimeout(getRuntime(), 2000, null);
   const connected = rt ? await withTimeout(rt.cloud.isConnected(), 2000, false) : false;
-  return { ...o, settings: s, aiKeys: keyVault.configured(), contexts: s.contexts.map((c) => c.name), sync: { provider: s.syncProvider, connected } };
+  const contextNames = [...s.contexts.map((c) => c.name)];
+  for (const u of contextsInUse(tasks)) if (!contextNames.some((n) => contextKey(n) === u.name)) contextNames.push(u.name);
+  return { ...o, settings: s, aiKeys: keyVault.configured(), contexts: contextNames, categories, sync: { provider: s.syncProvider, connected } };
 }
 
 const openSettings = (section: string) => window.dispatchEvent(new CustomEvent('open-settings', { detail: section }));
@@ -200,7 +206,7 @@ async function writeSettings(patch: Record<string, unknown>): Promise<void> {
   }
 }
 
-async function applySettings(asked: Record<string, unknown>): Promise<Undo> {
+async function applySettings(asked: Record<string, unknown>, tasks: Task[] = []): Promise<Undo> {
   const s = settings.get();
   const changes = { ...asked };
   for (const [k, v] of Object.entries(changes)) {
@@ -212,9 +218,11 @@ async function applySettings(asked: Record<string, unknown>): Promise<Undo> {
       if (k === 'ai.sttProvider' && !(id === 'custom' ? s.ai.custom.sttModel : PROVIDERS[id].sttModel)) throw new ActionError(`${PROVIDERS[id].label} can’t turn speech into text.`);
     }
     if (k === 'activeContext' && v !== null) {
-      const c = s.contexts.find((x) => x.name.toLowerCase() === String(v).toLowerCase());
-      if (!c) throw new ActionError(`There’s no context called “${String(v)}”.`);
-      changes[k] = c.name;
+      const key = contextKey(String(v));
+      const c = s.contexts.find((x) => contextKey(x.name) === key);
+      const u = contextsInUse(tasks).find((x) => x.name === key);
+      if (!c && !u) throw new ActionError(`There’s no context called “${String(v)}”.`);
+      changes[k] = c ? c.name : u!.name;
     }
     if (k === 'wake.phrase') {
       const problem = phraseProblem(String(v));
@@ -264,11 +272,76 @@ export function errorText(e: unknown): string {
   return 'Couldn’t reach the AI. Check your connection and try again.';
 }
 
-/** App changes: no task file involved. 'done' = made, but there's nothing to undo. */
-async function applyApp(m: Mutation): Promise<Undo | 'done'> {
+/** App changes: settings, contexts, categories, keys, sync. 'done' = made, but nothing to undo. */
+async function applyApp(m: Mutation, s: TaskService, tasks: Task[]): Promise<Undo | 'done'> {
   switch (m.action) {
+    case 'CREATE_CONTEXT': {
+      const cur = settings.get();
+      const key = contextKey(m.name);
+      const prev = { contexts: cur.contexts };
+      const existing = cur.contexts.find((c) => contextKey(c.name) === key);
+      const next = existing
+        ? cur.contexts.map((c) =>
+            contextKey(c.name) === key
+              ? {
+                  ...c,
+                  ...(m.kind ? { kind: m.kind } : {}),
+                  ...(m.muted_projects ? { mutedProjects: m.muted_projects } : {}),
+                  ...(m.muted_tags ? { mutedTags: m.muted_tags } : {}),
+                }
+              : c,
+          )
+        : [
+            ...cur.contexts,
+            {
+              name: m.name,
+              ...(m.kind ? { kind: m.kind } : { kind: 'list' as const }),
+              mutedProjects: m.muted_projects ?? [],
+              mutedTags: m.muted_tags ?? [],
+            },
+          ];
+      await settings.update({ contexts: next });
+      return { restore: [], settings: prev };
+    }
+    case 'REMOVE_CONTEXT': {
+      const cur = settings.get();
+      const key = contextKey(m.name);
+      const hasSaved = cur.contexts.some((c) => contextKey(c.name) === key);
+      const hasUsed = contextsInUse(tasks).some((u) => u.name === key);
+      if (!hasSaved && !hasUsed) throw new ActionError(`There’s no @${key} context or list.`);
+      const prev: Record<string, unknown> = { contexts: cur.contexts, activeContext: cur.activeContext, contextUntil: cur.contextUntil, wifiContexts: cur.wifiContexts };
+      const nextContexts = cur.contexts.filter((c) => contextKey(c.name) !== key);
+      const clearActive = cur.activeContext !== null && contextKey(cur.activeContext) === key;
+      const nextWifi = Object.fromEntries(Object.entries(cur.wifiContexts).filter(([, v]) => contextKey(v) !== key));
+      await settings.update({
+        contexts: nextContexts,
+        ...(clearActive ? { activeContext: null, contextUntil: null } : {}),
+        wifiContexts: nextWifi,
+      });
+      const stripped = m.remove_from_tasks === false ? { restore: [], count: 0 } : await s.stripContextTag(m.name);
+      return { restore: stripped.restore, settings: prev };
+    }
+    case 'CREATE_CATEGORY': {
+      const cur = settings.get();
+      const list = cur.categories?.length ? cur.categories : [...CATEGORIES];
+      if (list.some((c) => c.toLowerCase() === m.name.toLowerCase())) return { restore: [], settings: { categories: list } };
+      await settings.update({ categories: [...list, m.name] });
+      return { restore: [], settings: { categories: list } };
+    }
+    case 'REMOVE_CATEGORY': {
+      const cur = settings.get();
+      const list = cur.categories?.length ? cur.categories : [...CATEGORIES];
+      const hit = list.find((c) => c.toLowerCase() === m.name.toLowerCase());
+      if (!hit) throw new ActionError(`There’s no category called “${m.name}”.`);
+      if (list.length <= 1) throw new ActionError('You need at least one category.');
+      const next = list.filter((c) => c.toLowerCase() !== m.name.toLowerCase());
+      const fallback = next.find((c) => c === 'Admin') ?? next[0];
+      await settings.update({ categories: next });
+      const reassigned = await s.reassignCategory(hit, fallback);
+      return { restore: reassigned.restore, settings: { categories: list } };
+    }
     case 'UPDATE_SETTINGS':
-      return applySettings(m.payload);
+      return applySettings(m.payload, tasks);
     case 'SET_AI_KEY':
       await askForKey(m.provider);
       return 'done';
@@ -298,7 +371,18 @@ async function applyApp(m: Mutation): Promise<Undo | 'done'> {
 
 /** Runs one change and records how to put things back exactly as they were. */
 async function applyOne(s: TaskService, m: Mutation, byId: Map<string, Task>, tasks: Task[]): Promise<Undo | 'done' | null> {
-  if (m.action === 'UPDATE_SETTINGS' || m.action === 'SET_AI_KEY' || m.action === 'REMOVE_AI_KEY' || m.action === 'SYNC_NOW' || m.action === 'OPEN_SETTINGS') return applyApp(m);
+  if (
+    m.action === 'CREATE_CONTEXT' ||
+    m.action === 'REMOVE_CONTEXT' ||
+    m.action === 'CREATE_CATEGORY' ||
+    m.action === 'REMOVE_CATEGORY' ||
+    m.action === 'UPDATE_SETTINGS' ||
+    m.action === 'SET_AI_KEY' ||
+    m.action === 'REMOVE_AI_KEY' ||
+    m.action === 'SYNC_NOW' ||
+    m.action === 'OPEN_SETTINGS'
+  )
+    return applyApp(m, s, tasks);
   const before = await s.livePaths();
   const target = m.action === 'CREATE_TASK' ? null : byId.get(m.target_id);
   if (m.action !== 'CREATE_TASK' && !target) return null;
@@ -440,7 +524,7 @@ export const assistant = {
       let raw = '';
       for (let i = 0; i < 2 && !reply; i++) {
         raw = await chatJson(assistantSystemPrompt(minimizeTasks(tasks), projects, new Date(), options), history, settings.get().ai);
-        reply = parseAssistantReply(raw, new Set(byId.keys()));
+        reply = parseAssistantReply(raw, new Set(byId.keys()), options.categories);
       }
       if (!reply) throw new Error('unreadable reply');
       const titleOf = (id: string) => `“${byId.get(id)?.title ?? 'a task'}”`;
@@ -520,11 +604,12 @@ export const assistant = {
       emit();
       try {
         const { tasks, byId, projects } = await context();
+        const voiceOpts = await promptOptions(tasks, false);
         let reply = null;
         for (let i = 0; i < 2 && !reply; i++) {
           const text = note.transcript.length > MAX_SORT_CHARS ? `${note.transcript.slice(0, MAX_SORT_CHARS)}\n[…cut: the text was too long]` : note.transcript;
-          const raw = await chatJson(voiceSystemPrompt(minimizeTasks(tasks), projects, new Date(), note.source ?? 'voice', await promptOptions(tasks, false)), [{ role: 'user', content: text }], settings.get().ai, 3000);
-          reply = parseAssistantReply(raw, new Set(byId.keys()));
+          const raw = await chatJson(voiceSystemPrompt(minimizeTasks(tasks), projects, new Date(), note.source ?? 'voice', voiceOpts), [{ role: 'user', content: text }], settings.get().ai, 3000);
+          reply = parseAssistantReply(raw, new Set(byId.keys()), voiceOpts.categories);
         }
         if (!reply) throw new Error('unreadable reply');
         const titleOf = (tid: string) => `“${byId.get(tid)?.title ?? 'a task'}”`;

@@ -8,15 +8,24 @@ import {
   IMPORTANT_TAG,
   MINUTES,
   STATUSES,
+  addDays,
+  addWeeks,
   agoLabel,
   createdAt,
+  currentWeek,
   describeEvent,
   describeRec,
   describeReminder,
   isEvent,
+  isRelativeRec,
+  isWeekBasedRec,
+  isoWeek,
+  parseRec,
   projectsOf,
   reminderPicks,
   todayStr,
+  weekLabel,
+  ymd,
   type SubTask,
   type Task,
 } from '../core';
@@ -37,6 +46,10 @@ const REPEATS: [string, string][] = [
   ['weekly', 'Every week'],
   ['every:2w', 'Every 2 weeks'],
   ['monthly', 'Every month'],
+  ['after:7d', '7 days after done'],
+  ['after:14d', '14 days after done'],
+  ['after:2w', '2 weeks after done'],
+  ['after:1mo', '1 month after done'],
 ];
 
 function Field({ label, children }: { label: string; children: React.ReactNode }) {
@@ -123,14 +136,22 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
       else app.openNote(hit.path);
     } else app.openNote(await service.createNote(t.project, target));
   };
-  const attach = (file: File) => {
-    if (file.size > 3_000_000) return alert('Images up to 3 MB.');
-    const r = new FileReader();
-    r.onload = async () => {
-      const ref = await service.addAttachment(t.id, file.name, String(r.result));
-      setNow({ notes: `${t.notes}${t.notes ? '\n\n' : ''}![${file.name}](${ref})` });
-    };
-    r.readAsDataURL(file);
+  const attach = async (file: File) => {
+    try {
+      const { prepareAttachmentFile, formatBytes } = await import('../app/attachments');
+      const { showSnackbar } = await import('../app/events');
+      const prep = await prepareAttachmentFile(file);
+      const ref = await service.addAttachment(t.id, prep.name, prep.dataUrl);
+      setNow({ notes: `${t.notes}${t.notes ? '\n\n' : ''}![${prep.name}](${ref})` });
+      if (prep.compressed) {
+        showSnackbar({
+          key: `att-${t.id}`,
+          message: `Attached ${prep.name} (${formatBytes(prep.originalBytes)} → ${formatBytes(prep.finalBytes)})`,
+        });
+      }
+    } catch (e) {
+      alert(e instanceof Error ? e.message : 'Could not attach file.');
+    }
   };
   const nag = t.tags.includes('nag');
   const here = t.tags.includes('remind-here');
@@ -214,8 +235,8 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
       ) : (
         <div className="mt-3 flex flex-col gap-4">
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Date">
-              <input type="date" className={input} value={t.due_date ?? ''} onChange={(e) => setNow({ due_date: e.target.value || null })} />
+            <Field label={t.due_week && !t.due_date ? `Date · flexible (${weekLabel(t.due_week)?.text ?? t.due_week})` : 'Date'}>
+              <input type="date" className={input} value={t.due_date ?? ''} onChange={(e) => setNow({ due_date: e.target.value || null, ...(e.target.value ? { due_week: null } : {}) })} />
             </Field>
             <Field label="Time">
               <input type="time" className={input} value={t.due_time ?? ''} onChange={(e) => setNow({ due_time: e.target.value || null }, true)} />
@@ -225,13 +246,74 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
             <button type="button" className={chip(t.due_date === todayStr())} onClick={() => void service.addToToday(pathRef.current)}>
               Today
             </button>
-            <button type="button" className={chip(false)} onClick={() => setNow({ due_date: null, due_time: null })}>
+            <button
+              type="button"
+              data-testid="chip-this-week"
+              className={chip(!t.due_date && t.due_week === currentWeek())}
+              onClick={() => setNow({ due_date: null, due_time: null, due_week: currentWeek() }, true)}
+            >
+              This week
+            </button>
+            <button
+              type="button"
+              data-testid="chip-next-week"
+              className={chip(!t.due_date && t.due_week === addWeeks(currentWeek(), 1))}
+              onClick={() => setNow({ due_date: null, due_time: null, due_week: addWeeks(currentWeek(), 1) }, true)}
+            >
+              Next week
+            </button>
+            <button
+              type="button"
+              data-testid="chip-this-month"
+              className={chip(
+                !t.due_date &&
+                  t.due_week === isoWeek(new Date(new Date().getFullYear(), new Date().getMonth() + 1, 0)),
+              )}
+              onClick={() => {
+                const now = new Date();
+                const endOfMonthWeek = isoWeek(new Date(now.getFullYear(), now.getMonth() + 1, 0));
+                setNow({ due_date: null, due_time: null, due_week: endOfMonthWeek }, true);
+              }}
+            >
+              This month
+            </button>
+            <button type="button" className={chip(!t.due_date && !t.due_week)} onClick={() => setNow({ due_date: null, due_time: null, due_week: null })}>
               No date
             </button>
             <button type="button" className={`${chip(isEvent(t))} flex items-center gap-1`} onClick={() => void (isEvent(t) ? service.removeFromCalendar(pathRef.current) : service.addToCalendar(pathRef.current))}>
               <CalendarPlus {...ICON} size={15} /> {isEvent(t) ? 'In calendar' : 'Add to calendar'}
             </button>
           </div>
+
+          <Field label={t.start_date ? `Start / defer until · ${t.start_date}` : 'Start / defer until (optional)'}>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                type="date"
+                aria-label="Start date"
+                data-testid="start-date-input"
+                className={`${input} min-w-0 flex-1`}
+                value={t.start_date ?? ''}
+                onChange={(e) => setNow({ start_date: e.target.value || null }, true)}
+              />
+              <button
+                type="button"
+                className={chip(false)}
+                onClick={() => {
+                  const now = new Date();
+                  const nextMon = addDays(now, ((8 - now.getDay()) % 7) || 7);
+                  setNow({ start_date: ymd(nextMon) }, true);
+                }}
+              >
+                Next Mon
+              </button>
+              {t.start_date && (
+                <button type="button" className={chip(false)} onClick={() => setNow({ start_date: null }, true)}>
+                  Clear
+                </button>
+              )}
+            </div>
+            {t.start_date && t.start_date > todayStr() && <p className={note}>Hidden from Today and Inbox until {t.start_date} (still visible in Planned &amp; Deferred).</p>}
+          </Field>
 
           <Field label={`Reminder${remind ? ` · ${remind}` : ''}`}>
             <div className="flex flex-wrap gap-1" data-testid="reminder-picks">
@@ -286,8 +368,22 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
 
           <Field label="Repeat">
             <div className="flex items-center gap-2">
-              <Repeat {...ICON} size={18} className="text-pencil" />
-              <select aria-label="Repeat" className={input} value={REPEATS.some(([v]) => v === (t.recurrence ?? '')) ? (t.recurrence ?? '') : 'custom'} onChange={(e) => setNow({ recurrence: e.target.value || null, due_date: t.due_date ?? (e.target.value ? todayStr() : t.due_date) }, true)}>
+              <Repeat {...ICON} size={18} className="shrink-0 text-pencil" />
+              <select
+                aria-label="Repeat"
+                className={input}
+                value={REPEATS.some(([v]) => v === (t.recurrence ?? '')) ? (t.recurrence ?? '') : 'custom'}
+                onChange={(e) => {
+                  const rec = e.target.value || null;
+                  const keepWeek = !t.due_date && !!t.due_week && isWeekBasedRec(rec);
+                  setNow(
+                    keepWeek
+                      ? { recurrence: rec }
+                      : { recurrence: rec, due_date: t.due_date ?? (rec ? todayStr() : t.due_date), ...(rec ? { due_week: null } : {}) },
+                    true,
+                  );
+                }}
+              >
                 {REPEATS.map(([v, l]) => (
                   <option key={v} value={v}>
                     {l}
@@ -296,11 +392,44 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
                 {t.recurrence && !REPEATS.some(([v]) => v === t.recurrence) && <option value="custom">{describeRec(t.recurrence)}</option>}
               </select>
             </div>
+            {isRelativeRec(t.recurrence) && (() => {
+              const parsed = parseRec(t.recurrence);
+              if (parsed?.kind !== 'after') return null;
+              return (
+                <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid="relative-repeat-editor">
+                  <span className="text-[13px] text-ink-soft">Next copy</span>
+                  <input
+                    type="number"
+                    min={1}
+                    max={365}
+                    aria-label="Repeat interval"
+                    className={`${input} w-20 text-center`}
+                    value={parsed.n}
+                    onChange={(e) => {
+                      const n = Math.max(1, Math.min(365, Number(e.target.value) || 1));
+                      setNow({ recurrence: `after:${n}${parsed.unit}` }, true);
+                    }}
+                  />
+                  <select
+                    aria-label="Repeat unit"
+                    className={`${input} w-auto`}
+                    value={parsed.unit}
+                    onChange={(e) => setNow({ recurrence: `after:${parsed.n}${e.target.value}` }, true)}
+                  >
+                    <option value="d">days</option>
+                    <option value="w">weeks</option>
+                    <option value="mo">months</option>
+                  </select>
+                  <span className="text-[13px] text-ink-soft">after you tick it off.</span>
+                </div>
+              );
+            })()}
+            {!t.due_date && t.due_week && isWeekBasedRec(t.recurrence) && <p className={note}>Flexible weekly repeat: ticking it off adds the next one for next week, with no fixed day.</p>}
           </Field>
 
           <label className="flex min-h-10 cursor-pointer items-center gap-2 text-[14px] text-ink-soft">
-            <input type="file" accept="image/*" className="sr-only" onChange={(e) => e.target.files?.[0] && attach(e.target.files[0])} />
-            📎 Add an image to the notes
+            <input type="file" accept="image/*,application/pdf" className="sr-only" onChange={(e) => e.target.files?.[0] && void attach(e.target.files[0])} />
+            📎 Add an image or PDF to the notes
           </label>
 
           <Field label="Steps">
@@ -501,11 +630,7 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
               </div>
             </Field>
             <Field label="Category">
-              <select className={input} value={t.category} onChange={(e) => setNow({ category: e.target.value as Task['category'] })}>
-                {CATEGORIES.map((c) => (
-                  <option key={c}>{c}</option>
-                ))}
-              </select>
+              <CategoryPicker value={t.category} categories={s.categories?.length ? s.categories : [...CATEGORIES]} onChange={(category) => setNow({ category })} />
             </Field>
             <Field label="Project">
               <select className={input} value={t.project} onChange={(e) => setNow({ project: e.target.value === '__new' ? prompt('New project name') || t.project : e.target.value })}>
@@ -565,12 +690,68 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
   );
 }
 
+/** Category picker with an inline "New category…" flow (no window.prompt, touch-friendly on Android). */
+function CategoryPicker({ value, categories, onChange }: { value: string; categories: string[]; onChange: (c: string) => void }) {
+  const [creating, setCreating] = useState(false);
+  const [draft, setDraft] = useState('');
+  const list = categories.some((c) => c.toLowerCase() === value.toLowerCase()) ? categories : [...categories, value];
+  const commit = () => {
+    const n = draft.trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!n) return;
+    const existing = categories.find((c) => c.toLowerCase() === n.toLowerCase());
+    if (!existing) void settings.update({ categories: [...categories, n] });
+    onChange(existing ?? n);
+    setDraft('');
+    setCreating(false);
+  };
+  if (creating) {
+    return (
+      <form
+        className="flex items-center gap-1.5"
+        onSubmit={(e) => {
+          e.preventDefault();
+          commit();
+        }}
+      >
+        <input className={input} aria-label="New category name" placeholder="Category name" enterKeyHint="done" value={draft} onChange={(e) => setDraft(e.target.value)} autoFocus />
+        <button type="submit" className="min-h-12 shrink-0 rounded-lg bg-ink px-3 text-[14px] font-medium text-paper disabled:opacity-40" disabled={!draft.trim()}>
+          Add
+        </button>
+        <button type="button" aria-label="Cancel" className="grid size-12 shrink-0 place-items-center rounded-lg text-pencil hover:bg-paper-2" onClick={() => (setCreating(false), setDraft(''))}>
+          <X {...ICON} size={16} />
+        </button>
+      </form>
+    );
+  }
+  return (
+    <select
+      className={input}
+      value={list.find((c) => c.toLowerCase() === value.toLowerCase()) ?? value}
+      onChange={(e) => (e.target.value === '__new' ? setCreating(true) : onChange(e.target.value))}
+    >
+      {list.map((c) => (
+        <option key={c} value={c}>
+          {c}
+        </option>
+      ))}
+      <option value="__new">New category…</option>
+    </select>
+  );
+}
+
 /** Toggle a task's @lists: your contexts plus any @list already in use, and a box to add a new one. */
 function ContextToggles({ task: t, onTags }: { task: Task; onTags: (tags: string[]) => void }) {
   const { tasks } = useApp();
   const [adding, setAdding] = useState('');
   const names = [...new Set([...settings.get().contexts.map((c) => contextKey(c.name)), ...contextsInUse(tasks).map((u) => u.name), ...t.tags.filter((g) => g.startsWith('@')).map((g) => g.slice(1))])];
   const toggle = (n: string) => onTags(t.tags.includes(contextTag(n)) ? t.tags.filter((g) => g !== contextTag(n)) : [...t.tags, contextTag(n)]);
+  const addNew = () => {
+    if (!adding.trim()) return;
+    const n = contextKey(adding.trim());
+    if (!n) return;
+    if (!t.tags.includes(contextTag(n))) onTags([...t.tags, contextTag(n)]);
+    setAdding('');
+  };
   return (
     <div className="flex flex-wrap items-center gap-1" data-testid="context-toggles">
       {names.map((n) => (
@@ -578,19 +759,27 @@ function ContextToggles({ task: t, onTags }: { task: Task; onTags: (tags: string
           @{n}
         </button>
       ))}
-      <input
-        className={`${input} w-28`}
-        placeholder="+ @new"
-        aria-label="Add to a new list"
-        value={adding}
-        onChange={(e) => setAdding(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key !== 'Enter' || !adding.trim()) return;
-          const n = contextKey(adding.trim());
-          if (!t.tags.includes(contextTag(n))) onTags([...t.tags, contextTag(n)]);
-          setAdding('');
+      <form
+        className="inline-flex items-center gap-1"
+        onSubmit={(e) => {
+          e.preventDefault();
+          addNew();
         }}
-      />
+      >
+        <input
+          className={`${input} min-h-10 w-28`}
+          placeholder="+ @new"
+          aria-label="Add to a new list"
+          enterKeyHint="done"
+          value={adding}
+          onChange={(e) => setAdding(e.target.value)}
+        />
+        {adding.trim() && (
+          <button type="submit" aria-label="Add list" className="min-h-10 rounded-lg bg-ink px-2.5 text-[14px] font-medium text-paper">
+            Add
+          </button>
+        )}
+      </form>
     </div>
   );
 }

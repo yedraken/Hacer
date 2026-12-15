@@ -41,13 +41,16 @@ export interface TriageNativePlugin {
   writeSyncFile(o: { uri: string; content: string }): Promise<void>;
   /** Snapshot the home-screen widget reads (spec §9). */
   updateWidget(o: { json: string }): Promise<void>;
-  addListener(event: 'capture' | 'command', cb: () => void): Promise<PluginListenerHandle>;
+  /** Periodic Android WorkManager background sync & widget refresh. */
+  scheduleBackgroundSync(o: { intervalMinutes: number; wifiOnly: boolean }): Promise<void>;
+  addListener(event: 'capture' | 'command' | 'backgroundSync', cb: () => void): Promise<PluginListenerHandle>;
 
   // ---- calendar (§4.1): CalendarContract ----
   listCalendars(): Promise<{ calendars: { id: number; name: string; account: string; color: number }[] }>;
   calendarUpsert(o: { calendarId: number; eventId: number | null; title: string; description: string; begin: number; end: number; allDay: boolean; rrule: string | null; alertMin: number | null; timeZone: string }): Promise<{ eventId: number }>;
   calendarDelete(o: { eventId: number }): Promise<void>;
   calendarInstances(o: { begin: number; end: number }): Promise<{ events: { id: number; title: string; begin: number; end: number; allDay: boolean }[] }>;
+  calendarGet(o: { eventId: number }): Promise<{ exists: boolean; permitted?: boolean; title?: string; begin?: number; end?: number; allDay?: boolean }>;
 
   // ---- reminders (A20) and digests (A11): AlarmManager, re-registered after reboot ----
   scheduleReminders(o: { items: { id: string; path: string; title: string; body: string; at: number; nag?: boolean }[]; insistent: boolean; hideOnLockScreen: boolean }): Promise<void>;

@@ -40,6 +40,7 @@ export {
   Pause,
   Play,
   Plus,
+  RefreshCw,
   Repeat,
   RotateCcw,
   Search,

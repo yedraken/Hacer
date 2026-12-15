@@ -164,3 +164,93 @@ export function externalBusy(busy: CalendarBusy[], tasks: Task[]): CalendarBusy[
   const mine = new Set(tasks.map((t) => t.calendar_event?.split('/')[2]).filter(Boolean) as string[]);
   return busy.filter((b) => !b.id || !mine.has(b.id));
 }
+
+export interface CalendarPullResult {
+  checked: number;
+  updated: number;
+  unlinked: number;
+}
+
+/**
+ * Two-way calendar sync: inspects open tasks that have a linked `calendar_event`
+ * (`google/<calId>/<eventId>` or `android/<calId>/<eventId>`), pulls their current start
+ * date/time from Google Calendar or Android CalendarContract, and writes changes back into the task.
+ */
+export async function pullCalendarChanges(
+  tasks: Task[],
+  apply: (path: string, patch: Partial<Task>, note: string) => Promise<void>,
+): Promise<CalendarPullResult> {
+  const linked = tasks.filter((t) => t.status !== 'done' && !!t.calendar_event).slice(0, 40);
+  const res: CalendarPullResult = { checked: 0, updated: 0, unlinked: 0 };
+  if (!linked.length) return res;
+  const gConnected = platform !== 'capacitor' ? await googleAuth.connected().catch(() => false) : false;
+
+  for (const t of linked) {
+    const [provider, calId, eventId] = (t.calendar_event ?? '').split('/');
+    if (!provider || !calId || !eventId) continue;
+
+    if (provider === 'android' && platform === 'capacitor') {
+      res.checked++;
+      try {
+        const { TriageNative } = await import('../adapters/nativePlugin');
+        const ev = await TriageNative.calendarGet({ eventId: Number(eventId) });
+        if (ev.permitted === false) continue;
+        if (!ev.exists) {
+          await apply(t.path, { calendar_event: null }, 'Removed from calendar externally');
+          res.unlinked++;
+          continue;
+        }
+        if (typeof ev.begin === 'number' && ev.begin > 0) {
+          const dt = new Date(ev.begin);
+          const nextDate = ev.allDay
+            ? `${dt.getUTCFullYear()}-${String(dt.getUTCMonth() + 1).padStart(2, '0')}-${String(dt.getUTCDate()).padStart(2, '0')}`
+            : day(dt);
+          const nextTime = ev.allDay ? null : `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+          if (nextDate !== t.due_date || nextTime !== (t.due_time ?? null)) {
+            await apply(t.path, { due_date: nextDate, due_time: nextTime, due_week: null }, 'Rescheduled in calendar');
+            res.updated++;
+          }
+        }
+      } catch {
+        /* non-fatal */
+      }
+    } else if (provider === 'google' && gConnected) {
+      res.checked++;
+      try {
+        const r = await gfetch(`/calendars/${encodeURIComponent(calId)}/events/${encodeURIComponent(eventId)}`);
+        if (r.status === 404 || r.status === 410) {
+          await apply(t.path, { calendar_event: null }, 'Removed from Google Calendar');
+          res.unlinked++;
+          continue;
+        }
+        if (!r.ok) continue;
+        const j = (await r.json()) as { status?: string; start?: { date?: string; dateTime?: string } };
+        if (j.status === 'cancelled') {
+          await apply(t.path, { calendar_event: null }, 'Cancelled in Google Calendar');
+          res.unlinked++;
+          continue;
+        }
+        let nextDate: string | null = null;
+        let nextTime: string | null = null;
+        if (j.start?.date) {
+          nextDate = j.start.date.slice(0, 10);
+          nextTime = null;
+        } else if (j.start?.dateTime) {
+          const dt = new Date(j.start.dateTime);
+          if (!Number.isNaN(dt.getTime())) {
+            nextDate = day(dt);
+            nextTime = `${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+          }
+        }
+        if (nextDate && (nextDate !== t.due_date || nextTime !== (t.due_time ?? null))) {
+          await apply(t.path, { due_date: nextDate, due_time: nextTime, due_week: null }, 'Rescheduled in Google Calendar');
+          res.updated++;
+        }
+      } catch {
+        /* non-fatal */
+      }
+    }
+  }
+  return res;
+}
+

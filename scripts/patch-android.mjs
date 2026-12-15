@@ -42,6 +42,10 @@ if (!gradle.includes('vosk-android')) {
     ].join('\n'),
   );
 }
+// WorkManager for periodic background sync and widget refresh.
+if (!gradle.includes('work-runtime-ktx')) {
+  gradle = gradle.replace(/dependencies\s*\{/, "dependencies {\n    implementation 'androidx.work:work-runtime-ktx:2.9.1'");
+}
 // Kotlin + Compose (for the Glance widget and the Kotlin plugin/services).
 if (!gradle.includes("kotlin-android")) {
   gradle = gradle.replace("apply plugin: 'com.android.application'", "apply plugin: 'com.android.application'\napply plugin: 'kotlin-android'\napply plugin: 'org.jetbrains.kotlin.plugin.compose'");

@@ -6,7 +6,7 @@
 //   "meeting tmmr at 16:45"                     → "Meeting", tomorrow 16:45 (alias), event
 //   "Standup every weekday 9:30 remind me"      → recurrence weekdays, reminder at the time
 // Anything not recognised stays in the title.
-import { ymd } from './dates';
+import { addWeeks, isoWeek, ymd } from './dates';
 import { parseRec } from './recurrence';
 import { isKnownContext } from './contexts';
 import { ENERGY, MINUTES, type Energy, type Minutes } from './types';
@@ -21,6 +21,10 @@ export interface Guess {
 export interface Parsed {
   title: string;
   due_date: string | null;
+  /** Optional defer/start date ("starts Monday", "defer until 2026-12-20"). */
+  start_date: string | null;
+  /** Flexible week without a specific day ("YYYY-Www", e.g. "this week", "sometime next week"). */
+  due_week: string | null;
   /** "15:00" when a time was given ("at 3pm", "15:30", "noon"). */
   time: string | null;
   tags: string[];
@@ -208,9 +212,18 @@ function parseRepeat(s: string): { s: string; rec: string | null; timeHint: stri
     const picks = [pick(nth[1], nth[2]), ...(nth[3] ? [pick(nth[3], nth[4])] : [])];
     return { s: s.slice(0, nth.index) + ' ' + s.slice(nth.index + nth[0].length), rec: `monthly:${picks.join(',')}`, timeHint: null, firstDay: null };
   }
-  // Raw schema tokens, as written in the files: "monthly:1", "weekly:mon,thu", "every:3d", "yearly:02-15".
-  const raw = /\s((?:daily|weekdays|weekly|monthly|every|yearly)(?::[a-z0-9,-]+)?)(?=\s|$)/i.exec(s);
+  // Raw schema tokens, as written in the files: "monthly:1", "weekly:mon,thu", "every:3d", "after:14d", "yearly:02-15".
+  const raw = /\s((?:daily|weekdays|weekly|monthly|every|after|yearly)(?::[a-z0-9,-]+)?)(?=\s|$)/i.exec(s);
   if (raw && raw[1].includes(':') && parseRec(raw[1].toLowerCase())) return { s: s.slice(0, raw.index) + ' ' + s.slice(raw.index + raw[0].length), rec: raw[1].toLowerCase(), timeHint: null, firstDay: null };
+  // Relative completion repeats: "every 2 weeks after completion", "14 days after done", "3 months after finishing".
+  const rel = /\s(?:(?:every|each)\s+)?(\d{1,3}|a|an|one|two|three|four|six)\s+(days?|weeks?|months?)\s+after\s+(?:completion|completing|done|finishing|finished)\b/i.exec(s);
+  if (rel) {
+    const nums: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, six: 6 };
+    const n = nums[rel[1].toLowerCase()] ?? +rel[1];
+    const u = rel[2].toLowerCase();
+    const unit = u.startsWith('mo') ? 'mo' : u.startsWith('w') ? 'w' : 'd';
+    if (n >= 1) return { s: s.slice(0, rel.index) + ' ' + s.slice(rel.index + rel[0].length), rec: `after:${n}${unit}`, timeHint: null, firstDay: null };
+  }
   const rules: [RegExp, (m: RegExpExecArray) => string][] = [
     [/\s(?:on\s+)?the\s+first\s+weekday\s+of\s+(?:the|each|every)\s+month\b/i, () => 'monthly:1wd'],
     [/\s(?:every|each)\s+(\d{1,2}|two|three|four|six)\s+months\b|\squarterly\b/i, (m) => `every:${({ two: 2, three: 3, four: 4, six: 6 } as Record<string, number>)[(m[1] ?? '').toLowerCase()] ?? (m[1] ? +m[1] : 3)}mo`],
@@ -265,6 +278,8 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
   let minutes: Minutes | null = null;
   let duration: number | null = null;
   let due: string | null = null;
+  let startDate: string | null = null;
+  let dueWeek: string | null = null;
   let time: string | null = null;
   let approxTime = false;
   let reminder: string | null = null;
@@ -498,8 +513,33 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     }
   }
 
+  // Start / defer date: "starts Monday", "starting tomorrow", "defer until 2026-12-20", "defer to Friday".
+  const startMatch = /\s(?:starts?|starting(?:\s+on)?|defer(?:red)?\s+(?:until|to)|not\s+before)\s+((?:\d{4}-\d{2}-\d{2}|tomorrow|tmrw|tmr|next\s+week|next\s+month|(?:next\s+|this\s+)?(?:sun|mon|tue|tues|wed|thu|thur|thurs|fri|sat)(?:day|nesday|sday|rsday|urday)?|\d{1,2}\s+[a-z]{3,9}(?:\s+\d{4})?|[a-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?(?:\s+\d{4})?))\b/i.exec(s);
+  if (startMatch) {
+    for (const r of rules(!locale.toLowerCase().startsWith('en-us'))) {
+      const m = r.re.exec(` ${startMatch[1]} `);
+      if (!m) continue;
+      const d = r.date(m, now);
+      if (d) {
+        startDate = ymd(d);
+        s = s.slice(0, startMatch.index) + ' ' + s.slice(startMatch.index + startMatch[0].length);
+        break;
+      }
+    }
+  }
+
+  // Flexible next-week phrases ("sometime next week", "anytime next week", "during next week")
+  // must run before the exact-date "next week" rule so they stay flexible (no specific day).
+  if (!due && !time) {
+    const flexNext = /\s(?:(?:sometime|anytime|at some point)\s+(?:during\s+|in\s+|for\s+)?|during\s+)next\s+week\b/i.exec(s);
+    if (flexNext) {
+      dueWeek = addWeeks(isoWeek(now), 1);
+      s = s.slice(0, flexNext.index) + ' ' + s.slice(flexNext.index + flexNext[0].length);
+    }
+  }
+
   // First date phrase wins.
-  if (!due)
+  if (!due && !dueWeek)
     for (const r of rules(!locale.toLowerCase().startsWith('en-us'))) {
       const m = r.re.exec(s);
       if (!m) continue;
@@ -509,6 +549,16 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
       s = s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length);
       break;
     }
+
+  // Flexible this-week phrases ("this week", "sometime this week", "during the week", "in the week").
+  // Runs after exact date rules so "end of this week" / "Friday this week" stay dated.
+  if (!due && !dueWeek && !time) {
+    const flexThis = /\s(?:(?:sometime|anytime|at some point)\s+)?(?:(?:during|in|for|over|by)\s+)?this\s+week\b|\s(?:(?:sometime|anytime|at some point)\s+)?(?:during|in)\s+the\s+week\b/i.exec(s);
+    if (flexThis) {
+      dueWeek = isoWeek(now);
+      s = s.slice(0, flexThis.index) + ' ' + s.slice(flexThis.index + flexThis[0].length);
+    }
+  }
 
   // A time with no date: today, or tomorrow if that time has already gone ("call Sam at 9am" at 9pm).
   if (time && !due && !recurrence) {
@@ -540,6 +590,8 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
   return {
     title: title || input.trim(),
     due_date: due,
+    start_date: startDate,
+    due_week: due ? null : dueWeek,
     time,
     tags: [...new Set(tags)],
     project,

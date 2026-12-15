@@ -4,14 +4,20 @@ import { CATEGORIES, MINUTES, extractTags, parseBreakdown, type Minutes, type Tr
 import { keyVault } from './keyVault';
 import { resolveProvider, type AiSettings, type ProviderId } from './providers';
 
-/** The spec's exact system prompt, plus the two lines signed off in D10 (energy_level, recurrence). */
-export const SYSTEM_PROMPT = `You are a task triage engine. Analyze the user's task and return ONLY a valid JSON object. Do not use markdown blocks. Keys required:
+/** Build the Stage-2 triage prompt with the user's current categories (defaults to CATEGORIES). */
+export function triagePrompt(categories: readonly string[] = CATEGORIES): string {
+  const list = (categories.length ? categories : [...CATEGORIES]).map((c) => `'${c.replace(/'/g, '')}'`).join(', ');
+  return `You are a task triage engine. Analyze the user's task and return ONLY a valid JSON object. Do not use markdown blocks. Keys required:
 estimated_minutes: (Integer: round to 5, 15, 30, 60, or 120).
-category: (String: 'Work', 'Home', 'Admin', 'Errands', 'Learning').
+category: (String: ${list}).
 urgency_score: (Integer: 1 to 5).
 tags: (Array of strings).
 energy_level: (String: 'low', 'medium', 'high' — the mental effort the task needs, not its length).
 recurrence: (String or null: 'daily', 'weekdays', 'weekly', 'monthly' — only if the task text implies it repeats).`;
+}
+
+/** The spec's exact system prompt, plus the two lines signed off in D10 (energy_level, recurrence). */
+export const SYSTEM_PROMPT = triagePrompt(CATEGORIES);
 
 /** Stage 3, exact from addendum 11. */
 export const DIGEST_PROMPT =
@@ -53,7 +59,7 @@ function roundMinutes(n: number): Minutes {
 }
 
 /** Pull the JSON object out of a reply, tolerating stray ``` fences. */
-export function parseTriageReply(text: string, raw: string): TriageResult | null {
+export function parseTriageReply(text: string, raw: string, allowedCategories: readonly string[] = CATEGORIES): TriageResult | null {
   const start = text.indexOf('{');
   const end = text.lastIndexOf('}');
   if (start < 0 || end <= start) return null;
@@ -65,7 +71,8 @@ export function parseTriageReply(text: string, raw: string): TriageResult | null
   }
   const p = Response.safeParse(obj);
   if (!p.success) return null;
-  const cat = CATEGORIES.find((c) => c.toLowerCase() === p.data.category.trim().toLowerCase());
+  const allowed = allowedCategories.length ? allowedCategories : CATEGORIES;
+  const cat = allowed.find((c) => c.toLowerCase() === p.data.category.trim().toLowerCase());
   if (!cat || !Number.isFinite(p.data.estimated_minutes) || p.data.estimated_minutes <= 0) return null;
   const urg = Math.round(p.data.urgency_score);
   if (urg < 1 || urg > 5) return null;
@@ -152,12 +159,13 @@ async function chatMessages(id: ProviderId, s: AiSettings, system: string, messa
 }
 
 /** Two attempts; null if the model never returned valid JSON. */
-export async function triageWithLlm(raw: string, s: AiSettings): Promise<TriageResult | null> {
+export async function triageWithLlm(raw: string, s: AiSettings, categories: readonly string[] = CATEGORIES): Promise<TriageResult | null> {
   const id = s.triageProvider;
   if (!id || !keyVault.has(id)) throw new AiNotConfiguredError('no provider');
+  const prompt = triagePrompt(categories);
   for (let i = 0; i < 2; i++) {
-    const text = await chatOnce(id, s, raw);
-    const r = text ? parseTriageReply(text, raw) : null;
+    const text = await chatOnce(id, s, raw, prompt);
+    const r = text ? parseTriageReply(text, raw, categories) : null;
     if (r) return r;
   }
   return null;

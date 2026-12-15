@@ -112,6 +112,7 @@ export function ProjectPage({ project, onClose }: { project: string; onClose: ()
   const [tab, setTab] = useState<'tasks' | 'notes' | 'metrics'>('tasks');
   const [board, setBoard] = useState(false);
   const [showDone, setShowDone] = useState(false);
+  const [selectOpen, setSelectOpen] = useState(false);
   const meta = metas[project] ?? DEFAULT_META;
   const mine = tasks.filter((t) => t.project === project);
   const open = mine.filter((t) => t.status !== 'done');
@@ -150,8 +151,34 @@ export function ProjectPage({ project, onClose }: { project: string; onClose: ()
         ) : (
           <>
             <Toggle on={meta.flow === 'sequential'} onChange={(v) => void rt.service.setProjectFlow(project, v ? 'sequential' : 'parallel')} label="Do these in order" hint="Only the next step shows on Today; drag to change the order." />
-            <SectionTitle right={!seq && <SortMenu listKey={`project:${project}`} />}>Open · {open.length}</SectionTitle>
-            {open.length ? seq ? <TaskList tasks={seq} listKey={`seq:${project}`} /> : <TaskList tasks={open} listKey={`project:${project}`} /> : <Empty>All done here.</Empty>}
+            <SectionTitle
+              right={
+                <span className="flex items-center gap-1.5">
+                  {open.length > 0 && (
+                    <button
+                      type="button"
+                      data-testid="project-select-toggle"
+                      className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
+                      onClick={() => setSelectOpen((v) => !v)}
+                    >
+                      {selectOpen ? 'Done' : 'Select'}
+                    </button>
+                  )}
+                  {!seq && <SortMenu listKey={`project:${project}`} />}
+                </span>
+              }
+            >
+              Open · {open.length}
+            </SectionTitle>
+            {open.length ? (
+              seq ? (
+                <TaskList tasks={seq} listKey={`seq:${project}`} selectMode={selectOpen} onSelectModeChange={setSelectOpen} />
+              ) : (
+                <TaskList tasks={open} listKey={`project:${project}`} selectMode={selectOpen} onSelectModeChange={setSelectOpen} />
+              )
+            ) : (
+              <Empty>All done here.</Empty>
+            )}
             {mine.length > open.length && (
               <button type="button" className={`${ghost} mt-2`} onClick={() => setShowDone(!showDone)}>
                 {showDone ? 'Hide' : 'Show'} done ({mine.length - open.length})

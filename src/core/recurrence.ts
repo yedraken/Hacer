@@ -1,6 +1,6 @@
 // Recurring tasks (A12.2) and repeat detection (A21).
 // The `recurrence` key holds: daily | weekdays | weekly | monthly | weekly:mon,thu | every:3d | every:2w | monthly:15
-import { ymd } from './dates';
+import { addWeeks, isoWeek, weekStart, ymd } from './dates';
 
 export type Rec =
   | { kind: 'daily' }
@@ -9,6 +9,7 @@ export type Rec =
   | { kind: 'monthly'; day: number | null } // null = same day of month as the task's date
   | { kind: 'every'; n: number; unit: 'd' | 'w' }
   | { kind: 'everyMonths'; n: number }
+  | { kind: 'after'; n: number; unit: 'd' | 'w' | 'mo' } // relative to completion date
   | { kind: 'nth'; picks: { n: number; day: number }[] } // n = 1..5, or -1 for last
   | { kind: 'firstWeekday' }
   | { kind: 'yearly'; month: number; day: number };
@@ -39,6 +40,10 @@ export function parseRec(s: string | null | undefined): Rec | null {
     const picks = m[1].split(',').filter(Boolean).map((p) => ({ n: parseInt(p, 10), day: DAY_KEYS.indexOf(p.replace(/^-?\d/, '')) }));
     if (picks.every((p) => p.day >= 0 && p.n !== 0 && p.n >= -1 && p.n <= 5)) return { kind: 'nth', picks };
   }
+  m = /^after:(\d{1,2})(?:mo|m)$/.exec(v);
+  if (m && +m[1] >= 1) return { kind: 'after', n: +m[1], unit: 'mo' };
+  m = /^after:(\d{1,3})([dw])$/.exec(v);
+  if (m && +m[1] >= 1) return { kind: 'after', n: +m[1], unit: m[2] as 'd' | 'w' };
   m = /^every:(\d{1,2})mo$/.exec(v);
   if (m && +m[1] >= 1) return { kind: 'everyMonths', n: +m[1] };
   m = /^every:(\d{1,3})([dw])$/.exec(v);
@@ -60,6 +65,8 @@ export function formatRec(r: Rec): string {
       return `every:${r.n}${r.unit}`;
     case 'everyMonths':
       return `every:${r.n}mo`;
+    case 'after':
+      return `after:${r.n}${r.unit}`;
     case 'nth':
       return `monthly:${r.picks.map((p) => `${p.n}${DAY_KEYS[p.day]}`).join(',')}`;
     case 'firstWeekday':
@@ -88,6 +95,10 @@ export function describeRec(s: string | null | undefined): string {
       return r.n === 1 ? `Repeats every ${r.unit === 'd' ? 'day' : 'week'}` : `Repeats every ${r.n} ${r.unit === 'd' ? 'days' : 'weeks'}`;
     case 'everyMonths':
       return r.n === 1 ? 'Repeats monthly' : `Repeats every ${r.n} months`;
+    case 'after': {
+      const unit = r.unit === 'd' ? (r.n === 1 ? 'day' : 'days') : r.unit === 'w' ? (r.n === 1 ? 'week' : 'weeks') : r.n === 1 ? 'month' : 'months';
+      return `Repeats ${r.n} ${unit} after done`;
+    }
     case 'nth':
       return `Repeats on the ${r.picks.map((p) => `${p.n === -1 ? 'last' : ord(p.n)} ${DAY_NAMES[p.day]}`).join(' and ')} of the month`;
     case 'firstWeekday':
@@ -95,6 +106,10 @@ export function describeRec(s: string | null | undefined): string {
     case 'yearly':
       return r.month < 0 ? 'Repeats yearly' : `Repeats yearly on ${r.day} ${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][r.month]}`;
   }
+}
+
+export function isRelativeRec(rec: string | null | undefined): boolean {
+  return parseRec(rec)?.kind === 'after';
 }
 
 const day0 = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
@@ -120,6 +135,8 @@ function matches(r: Rec, d: Date, anchor: Date): boolean {
       const months = (d.getFullYear() - anchor.getFullYear()) * 12 + d.getMonth() - anchor.getMonth();
       return months >= 0 && months % r.n === 0 && monthDay(d.getFullYear(), d.getMonth(), anchor.getDate()).getDate() === d.getDate();
     }
+    case 'after':
+      return true;
     case 'nth': {
       const { n, last } = nthOfMonth(d);
       return r.picks.some((p) => p.day === d.getDay() && (p.n === n || (p.n === -1 && last)));
@@ -159,6 +176,7 @@ function matches(r: Rec, d: Date, anchor: Date): boolean {
 export function firstOn(rec: string, from: Date, anchorYmd?: string | null): string | null {
   const r = parseRec(rec);
   if (!r) return null;
+  if (r.kind === 'after') return ymd(day0(from));
   const anchor = anchorYmd ? parseYmd(anchorYmd) : day0(from);
   for (let i = 0; i < 400; i++) {
     const d = addDays(from, i);
@@ -172,7 +190,9 @@ export function firstOn(rec: string, from: Date, anchorYmd?: string | null): str
  * fits. With no date: the first day from today, or from tomorrow once today's time has passed.
  */
 export function repeatStart(rec: string, due: string | null | undefined, time: string | null | undefined, now: Date = new Date()): string | null {
-  if (!parseRec(rec)) return due ?? null;
+  const r = parseRec(rec);
+  if (!r) return due ?? null;
+  if (r.kind === 'after') return due ?? ymd(day0(now));
   if (due) return firstOn(rec, parseYmd(due), due) ?? due;
   const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   const passed = !!time && time <= hhmm;
@@ -181,11 +201,24 @@ export function repeatStart(rec: string, due: string | null | undefined, time: s
 
 /**
  * Next occurrence strictly after today (A12.2): a daily task done 3 days late creates one copy
- * for tomorrow, not three overdue ones. The old due date anchors weekly/monthly/every rules.
+ * for tomorrow, not three overdue ones. The old due date anchors weekly/monthly/every rules;
+ * `after:` rules always count from today (the completion date).
  */
 export function nextOccurrence(rec: string, prevDue: string | null, today: Date = new Date()): string | null {
   const r = parseRec(rec);
   if (!r) return null;
+  if (r.kind === 'after') {
+    const today0 = day0(today);
+    const compute = (base: Date) =>
+      r.unit === 'd'
+        ? ymd(addDays(base, r.n))
+        : r.unit === 'w'
+          ? ymd(addDays(base, r.n * 7))
+          : ymd(monthDay(base.getFullYear(), base.getMonth() + r.n, base.getDate()));
+    const fromToday = compute(today0);
+    if (prevDue && fromToday <= prevDue) return compute(parseYmd(prevDue));
+    return fromToday;
+  }
   const anchor = prevDue ? parseYmd(prevDue) : day0(today);
   const start = addDays(today, 1);
   for (let i = 0; i < 800; i++) {
@@ -196,18 +229,58 @@ export function nextOccurrence(rec: string, prevDue: string | null, today: Date 
   return null;
 }
 
+/** True if this repeat rule makes sense as a flexible week-only repeat (no fixed weekday). */
+export function isWeekBasedRec(rec: string | null | undefined): boolean {
+  const r = parseRec(rec);
+  if (!r) return false;
+  return (r.kind === 'weekly' && r.days.length === 0) || (r.kind === 'every' && r.unit === 'w') || (r.kind === 'after' && r.unit === 'w');
+}
+
+/**
+ * Next flexible ISO week for a repeating task that has `due_week` instead of `due_date`.
+ * Always returns a week strictly after the current week (so finishing last week's shop today
+ * schedules next week, not an already-past week).
+ */
+export function nextWeekOccurrence(rec: string, prevWeek: string | null | undefined, today: Date = new Date()): string | null {
+  const r = parseRec(rec);
+  if (!r) return null;
+  const cur = isoWeek(today);
+  if (r.kind === 'after') {
+    const base = prevWeek && prevWeek > cur ? prevWeek : cur;
+    if (r.unit === 'w') return addWeeks(base, r.n);
+    if (r.unit === 'mo') {
+      const start = weekStart(base) ?? day0(today);
+      const next = monthDay(start.getFullYear(), start.getMonth() + r.n, start.getDate());
+      const w = isoWeek(next);
+      return w > base ? w : addWeeks(base, 1);
+    }
+    return null;
+  }
+  const base = prevWeek && prevWeek >= cur ? prevWeek : cur;
+  if (r.kind === 'weekly' && r.days.length === 0) return addWeeks(base, 1);
+  if (r.kind === 'every' && r.unit === 'w') return addWeeks(base, r.n);
+  if (r.kind === 'monthly' || r.kind === 'everyMonths') {
+    const mon = weekStart(base) ?? day0(today);
+    const months = r.kind === 'everyMonths' ? r.n : 1;
+    const next = new Date(mon.getFullYear(), mon.getMonth() + months, mon.getDate());
+    const w = isoWeek(next);
+    return w > cur ? w : addWeeks(cur, 1);
+  }
+  return null;
+}
+
 /** Predictable id for the next copy, so two offline devices create the same one. */
 export function seriesId(id: string): string {
-  return id.replace(/-\d{8}$/, '');
+  return id.replace(/-(?:\d{8}|\d{4}W\d{2})$/, '');
 }
-export function instanceId(id: string, dueYmd: string): string {
-  return `${seriesId(id)}-${dueYmd.replace(/-/g, '')}`;
+export function instanceId(id: string, dueOrWeek: string): string {
+  return `${seriesId(id)}-${dueOrWeek.replace(/-/g, '')}`;
 }
 
 /** iCalendar RRULE for repeating calendar events. */
 export function rrule(rec: string, anchorYmd: string): string | null {
   const r = parseRec(rec);
-  if (!r) return null;
+  if (!r || r.kind === 'after') return null;
   const by = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
   const a = parseYmd(anchorYmd);
   switch (r.kind) {

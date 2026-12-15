@@ -1,6 +1,7 @@
 // Read and write task files: YAML frontmatter + Markdown body (spec §2).
 // The YAML subset is small on purpose: scalars, quoted strings, flow or block lists.
 // Files written by people or Zapier are parsed leniently; files we write are canonical.
+import { isValidWeek } from './dates';
 import { projectOf } from './paths';
 import { blockOf, dumpListOfMaps, parseListOfMaps } from './yamlBlocks';
 import { CATEGORIES, ENERGY, MINUTES, PIPELINE, STATUSES, type Category, type Chip, type Energy, type Minutes, type PipelineState, type Status, type SubTask, type Task, type TaskMeta } from './types';
@@ -122,8 +123,9 @@ function asUrgency(v: unknown): number {
 }
 
 const asCategory = (v: unknown): Category => {
-  const s = asString(v);
-  return (CATEGORIES.find((c) => c.toLowerCase() === s.toLowerCase()) ?? 'Admin') as Category;
+  const s = asString(v).trim();
+  if (!s) return 'Admin';
+  return CATEGORIES.find((c) => c.toLowerCase() === s.toLowerCase()) ?? s.replace(/\s+/g, ' ').slice(0, 40);
 };
 const asStatus = (v: unknown): Status => {
   const s = asString(v).toLowerCase();
@@ -133,12 +135,16 @@ const asDate = (v: unknown): string | null => {
   const s = asString(v).trim();
   return /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null;
 };
+const asWeek = (v: unknown): string | null => {
+  const s = asString(v).trim().toUpperCase();
+  return isValidWeek(s) ? s : null;
+};
 const asTags = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typeof v === 'string' && v ? v.split(',').map((t) => t.trim()).filter(Boolean) : []);
 
 // ---------- files ----------
 
 const SPEC_KEYS = ['id', 'title', 'status', 'estimated_minutes', 'urgency_score', 'category', 'tags', 'due_date', 'assignee'];
-const V3_KEYS = ['energy_level', 'recurrence', 'due_time', 'reminder', 'rank', 'calendar_event', 'completed_at', 'pipeline_state', 'custom_status', 'snoozed_until', 'optimal_time'] as const;
+const V3_KEYS = ['start_date', 'due_week', 'energy_level', 'recurrence', 'due_time', 'reminder', 'rank', 'calendar_event', 'completed_at', 'pipeline_state', 'custom_status', 'snoozed_until', 'optimal_time'] as const;
 const KNOWN = new Set<string>([...SPEC_KEYS, ...V3_KEYS, 'blocked_by', 'failed_execution', 'chips']);
 const CHIP_TYPES = ['contact', 'meeting', 'file', 'url', 'place'];
 
@@ -198,6 +204,7 @@ export function parseTaskFile(path: string, content: string, fallbackId: () => s
     body = body.replace(CAL_LINE, '');
   }
   const { notes, subtasks } = splitBody(body);
+  const dueDate = asDate(yaml.due_date);
   const task: Task = {
     id: asString(yaml.id) || fallbackId(),
     title: asString(yaml.title) || fileTitle,
@@ -206,7 +213,9 @@ export function parseTaskFile(path: string, content: string, fallbackId: () => s
     urgency_score: asUrgency(yaml.urgency_score),
     category: asCategory(yaml.category),
     tags: asTags(yaml.tags),
-    due_date: asDate(yaml.due_date),
+    due_date: dueDate,
+    start_date: asDate(yaml.start_date),
+    due_week: dueDate ? null : asWeek(yaml.due_week),
     assignee: asString(yaml.assignee) || 'self',
     energy_level: asEnergy(yaml.energy_level),
     recurrence: asOpt(yaml.recurrence),

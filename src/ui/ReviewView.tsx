@@ -1,7 +1,7 @@
 // Review (§8.1): this week at a glance, a guided weekly review, Someday picks (A18), the activity feed
 // and Recently deleted (§7.1).
 import { useEffect, useMemo, useState } from 'react';
-import { describeEvent, decayStage, lastTouched, todayStr, tomorrowStr, weekStats, type Task } from '../core';
+import { addWeeks, currentWeek, describeEvent, decayStage, lastTouched, todayStr, tomorrowStr, weekStats, type Task } from '../core';
 import { localDb } from '../storage/db';
 import { incubatorFromFiles } from '../app/taskService';
 import { useApp } from './ctx';
@@ -128,13 +128,15 @@ function Guided({ onClose }: { onClose: () => void }) {
   const { rt, tasks, logs, metas, locked } = useApp();
   const [step, setStep] = useState(0);
   const today = todayStr();
+  const curW = currentWeek();
+  const nextW = addWeeks(curW, 1);
   const open = tasks.filter((t) => t.status !== 'done');
-  const inbox = open.filter((t) => t.project === 'Inbox' && !t.due_date);
-  const overdue = open.filter((t) => t.due_date && t.due_date < today);
+  const inbox = open.filter((t) => t.project === 'Inbox' && !t.due_date && !t.due_week);
+  const overdue = open.filter((t) => (t.due_date && t.due_date < today) || (!t.due_date && !!t.due_week && t.due_week < curW));
   const stale = open.filter((t) => decayStage(t, lastTouched(logs.get(t.id) ?? []), new Date(), { locked: locked.has(t.path) }) >= 21);
   const projects = [...new Set(open.map((t) => t.project))].filter((p) => p !== 'Inbox');
   const allDone = Object.keys(metas).filter((p) => metas[p].flow === 'sequential' && tasks.some((t) => t.project === p) && !open.some((t) => t.project === p));
-  const nextWeek = open.filter((t) => t.due_date && t.due_date > today && t.due_date <= new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10));
+  const nextWeek = open.filter((t) => (t.due_date && t.due_date > today && t.due_date <= new Date(Date.now() + 7 * 86_400_000).toISOString().slice(0, 10)) || (!t.due_date && t.due_week === nextW));
   const waiting = open.filter((t) => t.tags.includes('waiting'));
   const steps: { title: string; body: React.ReactNode }[] = [
     { title: `Empty the Inbox (${inbox.length})`, body: inbox.length ? <TaskList tasks={inbox} listKey={null} /> : <Empty>Inbox is empty.</Empty> },
@@ -146,7 +148,10 @@ function Guided({ onClose }: { onClose: () => void }) {
             <button type="button" className={chip(false)} onClick={() => overdue.forEach((t) => void rt.service.update(t.path, { due_date: tomorrowStr() }, { skipTodayCheck: true }))}>
               All to tomorrow
             </button>
-            <button type="button" className={chip(false)} onClick={() => overdue.forEach((t) => void rt.service.update(t.path, { due_date: null }, { skipTodayCheck: true }))}>
+            <button type="button" className={chip(false)} onClick={() => overdue.forEach((t) => void rt.service.update(t.path, { due_date: null, due_time: null, due_week: curW }, { skipTodayCheck: true }))}>
+              All to this week
+            </button>
+            <button type="button" className={chip(false)} onClick={() => overdue.forEach((t) => void rt.service.update(t.path, { due_date: null, due_week: null }, { skipTodayCheck: true }))}>
               All to backlog
             </button>
           </div>

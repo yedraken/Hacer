@@ -1,12 +1,22 @@
 // Quick Find: start typing anywhere (desktop), or press Ctrl+K / the search button. Results update on
 // every keystroke from an in-memory index. Type # or @ for an app-wide tag filter.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { areaOf, buildIndex, fold, isNoteFile, quickFind, toNote, type Task } from '../core';
+import { areaOf, buildIndex, fold, isNoteFile, matchSavedView, quickFind, toNote, weekLabel, type SavedView, type Task } from '../core';
+import { showSnackbar } from '../app/events';
+import { settings } from '../app/settings';
 import { tasksFromFiles } from '../app/taskService';
 import { useApp } from './ctx';
 import { ICON, Search, X } from './icons';
 import { dueLabel } from './TaskRow';
 import { pushBack } from './backStack';
+
+const STARTER_FILTERS: { label: string; query: string }[] = [
+  { label: 'Low energy · ≤15m', query: 'energy:low <=15m' },
+  { label: 'This week', query: 'in:week' },
+  { label: 'Waiting on', query: 'in:waiting' },
+  { label: 'Deferred', query: 'in:deferred' },
+  { label: 'Overdue', query: 'in:overdue' },
+];
 
 type Tab = 'today' | 'inbox' | 'calendar' | 'projects' | 'review';
 interface Item {
@@ -63,10 +73,12 @@ function Marked({ text, tokens }: { text: string; tokens: string[] }) {
 const tagText = (t: string) => (t.startsWith('@') ? t : `#${t}`);
 
 export function QuickFind({ initial = '', onClose, onTab, onSettings }: { initial?: string; onClose: () => void; onTab: (t: Tab) => void; onSettings: (group: string) => void }) {
-  const { files, openTask, openProject, openNote } = useApp();
+  const { files, tasks: openTasks, s, openTask, openProject, openNote } = useApp();
   const [q, setQ] = useState(initial);
   const [tag, setTag] = useState<string | null>(null);
   const [active, setActive] = useState(0);
+  const [saving, setSaving] = useState(false);
+  const [viewName, setViewName] = useState('');
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => pushBack(onClose), [onClose]);
@@ -85,6 +97,33 @@ export function QuickFind({ initial = '', onClose, onTab, onSettings }: { initia
   const res = useMemo(() => quickFind(index, q, { tag }), [index, q, tag]);
   const tokens = useMemo(() => fold(q.replace(/(?:^|\s)[#@]\S*$/, '')).split(/\s+/).filter(Boolean), [q]);
   const places = useMemo(() => (tokens.length && !tag ? PLACES.filter((p) => tokens.every((k) => fold(`${p.label} ${p.words}`).includes(k))).slice(0, 3) : []), [tokens, tag]);
+  const savedViews = s.savedViews ?? [];
+
+  const saveCurrentView = async () => {
+    const name = viewName.trim().slice(0, 50);
+    if (!name || (!q.trim() && !tag)) return;
+    const next: SavedView = {
+      id: `sv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`,
+      name,
+      query: q.trim(),
+      tag: tag ?? null,
+      pinned: true,
+    };
+    await settings.update({ savedViews: [...savedViews, next] });
+    setSaving(false);
+    setViewName('');
+    showSnackbar({ key: `sv-${next.id}`, message: `Pinned Smart View “${name}” to Today` });
+  };
+
+  const removeSavedView = async (id: string) => {
+    const prev = savedViews;
+    await settings.update({ savedViews: savedViews.filter((v) => v.id !== id) });
+    showSnackbar({
+      key: `rm-sv-${id}`,
+      message: 'Removed Smart View',
+      action: { label: 'Undo', run: () => void settings.update({ savedViews: prev }) },
+    });
+  };
 
   const go = (fn: () => void) => () => {
     onClose();
@@ -98,7 +137,7 @@ export function QuickFind({ initial = '', onClose, onTab, onSettings }: { initia
   };
 
   const taskRow = (t: Task, snippet: string | null) => (active: boolean) => {
-    const due = t.due_date ? dueLabel(t.due_date)?.text : null;
+    const due = (t.due_date ? dueLabel(t.due_date) : weekLabel(t.due_week))?.text ?? null;
     return (
       <span className={`flex w-full items-start gap-3 rounded-lg px-3 py-2 ${active ? 'bg-paper-2' : ''}`}>
         <span className={`mt-1 size-4 shrink-0 rounded border-2 ${t.status === 'done' ? 'border-pencil bg-pencil' : 'border-ink'}`} aria-hidden />
@@ -206,7 +245,7 @@ export function QuickFind({ initial = '', onClose, onTab, onSettings }: { initia
             spellCheck={false}
             enterKeyHint="search"
             className="min-h-12 min-w-0 flex-1 bg-transparent text-[17px] text-ink placeholder:text-pencil focus:outline-none"
-            placeholder={tag ? 'Narrow it down…' : 'Search tasks, notes, projects, #tags…'}
+            placeholder={tag ? 'Narrow it down…' : 'Search tasks, energy:low <=15m, #tags…'}
             value={q}
             onChange={(e) => (setQ(e.target.value), setActive(0))}
             onKeyDown={(e) => {
@@ -217,13 +256,89 @@ export function QuickFind({ initial = '', onClose, onTab, onSettings }: { initia
               else if (e.key === 'Backspace' && !q && tag) setTag(null);
             }}
           />
+          {!empty && !saving && (
+            <button
+              type="button"
+              data-testid="save-smart-view-btn"
+              className="min-h-9 shrink-0 rounded-full border border-rule bg-card px-2.5 text-[13px] font-medium text-ink hover:border-ink"
+              onClick={() => {
+                setViewName(q.trim() || (tag ? tagText(tag) : ''));
+                setSaving(true);
+              }}
+            >
+              Pin view
+            </button>
+          )}
           <button type="button" aria-label="Close search" className="grid size-11 shrink-0 place-items-center rounded-full text-pencil hover:bg-paper-2" onClick={onClose}>
             <X {...ICON} />
           </button>
         </div>
+        {saving && (
+          <form
+            className="flex flex-wrap items-center gap-2 border-b border-rule bg-card/70 px-3 py-2"
+            data-testid="save-smart-view-form"
+            onSubmit={(e) => {
+              e.preventDefault();
+              void saveCurrentView();
+            }}
+          >
+            <input
+              aria-label="Smart view name"
+              className="min-h-10 min-w-0 flex-1 rounded-lg border border-rule bg-paper px-3 text-[15px] text-ink focus:border-ink focus:outline-none"
+              placeholder="Name this Smart View…"
+              value={viewName}
+              onChange={(e) => setViewName(e.target.value)}
+              autoFocus
+            />
+            <button type="submit" disabled={!viewName.trim()} className="min-h-10 rounded-lg bg-ink px-3 text-[14px] font-medium text-paper disabled:opacity-40">
+              Save
+            </button>
+            <button type="button" className="min-h-10 rounded-lg px-2.5 text-[14px] text-pencil hover:bg-paper-2" onClick={() => setSaving(false)}>
+              Cancel
+            </button>
+          </form>
+        )}
         <div ref={list} className="flex-1 overflow-y-auto px-2 py-2" style={{ paddingBottom: 'max(0.5rem, env(safe-area-inset-bottom))' }}>
           {empty ? (
             <div className="flex flex-col gap-3 px-2 py-2">
+              {savedViews.length > 0 && (
+                <div>
+                  <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-pencil">Saved views</p>
+                  <div className="flex flex-wrap gap-1.5">
+                    {savedViews.map((v) => {
+                      const cnt = matchSavedView(openTasks, v).length;
+                      return (
+                        <span key={v.id} className="inline-flex min-h-9 items-center overflow-hidden rounded-full border border-rule bg-card pl-3 pr-1 text-[14px] text-ink">
+                          <button
+                            type="button"
+                            className="py-1 text-left"
+                            onClick={() => {
+                              setQ(v.query);
+                              setTag(v.tag ?? null);
+                              setActive(0);
+                            }}
+                          >
+                            {v.name} <span className="text-pencil">{cnt}</span>
+                          </button>
+                          <button type="button" aria-label={`Delete view ${v.name}`} className="ml-1 grid size-8 place-items-center rounded-full text-pencil hover:text-pen-red" onClick={() => void removeSavedView(v.id)}>
+                            <X {...ICON} size={13} />
+                          </button>
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+              <div>
+                <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-pencil">Quick filters</p>
+                <div className="flex flex-wrap gap-1">
+                  {STARTER_FILTERS.map((sf) => (
+                    <button key={sf.query} type="button" className="rounded-full border border-rule bg-card px-2.5 py-1 text-[13px] text-ink hover:border-ink" onClick={() => setQ(sf.query)}>
+                      {sf.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
               {index.tags.length > 0 && (
                 <div>
                   <p className="mb-1 text-[12px] font-semibold uppercase tracking-wide text-pencil">Tags</p>
@@ -236,7 +351,9 @@ export function QuickFind({ initial = '', onClose, onTab, onSettings }: { initia
                   </div>
                 </div>
               )}
-              <p className="text-[13px] text-pencil">Type to search everything. Start with # for a tag or @ for a person.{typeof matchMedia !== 'undefined' && matchMedia('(pointer: fine)').matches ? ' ↑ ↓ to move, Enter to open. On this computer you can also just start typing anywhere.' : ''}</p>
+              <p className="text-[13px] text-pencil">
+                Combine filters like <code className="rounded bg-paper-2 px-1">energy:low &lt;=15m @home</code> or <code className="rounded bg-paper-2 px-1">in:week</code>, then tap <b>Pin view</b> to keep it on Today.
+              </p>
             </div>
           ) : flat.length === 0 ? (
             <p className="px-3 py-8 text-center text-[15px] text-pencil">Nothing matches “{q.trim() || tagText(tag ?? '')}”.</p>

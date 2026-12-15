@@ -1,7 +1,8 @@
 // Mirrors the local file store with the cloud folder, one file per task (spec §1–2).
 // Conflicts use Dropbox revs: an upload names the rev it was based on, so nothing is overwritten
 // silently. When both sides changed, the newer edit wins.
-import { DROPS, isHistoryPath, isJournalPath, merge3, mergeJournals, mergeLogs, originalOfConflict } from '../core';
+import { DROPS, isHistoryPath, isJournalPath, isTaxonomyPath, merge3, mergeJournals, mergeLogs, mergeTaxonomy, originalOfConflict } from '../core';
+import { LAZY_STUB_PREFIX, isAttachmentPath, isLazyStub } from '../app/attachments';
 import type { FileStore, KeyValue, LocalFile } from '../storage/repo';
 import { ConflictError, NotFoundError, StorageAuthError, type RemoteEntry, type StorageAdapter } from '../storage/storageAdapter';
 import { LockedError } from './crypto';
@@ -273,6 +274,20 @@ export class Mirror {
       const f = byLower.get(lower);
       if (f && f.rev === e.rev) continue;
       if (f && (f.dirty || f.deleted)) continue; // resolved during push
+      // Lazy attachment sync: store a tiny stub instead of downloading megabytes eagerly; fetched on tap.
+      if (isAttachmentPath(e.path)) {
+        if (f && f.path !== e.path) await this.o.files.remove(f.path);
+        await this.o.files.put({
+          path: e.path,
+          content: `${LAZY_STUB_PREFIX}${e.rev}`,
+          rev: e.rev,
+          dirty: false,
+          deleted: false,
+          mtime: e.serverModified,
+        });
+        downloaded++;
+        continue;
+      }
       const dl = await this.o.adapter.download(e.path);
       const content = await this.codec.decode(dl.content);
       if (f && f.path !== e.path) await this.o.files.remove(f.path); // case-only rename elsewhere
@@ -296,6 +311,30 @@ export class Mirror {
     this.cursor = r.cursor;
     await this.o.kv.set(CURSOR_KEY, r.cursor);
     return { drops, downloaded, deleted };
+  }
+
+  /** On-demand fetch for lazy-synced attachment stubs. */
+  async fetchFileNow(path: string): Promise<string | null> {
+    const existing = await this.o.files.get(path);
+    if (existing && !existing.deleted && !isLazyStub(existing.content)) return existing.content;
+    if (!(await this.o.adapter.isConnected().catch(() => false))) return null;
+    if (this.o.prepare && !(await this.o.prepare())) return null;
+    try {
+      const dl = await this.o.adapter.download(path);
+      const content = await this.codec.decode(dl.content);
+      await this.o.files.put({
+        path,
+        content,
+        rev: dl.rev,
+        dirty: false,
+        deleted: false,
+        mtime: Date.now(),
+        base: content,
+      });
+      return content;
+    } catch {
+      return null;
+    }
   }
 
   private async push(): Promise<{ uploaded: number; deleted: number; merged: number }> {
@@ -333,6 +372,10 @@ export class Mirror {
   }
 
   private async pushUpload(f: LocalFile): Promise<boolean> {
+    if (isLazyStub(f.content)) {
+      await this.o.files.put({ ...f, dirty: false });
+      return false;
+    }
     const body = await this.codec.encode(f.content);
     try {
       const { rev } = await this.o.adapter.upload(f.path, body, f.rev);
@@ -341,11 +384,11 @@ export class Mirror {
     } catch (e) {
       if (!(e instanceof ConflictError)) throw e;
       syncLog.info(this.o.adapter.name, 'merge', `Resolving conflict on ${f.path}`);
-      if (isHistoryPath(f.path) || isJournalPath(f.path)) {
-        // History logs merge as a union of lines; daily journals habit by habit (S25).
+      if (isHistoryPath(f.path) || isJournalPath(f.path) || isTaxonomyPath(f.path)) {
+        // History logs merge as a union of lines; daily journals habit by habit (S25); taxonomy cleanly merges categories/contexts/views.
         const theirs = await this.o.adapter.download(f.path);
         const theirText = await this.codec.decode(theirs.content);
-        const merged = isJournalPath(f.path) ? mergeJournals(theirText, f.content) : mergeLogs(theirText, f.content);
+        const merged = isJournalPath(f.path) ? mergeJournals(theirText, f.content) : isTaxonomyPath(f.path) ? mergeTaxonomy(theirText, f.content) : mergeLogs(theirText, f.content);
         const { rev } = await this.o.adapter.upload(f.path, await this.codec.encode(merged), theirs.rev);
         await this.o.files.put({ ...f, content: merged, rev, dirty: false });
         return true;
@@ -403,7 +446,15 @@ export class Mirror {
     const copy = await this.codec.decode((await this.o.adapter.download(e.path)).content);
     const local = (await this.o.files.all()).find((f) => f.path.toLowerCase() === original.toLowerCase() && !f.deleted);
     if (local) {
-      const merged = isJournalPath(original) ? mergeJournals(local.content, copy) : isHistoryPath(original) ? mergeLogs(local.content, copy) : original.toLowerCase().endsWith('.md') ? merge3(null, local.content, copy) : local.content;
+      const merged = isJournalPath(original)
+        ? mergeJournals(local.content, copy)
+        : isTaxonomyPath(original)
+          ? mergeTaxonomy(local.content, copy)
+          : isHistoryPath(original)
+            ? mergeLogs(local.content, copy)
+            : original.toLowerCase().endsWith('.md')
+              ? merge3(null, local.content, copy)
+              : local.content;
       if (merged !== local.content) await this.o.files.put({ ...local, content: merged, dirty: true, mtime: Date.now() });
     } else {
       // The original is gone: the copy becomes it.

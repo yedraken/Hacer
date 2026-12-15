@@ -102,13 +102,13 @@ export function HelpSection() {
         <h3 className={h3}>How to use Hacer</h3>
         <Fold title="The daily loop" open>
           <p>
-            <b className="text-ink">1. Capture</b> anything the moment you think of it: tap +, type “dentist tomorrow at 3pm”, done. Dates, times, #tags, +Project, “every Monday”, “remind me” are understood as you type.
+            <b className="text-ink">1. Capture</b> anything the moment you think of it: tap +, type “dentist tomorrow at 3pm” or “weekly shop this week every week”, done. Dates, flexible weeks, times, #tags, +Project, “every Monday”, “remind me” are understood as you type.
           </p>
           <p>
-            <b className="text-ink">@lists</b> sort tasks by where or who: end a task with “@garden” (or use a place like @home, @errands, @calls anywhere) and it lands in that list, with a chip on Today. Tap a place chip to see its tasks plus anything you can do anywhere; tap a person like @kate to see only theirs. “Call @kate about the trip” keeps her name in the title. Add or remove lists on a task under “Where / lists”.
+            <b className="text-ink">@lists &amp; categories</b> sort tasks by where or who: end a task with “@shopping” (or use a place like @home, @errands, @calls anywhere) and it lands in that list, with a chip on Today. Tap Edit on the chip bar (or Settings → Contexts) to remove any @list and untag open tasks cleanly (with Undo). You can also add or remove custom categories — or ask the AI assistant to do it.
           </p>
           <p>
-            <b className="text-ink">2. Today</b> holds only what you’ll actually do (3 by default). Tick things off, or press Focus to work on one with a timer.
+            <b className="text-ink">2. Today &amp; This week</b> holds what you’ll do today (3 by default) plus a flexible “This week” list underneath for tasks that need to happen sometime in the week without a fixed date.
           </p>
           <p>
             <b className="text-ink">3. Inbox</b> is everything else. Glance at it daily: give things a date, a project, or send them to Someday.

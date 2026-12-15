@@ -3,7 +3,9 @@
 import { CATEGORIES, IMPORTANT_TAG, MINUTES, type Category, type Energy, type Minutes, type Task } from './types';
 import { derivePipeline, isSnoozed } from './round3';
 import { dayLabel, parseQuickAdd } from './nlp';
-import { describeRec, formatRec, parseRec, repeatStart } from './recurrence';
+import { describeRec, formatRec, isWeekBasedRec, parseRec, repeatStart } from './recurrence';
+import { addWeeks, currentWeek, isValidWeek, weekLabel } from './dates';
+import { contextKey } from './contexts';
 import { AI_PROVIDERS, SETTINGS_SECTIONS, checkSettings, describeSettings, settingsForPrompt, type SettingPlatform } from './assistantSettings';
 
 export type AssistantPipeline = 'today' | 'later' | 'inbox' | 'someday';
@@ -15,6 +17,10 @@ const NAG = NAG_TAG;
 export interface TaskFields {
   title?: string;
   due_date?: string | null;
+  /** Optional defer/start date ("YYYY-MM-DD"); null clears. */
+  start_date?: string | null;
+  /** Flexible week without a specific day ("YYYY-Www", e.g. "2026-W51"); null clears. */
+  due_week?: string | null;
   due_time?: string | null;
   estimated_minutes?: Minutes;
   urgency_score?: number;
@@ -50,6 +56,14 @@ export type Mutation =
   | { action: 'COMPLETE_TASK'; target_id: string }
   /** Moves the task to the bin (Undo puts it back). */
   | { action: 'DELETE_TASK'; target_id: string }
+  /** Adds or updates a @context / @list chip. */
+  | { action: 'CREATE_CONTEXT'; name: string; kind?: 'place' | 'list'; muted_projects?: string[]; muted_tags?: string[] }
+  /** Removes a @context / @list chip (and by default strips its @tag from open tasks). */
+  | { action: 'REMOVE_CONTEXT'; name: string; remove_from_tasks?: boolean }
+  /** Adds a custom task category. */
+  | { action: 'CREATE_CATEGORY'; name: string }
+  /** Removes a task category (can't remove the last remaining one). */
+  | { action: 'REMOVE_CATEGORY'; name: string }
   /** Checked against SETTING_SPECS: { "reminders.defaultBefore": 15, "theme": "night" }. */
   | { action: 'UPDATE_SETTINGS'; payload: Record<string, unknown> }
   /** The app asks the user for the key on this device; the key never goes to the model. */
@@ -74,11 +88,14 @@ export interface MiniTask {
   title: string;
   state: string;
   due?: string;
+  start?: string;
+  week?: string;
   time?: string;
   min: number;
   urg: number;
   energy?: string;
   project: string;
+  category?: string;
   tags?: string[];
   star?: boolean;
   status?: string;
@@ -97,25 +114,29 @@ export function localStamp(now: Date): string {
   const off = -now.getTimezoneOffset();
   const sign = off >= 0 ? '+' : '-';
   const day = now.toLocaleDateString('en-GB', { weekday: 'long' });
-  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}T${p(now.getHours())}:${p(now.getMinutes())}${sign}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)} (${day})`;
+  return `${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}T${p(now.getHours())}:${p(now.getMinutes())}${sign}${p(Math.floor(Math.abs(off) / 60))}:${p(Math.abs(off) % 60)} (${day}, ${currentWeek(now)})`;
 }
 
 /** "State serialization": open tasks only, no note bodies, most relevant first, capped. */
 export function minimizeTasks(tasks: Task[], now = new Date()): MiniTask[] {
   const open = new Set(tasks.filter((t) => t.status !== 'done').map((t) => t.id));
+  const curW = currentWeek(now);
   const rank = (t: Task) => {
     const s = derivePipeline(t, open, now);
-    return s === 'today' ? 0 : t.due_date ? 1 : s === 'inbox' ? 2 : 3;
+    return s === 'today' ? 0 : t.due_date ? 1 : t.due_week && t.due_week <= curW ? 1 : s === 'inbox' ? 2 : 3;
   };
   return tasks
     .filter((t) => t.status !== 'done')
-    .sort((a, b) => rank(a) - rank(b) || (a.due_date ?? '9999').localeCompare(b.due_date ?? '9999') || b.urgency_score - a.urgency_score)
+    .sort((a, b) => rank(a) - rank(b) || (a.due_date ?? a.due_week ?? '9999').localeCompare(b.due_date ?? b.due_week ?? '9999') || b.urgency_score - a.urgency_score)
     .slice(0, MAX_TASKS)
     .map((t) => {
       const m: MiniTask = { id: t.id, title: t.title, state: isSnoozed(t, now) ? 'snoozed' : derivePipeline(t, open, now), min: t.estimated_minutes, urg: t.urgency_score, project: t.project };
       if (t.due_date) m.due = t.due_date;
+      if (t.start_date) m.start = t.start_date;
+      if (t.due_week) m.week = t.due_week;
       if (t.due_time) m.time = t.due_time;
       if (t.energy_level) m.energy = t.energy_level;
+      if (t.category) m.category = t.category;
       if (t.tags.length) m.tags = t.tags.slice(0, 6);
       if (t.tags.includes(IMPORTANT_TAG)) m.star = true;
       if (t.custom_status) m.status = t.custom_status;
@@ -141,6 +162,7 @@ export interface PromptOptions {
   /** Names of places saved on tasks, for remind_at_place. */
   places?: string[];
   contexts?: string[];
+  categories?: string[];
   sync?: { provider: string; connected: boolean };
 }
 
@@ -151,7 +173,12 @@ function appSection(o: PromptOptions): string {
   return `
 App settings (you're in ${app}; settings are per device). Current value and allowed values:
 ${settingsForPrompt(o.settings, here)}
-Contexts: ${JSON.stringify(o.contexts ?? [])}. AI keys on this device: ${JSON.stringify(o.aiKeys ?? [])}. Sync: ${o.sync ? `${o.sync.provider}, ${o.sync.connected ? 'connected' : 'not connected'}` : 'unknown'}.
+Categories: ${JSON.stringify(o.categories ?? [...CATEGORIES])}. Contexts (@lists): ${JSON.stringify(o.contexts ?? [])}. AI keys on this device: ${JSON.stringify(o.aiKeys ?? [])}. Sync: ${o.sync ? `${o.sync.provider}, ${o.sync.connected ? 'connected' : 'not connected'}` : 'unknown'}.
+Categories and @lists (you CAN create and remove both; never say you can't):
+{"action":"CREATE_CONTEXT","name":"Shopping","kind":"list"} — adds a @list/@context chip on Today ("place" shows its tasks + anywhere tasks; "list" shows only its own). Users often call @lists "categories".
+{"action":"REMOVE_CONTEXT","name":"Shopping","remove_from_tasks":true} — removes a @list/@context chip and strips @shopping from open tasks so it disappears completely. Undo puts it back.
+{"action":"CREATE_CATEGORY","name":"Shopping"} — adds a new task category (you can use it in "category" right away in the same reply).
+{"action":"REMOVE_CATEGORY","name":"Shopping"} — removes a task category (can't remove the last one). Undo puts it back.
 App actions:
 {"action":"UPDATE_SETTINGS","payload":{"reminders.defaultBefore":15,"theme":"night"}} — any keys above, with allowed values. Undo puts them back.
 {"action":"SET_AI_KEY","provider":"groq"} — the app asks the user to paste the key on this device. Never ask the user to type a key into this chat; if they do, the app keeps it out of your messages.
@@ -168,19 +195,21 @@ function defaultReminderText(o: PromptOptions): string {
 }
 
 function schema(o: PromptOptions): string {
+  const cats = (o.categories?.length ? o.categories : [...CATEGORIES]).map((c) => JSON.stringify(c)).join('|');
   return `Reply with ONLY one JSON object, no markdown fences:
 {"chat_reply": "<short answer for the user>", "mutations": [ ... ]}
 Each mutation is one of:
-{"action":"CREATE_TASK","payload":{"title":"...","due_date":"YYYY-MM-DD"|null,"due_time":"HH:MM"|null,"repeat":"<rule>"|null,"reminder":"<when>"|null,"must_not_miss":false,"in_calendar":true,"remind_at_place":"here"|"<saved place>"|null,"estimated_minutes":15,"urgency_score":1-5,"energy_level":"low"|"medium"|"high","category":"Work"|"Home"|"Admin"|"Errands"|"Learning","project":"Inbox","tags":["..."],"pipeline_state":"today"|"later"|"inbox"|"someday","status":"todo"|"doing","custom_status":"..."|null,"snooze_until":"YYYY-MM-DDTHH:MM"|null,"waits_for":["<id>"],"subtasks":["..."]}}
+{"action":"CREATE_TASK","payload":{"title":"...","start_date":"YYYY-MM-DD"|null,"due_date":"YYYY-MM-DD"|null,"due_week":"YYYY-Www"|"this_week"|"next_week"|null,"due_time":"HH:MM"|null,"repeat":"<rule>"|null,"reminder":"<when>"|null,"must_not_miss":false,"in_calendar":true,"remind_at_place":"here"|"<saved place>"|null,"estimated_minutes":15,"urgency_score":1-5,"energy_level":"low"|"medium"|"high","category":${cats},"project":"Inbox","tags":["..."],"pipeline_state":"today"|"later"|"inbox"|"someday","status":"todo"|"doing","custom_status":"..."|null,"snooze_until":"YYYY-MM-DDTHH:MM"|null,"waits_for":["<id>"],"subtasks":["..."]}}
 {"action":"UPDATE_TASK","target_id":"<id from the list>","payload":{ any of the CREATE_TASK fields except subtasks, plus "remove_tags":["..."] }}
 {"action":"APPEND_SUBTASKS","target_id":"<id>","payload":["step one","step two"]}
 {"action":"COMPLETE_TASK","target_id":"<id>"}
 {"action":"DELETE_TASK","target_id":"<id>"} — moves it to the bin; only when the user asks to delete or remove it.
 Leave out fields you aren't setting.
+Flexible weekly tasks & defer dates: use "due_week": "this_week" | "next_week" | "YYYY-Www" (and omit due_date) for tasks that must happen sometime during a week without a specific day (e.g. weekly shop). Combine due_week with "repeat": "weekly", "every:2w", or "after:2w". Use "start_date": "YYYY-MM-DD" to defer a task until it can be started (hidden from Today/Inbox until then).
 Calendar and places: in_calendar true adds the task to the user's calendar (it needs a due_date), false takes it out. remind_at_place "here" reminds when the user comes back to where this device is now; or use a saved place: ${JSON.stringify(o.places ?? [])}; null stops it. Place reminders ring on the Android phone.
 Repeats and reminders (the app does both; never say it can't):
 - Anything that happens again (every week, every Monday, daily, monthly…) is ONE task with "repeat". Never make one task per day, week or occurrence: when the user ticks it off, the app adds the next one.
-- repeat is one of: "daily", "weekdays", "weekly" (same weekday as due_date), "weekly:mon,thu", "every:3d", "every:2w", "every:3mo", "monthly" (same day of the month as due_date), "monthly:15", "monthly:1mon" (first Monday; "-1fri" = last Friday), "monthly:1wd" (first weekday of the month), "yearly", "yearly:03-14". null stops it repeating.
+- repeat is one of: "daily", "weekdays", "weekly" (same weekday as due_date, or flexible next week when using due_week), "weekly:mon,thu", "every:3d", "every:2w", "every:3mo", "after:14d" / "after:2w" / "after:1mo" (repeats N days/weeks/months AFTER completion), "monthly" (same day of the month as due_date), "monthly:15", "monthly:1mon" (first Monday; "-1fri" = last Friday), "monthly:1wd" (first weekday of the month), "yearly", "yearly:03-14". null stops it repeating.
 - due_date is the first time it happens; add due_time when the user gives a time.
 - reminder: "0" = at the task's time, "-15m" or "-2h" = that long before it, "YYYY-MM-DDTHH:MM" = at that moment, "off" = never, null = ${defaultReminderText(o)}. A repeating task reminds again each time.
 - must_not_miss: true rings a full-screen alarm instead of a notification.
@@ -259,12 +288,35 @@ export function reminderValue(v: unknown, due?: string | null): string | null | 
   return mins === 0 ? '0' : `${o[1] === '-' || /before$/.test(s) ? '-' : ''}${mins}m`;
 }
 
-function fields(p: Record<string, unknown>, known: Set<string>): TaskFields {
+/** "this_week", "next_week", or ISO week "2026-W51" (null clears, undefined if unusable). */
+export function weekValue(v: unknown, now = new Date()): string | null | undefined {
+  if (v === null) return null;
+  if (typeof v !== 'string') return undefined;
+  const s = v.trim().toLowerCase();
+  if (!s) return undefined;
+  if (s === 'this_week' || s === 'this week' || s === 'current' || s === 'this') return currentWeek(now);
+  if (s === 'next_week' || s === 'next week' || s === 'next') return addWeeks(currentWeek(now), 1) ?? undefined;
+  const up = v.trim().toUpperCase();
+  return isValidWeek(up) ? up : undefined;
+}
+
+const cleanName = (v: unknown, max = 40) => {
+  const s = str(v, max)?.replace(/^[@#]+/, '').replace(/\s+/g, ' ').trim();
+  return s && !/[\r\n]/.test(s) ? s : undefined;
+};
+
+function fields(p: Record<string, unknown>, known: Set<string>, allowedCategories: string[], now: Date): TaskFields {
   const f: TaskFields = {};
   const title = str(p.title, 200);
   if (title) f.title = title.replace(/\n/g, ' ');
   if (p.due_date === null) f.due_date = null;
   else if (typeof p.due_date === 'string' && DATE.test(p.due_date)) f.due_date = p.due_date;
+  if (p.start_date === null) f.start_date = null;
+  else if (typeof p.start_date === 'string' && DATE.test(p.start_date)) f.start_date = p.start_date;
+  const wk = weekValue(p.due_week, now);
+  if (wk !== undefined) f.due_week = wk;
+  if (f.due_date && f.due_week === undefined) f.due_week = null;
+  else if (f.due_week && !f.due_date) f.due_date = null;
   if (p.due_time === null) f.due_time = null;
   else if (typeof p.due_time === 'string' && TIME.test(p.due_time)) f.due_time = p.due_time;
   const min = Number(p.estimated_minutes);
@@ -288,7 +340,8 @@ function fields(p: Record<string, unknown>, known: Set<string>): TaskFields {
     const rule = repeatRule(rep);
     if (rule) f.repeat = rule;
     // Show (and keep) the day it really starts: "weekly:mon" from a Wednesday is the next Monday.
-    if (rule && f.due_date) f.due_date = repeatStart(rule, f.due_date, null);
+    // Flexible weekly tasks (due_week without due_date) stay week-scoped.
+    if (rule && f.due_date && !(f.due_week && isWeekBasedRec(rule))) f.due_date = repeatStart(rule, f.due_date, null);
   }
   const rem = reminderValue(p.reminder, f.due_date);
   if (rem !== undefined) f.reminder = rem;
@@ -306,7 +359,7 @@ function fields(p: Record<string, unknown>, known: Set<string>): TaskFields {
     if (until) f.snooze_until = until;
   }
   const cat = typeof p.category === 'string' ? p.category.trim().toLowerCase() : '';
-  const category = CATEGORIES.find((c) => c.toLowerCase() === cat);
+  const category = allowedCategories.find((c) => c.toLowerCase() === cat);
   if (category) f.category = category;
   if (Array.isArray(p.remove_tags)) {
     const rt = tagList(p.remove_tags);
@@ -341,12 +394,13 @@ export function extractJson(text: string): unknown {
 }
 
 /** Accepts the model's JSON; drops anything unknown, malformed or pointing at a task we don't have. */
-export function parseAssistantReply(text: string, knownIds: Set<string>): AssistantReply | null {
+export function parseAssistantReply(text: string, knownIds: Set<string>, allowedCategories: readonly string[] = CATEGORIES, now = new Date()): AssistantReply | null {
   const o = extractJson(text) as Record<string, unknown> | null;
   if (!o || typeof o !== 'object') return null;
   const reply = str(o.chat_reply, 2000) ?? str(o.summary, 2000) ?? '';
   const summary = str(o.summary, 600);
   const raw = Array.isArray(o.mutations) ? o.mutations.slice(0, 25) : [];
+  const cats = [...allowedCategories];
   const out: Mutation[] = [];
   let dropped = Array.isArray(o.mutations) ? Math.max(0, o.mutations.length - 25) : 0;
   for (const m of raw as Record<string, unknown>[]) {
@@ -354,13 +408,60 @@ export function parseAssistantReply(text: string, knownIds: Set<string>): Assist
     const target = typeof m?.target_id === 'string' ? m.target_id : '';
     const payload = (m?.payload ?? {}) as Record<string, unknown>;
     if (action === 'CREATE_TASK') {
-      const f = fields(payload, knownIds);
+      const f = fields(payload, knownIds, cats, now);
       if (!f.title) {
         dropped++;
         continue;
       }
       const sub = steps(payload.subtasks);
       out.push({ action, payload: { ...f, title: f.title, ...(sub.length ? { subtasks: sub } : {}) } });
+      continue;
+    }
+    // Category & @context mutations (no task target).
+    if (action === 'CREATE_CONTEXT') {
+      const name = cleanName(m.name ?? payload.name, 40);
+      if (!name || !contextKey(name)) {
+        dropped++;
+        continue;
+      }
+      const rawKind = String(m.kind ?? payload.kind ?? '').trim().toLowerCase();
+      const kind = rawKind === 'place' || rawKind === 'list' ? rawKind : undefined;
+      const mp = Array.isArray(m.muted_projects ?? payload.muted_projects)
+        ? ((m.muted_projects ?? payload.muted_projects) as unknown[]).map((x) => str(x, 60)).filter((x): x is string => !!x).slice(0, 10)
+        : undefined;
+      const mt = Array.isArray(m.muted_tags ?? payload.muted_tags)
+        ? tagList((m.muted_tags ?? payload.muted_tags) as unknown[])
+        : undefined;
+      out.push({ action, name, ...(kind ? { kind } : {}), ...(mp ? { muted_projects: mp } : {}), ...(mt ? { muted_tags: mt } : {}) });
+      continue;
+    }
+    if (action === 'REMOVE_CONTEXT') {
+      const name = cleanName(m.name ?? payload.name, 40);
+      if (!name || !contextKey(name)) {
+        dropped++;
+        continue;
+      }
+      const rft = m.remove_from_tasks ?? payload.remove_from_tasks;
+      out.push({ action, name, remove_from_tasks: typeof rft === 'boolean' ? rft : true });
+      continue;
+    }
+    if (action === 'CREATE_CATEGORY') {
+      const name = cleanName(m.name ?? payload.name, 40);
+      if (!name) {
+        dropped++;
+        continue;
+      }
+      if (!cats.some((c) => c.toLowerCase() === name.toLowerCase())) cats.push(name);
+      out.push({ action, name });
+      continue;
+    }
+    if (action === 'REMOVE_CATEGORY') {
+      const name = cleanName(m.name ?? payload.name, 40);
+      if (!name) {
+        dropped++;
+        continue;
+      }
+      out.push({ action, name });
       continue;
     }
     // App actions (no task target).
@@ -390,7 +491,7 @@ export function parseAssistantReply(text: string, knownIds: Set<string>): Assist
       continue;
     }
     if (action === 'UPDATE_TASK') {
-      const f = fields(payload, knownIds);
+      const f = fields(payload, knownIds, cats, now);
       if (f.waits_for?.includes(target)) {
         const others = f.waits_for.filter((id) => id !== target);
         if (others.length) f.waits_for = others;
@@ -409,7 +510,7 @@ export function parseAssistantReply(text: string, knownIds: Set<string>): Assist
   return { chat_reply: reply, ...(summary ? { summary } : {}), mutations: out, dropped };
 }
 
-const APP_ACTIONS = new Set<Mutation['action']>(['UPDATE_SETTINGS', 'SET_AI_KEY', 'REMOVE_AI_KEY', 'SYNC_NOW', 'OPEN_SETTINGS']);
+const APP_ACTIONS = new Set<Mutation['action']>(['CREATE_CONTEXT', 'REMOVE_CONTEXT', 'CREATE_CATEGORY', 'REMOVE_CATEGORY', 'UPDATE_SETTINGS', 'SET_AI_KEY', 'REMOVE_AI_KEY', 'SYNC_NOW', 'OPEN_SETTINGS']);
 
 /** "Created 1 task, changed 2" */
 export function mutationSummary(ms: Mutation[]): string {
@@ -461,7 +562,26 @@ function describeOptions(f: TaskFields, titleOf: (id: string) => string): string
 
 /** One line per change, for the action list ("New: Prep for marketing meeting · today"). */
 export function describeMutation(m: Mutation, titleOf: (id: string) => string): string {
-  const when = (f: TaskFields) => [f.pipeline_state === 'someday' ? 'someday' : f.due_date ? dayLabel(f.due_date).toLowerCase() : f.due_date === null ? 'no date' : (f.pipeline_state && f.pipeline_state !== 'inbox' ? f.pipeline_state : null), f.due_time, f.project && f.project !== 'Inbox' ? `in ${f.project}` : null].filter(Boolean).join(' ');
+  const when = (f: TaskFields) =>
+    [
+      f.pipeline_state === 'someday'
+        ? 'someday'
+        : f.due_date
+          ? dayLabel(f.due_date).toLowerCase()
+          : f.due_week
+            ? (weekLabel(f.due_week)?.text ?? f.due_week)
+            : f.due_date === null && f.due_week === null
+              ? 'no date'
+              : f.due_date === null && f.due_week === undefined
+                ? 'no date'
+                : f.pipeline_state && f.pipeline_state !== 'inbox'
+                  ? f.pipeline_state
+                  : null,
+      f.due_time,
+      f.project && f.project !== 'Inbox' ? `in ${f.project}` : null,
+    ]
+      .filter(Boolean)
+      .join(' ');
   switch (m.action) {
     case 'CREATE_TASK': {
       const w = when(m.payload);
@@ -470,7 +590,7 @@ export function describeMutation(m: Mutation, titleOf: (id: string) => string): 
     }
     case 'UPDATE_TASK': {
       const f = m.payload;
-      const bits = [f.title ? `rename to “${f.title}”` : null, when({ ...f, project: f.project }) || null, f.estimated_minutes ? `${f.estimated_minutes} min` : null, f.urgency_score ? `urgency ${f.urgency_score}` : null, f.energy_level ? `${f.energy_level} energy` : null, f.starred !== undefined ? (f.starred ? '★' : 'unstar') : null, f.tags?.length ? f.tags.map((t) => `#${t}`).join(' ') : null, f.notes ? 'notes' : null, ...describeOptions(f, titleOf)].filter(Boolean);
+      const bits = [f.title ? `rename to “${f.title}”` : null, when({ ...f, project: f.project }) || null, f.estimated_minutes ? `${f.estimated_minutes} min` : null, f.urgency_score ? `urgency ${f.urgency_score}` : null, f.energy_level ? `${f.energy_level} energy` : null, f.starred !== undefined ? (f.starred ? '★' : 'unstar') : null, f.tags?.length ? f.tags.map((t) => (t.startsWith('@') ? t : `#${t}`)).join(' ') : null, f.notes ? 'notes' : null, ...describeOptions(f, titleOf)].filter(Boolean);
       return `Change ${titleOf(m.target_id)}: ${bits.join(', ') || 'details'}`;
     }
     case 'APPEND_SUBTASKS':
@@ -479,6 +599,14 @@ export function describeMutation(m: Mutation, titleOf: (id: string) => string): 
       return `Done: ${titleOf(m.target_id)}`;
     case 'DELETE_TASK':
       return `Delete ${titleOf(m.target_id)} (to the bin)`;
+    case 'CREATE_CONTEXT':
+      return `New @${contextKey(m.name)} ${m.kind === 'list' ? 'list' : 'context'}`;
+    case 'REMOVE_CONTEXT':
+      return `Remove @${contextKey(m.name)}${m.remove_from_tasks === false ? '' : ' (and untag open tasks)'}`;
+    case 'CREATE_CATEGORY':
+      return `New category “${m.name}”`;
+    case 'REMOVE_CATEGORY':
+      return `Remove category “${m.name}”`;
     case 'UPDATE_SETTINGS':
       return `Settings: ${describeSettings(m.payload)}`;
     case 'SET_AI_KEY':
