@@ -23,7 +23,8 @@ object CaptureQueue {
         val q = runCatching { JSONArray(p.getString(KEY, "[]")) }.getOrDefault(JSONArray())
         q.put(JSONObject().put("text", text).put("source", source))
         p.edit().putString(KEY, q.toString()).apply()
-        listener?.invoke()
+        val l = listener
+        if (l != null) l.invoke() else SyncScheduler.triggerSoon(context)
     }
 
     @JvmStatic

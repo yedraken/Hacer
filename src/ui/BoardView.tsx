@@ -2,7 +2,7 @@
 // and the change syncs.
 import { DragDropContext, Draggable, Droppable, type DropResult } from '@hello-pangea/dnd';
 import { useMemo } from 'react';
-import { STATUSES, boardColumns, isDeepWork, isQuickWin, type Status, type Task } from '../core';
+import { STATUSES, boardColumns, isDeepWork, isQuickWin, weekLabel, type Status, type Task } from '../core';
 import type { TaskService } from '../app/taskService';
 import { dueLabel } from './TaskRow';
 
@@ -51,7 +51,7 @@ export function BoardView({ tasks, service, onOpen }: { tasks: Task[]; service: 
                         </div>
                         <p className="mt-1 text-[12px] text-pencil">
                           {t.category}
-                          {t.due_date && ` · ${dueLabel(t.due_date)?.text}`}
+                          {(t.due_date || t.due_week) && ` · ${(dueLabel(t.due_date) ?? weekLabel(t.due_week))?.text}`}
                           {t.subtasks.length > 0 && ` · ${t.subtasks.filter((x) => x.done).length}/${t.subtasks.length}`}
                         </p>
                       </article>

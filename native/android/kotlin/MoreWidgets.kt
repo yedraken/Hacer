@@ -100,11 +100,13 @@ class TaskListWidget : GlanceAppWidget() {
             @Suppress("UNUSED_VARIABLE") val rev = currentState(WIDGET_REV)
             val snap = WidgetData.read(context)
             val today = Alarms.today()
+            val curW = snap.currentWeek
             val skip = WidgetData.handled(context)
             val open = snap.items.filter { it.path.isEmpty() || it.path !in skip }
             val now = open.filter { it.due != null && it.due <= today }.sortedWith(compareBy({ it.due ?: "" }, { it.time ?: "99" }))
-            val later = open.filter { it.due != null && it.due > today }.sortedBy { it.due }
-            val inbox = open.filter { it.due == null }
+            val thisWeek = open.filter { it.due == null && it.week != null && (curW.isEmpty() || it.week <= curW) }.sortedBy { it.week }
+            val later = open.filter { (it.due != null && it.due > today) || (it.due == null && it.week != null && curW.isNotEmpty() && it.week > curW) }.sortedBy { it.due ?: it.week ?: "" }
+            val inbox = open.filter { it.due == null && it.week == null }
             GlanceTheme {
                 Column(GlanceModifier.fillMaxSize().background(Paper).cornerRadius(20.dp).padding(12.dp)) {
                     Row(GlanceModifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -115,11 +117,13 @@ class TaskListWidget : GlanceAppWidget() {
                     if (open.isEmpty()) Text("All clear. Tap + to add.", style = TextStyle(color = Pencil, fontSize = 14.sp))
                     LazyColumn {
                         if (now.isNotEmpty()) item { Section("Today · ${now.size}") }
-                        items(now.take(40)) { TaskLine(context, it) }
+                        items(now.take(40)) { TaskLine(context, it, curW) }
+                        if (thisWeek.isNotEmpty()) item { Section("This week · ${thisWeek.size}") }
+                        items(thisWeek.take(30)) { TaskLine(context, it, curW) }
                         if (later.isNotEmpty()) item { Section("Upcoming") }
-                        items(later.take(30)) { TaskLine(context, it) }
+                        items(later.take(30)) { TaskLine(context, it, curW) }
                         if (inbox.isNotEmpty()) item { Section("Inbox") }
-                        items(inbox.take(30)) { TaskLine(context, it) }
+                        items(inbox.take(30)) { TaskLine(context, it, curW) }
                     }
                 }
             }

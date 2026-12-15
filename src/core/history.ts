@@ -59,7 +59,7 @@ export function mergeLogs(a: string, b: string): string {
 
 /** Field changes between two versions of a task, for an "edited" entry. */
 export function diffTask(a: Task, b: Task): Record<string, [unknown, unknown]> {
-  const keys: (keyof Task)[] = ['title', 'estimated_minutes', 'urgency_score', 'category', 'tags', 'due_date', 'due_time', 'energy_level', 'recurrence', 'reminder', 'assignee', 'notes'];
+  const keys: (keyof Task)[] = ['title', 'estimated_minutes', 'urgency_score', 'category', 'tags', 'start_date', 'due_date', 'due_week', 'due_time', 'energy_level', 'recurrence', 'reminder', 'assignee', 'notes'];
   const out: Record<string, [unknown, unknown]> = {};
   for (const k of keys) if (JSON.stringify(a[k] ?? null) !== JSON.stringify(b[k] ?? null)) out[k] = [a[k] ?? null, b[k] ?? null];
   if (JSON.stringify(a.subtasks) !== JSON.stringify(b.subtasks)) out.steps = [a.subtasks.length, b.subtasks.length];

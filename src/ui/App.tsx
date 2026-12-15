@@ -428,7 +428,7 @@ export function App() {
               type="button"
               aria-label="Quick private note"
               data-testid="quick-note-fab"
-              className="fixed right-6 z-30 grid size-12 place-items-center rounded-full border border-rule bg-card text-ink shadow-md active:scale-95"
+              className="fixed right-6 z-30 grid size-12 place-items-center rounded-full border border-rule bg-card text-ink shadow-md transition-opacity active:scale-95 [[data-batch-active]_&]:pointer-events-none [[data-batch-active]_&]:opacity-0"
               style={{ bottom: `calc(${tab === 'today' ? '15rem' : '9.5rem'} + env(safe-area-inset-bottom))` }}
               onClick={() => setQuickNote({ path: null })}
               onContextMenu={(e) => (e.preventDefault(), setPrivateOpen(true))}
@@ -439,7 +439,7 @@ export function App() {
               type="button"
               aria-label="New task (hold to talk)"
               data-testid="add-task"
-              className="fixed right-4 z-30 grid size-16 place-items-center rounded-full bg-ink text-paper shadow-lg active:scale-95"
+              className="fixed right-4 z-30 grid size-16 place-items-center rounded-full bg-ink text-paper shadow-lg transition-opacity active:scale-95 [[data-batch-active]_&]:pointer-events-none [[data-batch-active]_&]:opacity-0"
               style={{ bottom: `calc(${tab === 'today' ? '10rem' : '4.5rem'} + env(safe-area-inset-bottom))` }}
               onClick={() => setAdding({})}
               onContextMenu={(e) => e.preventDefault()}

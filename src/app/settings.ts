@@ -1,6 +1,6 @@
-// Non-secret, per-device settings (never synced, never contain keys).
+// Non-secret, per-device settings (never contain keys; taxonomy synced separately via /_config/taxonomy.json).
 import { DEFAULT_AI_SETTINGS, type AiSettings } from '../ai/providers';
-import { DEFAULT_ENERGY_HOURS, type Context, type EnergyHours } from '../core';
+import { CATEGORIES, DEFAULT_ENERGY_HOURS, type Context, type EnergyHours, type SavedView } from '../core';
 import { localDb } from '../storage/db';
 
 export type Theme = 'auto' | 'light' | 'night';
@@ -81,6 +81,10 @@ export interface AppSettings {
   energyHours: EnergyHours;
   /** A12.1 */
   contexts: Context[];
+  /** Customizable task categories (defaults to CATEGORIES). */
+  categories: string[];
+  /** Pinned smart views / saved search queries (synced via /_config/taxonomy.json). */
+  savedViews: SavedView[];
   activeContext: string | null;
   contextUntil: number | null;
   wifiContexts: Record<string, string>;
@@ -107,7 +111,7 @@ export interface AppSettings {
   // ---- round 3 ----
   rolloverMode: 'snowball' | 'morning' | 'clean';
   /** Done tasks move to /_Archive after this many days (0 = never). */
-  archiveDoneDays: 0 | 7 | 30;
+  archiveDoneDays: 0 | 7 | 30 | 90;
   /** D21 */
   loadWebImages: boolean;
   /** One switch: offline sorting, on-device voice only, no AI briefing. */
@@ -157,6 +161,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
     { name: 'Work', mutedProjects: [], mutedTags: [] },
     { name: 'Out', mutedProjects: [], mutedTags: [] },
   ],
+  categories: [...CATEGORIES],
+  savedViews: [],
   activeContext: null,
   contextUntil: null,
   wifiContexts: {},
@@ -193,6 +199,8 @@ export const settings = {
     current = {
       ...DEFAULT_SETTINGS,
       ...saved,
+      categories: Array.isArray(saved?.categories) && saved.categories.length ? saved.categories : [...CATEGORIES],
+      savedViews: Array.isArray(saved?.savedViews) ? saved.savedViews : [],
       ai: { ...DEFAULT_AI_SETTINGS, ...saved?.ai, custom: { ...DEFAULT_AI_SETTINGS.custom, ...saved?.ai?.custom } },
       wake: { ...DEFAULT_SETTINGS.wake, ...saved?.wake },
       hotkeys: { ...DEFAULT_SETTINGS.hotkeys, ...saved?.hotkeys },

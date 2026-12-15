@@ -2,7 +2,7 @@
 import { systemNotify } from '../adapters/notify';
 import { platform } from '../adapters/platform';
 import type { SpeechSession } from '../adapters/speech';
-import { HABITS_PATH, addDaysStr, isDone, journalPath, parseHabits, parseJournal, isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, todayStr, topQuickWins, widgetSnapshot, type Task } from '../core';
+import { HABITS_PATH, addDaysStr, currentWeek, isDone, journalPath, parseHabits, parseJournal, isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, thisWeekTasks, todayStr, topQuickWins, weekLabel, widgetSnapshot, type Task } from '../core';
 import { localDb } from '../storage/db';
 import type { Runtime } from './runtime';
 import { settings } from './settings';
@@ -128,6 +128,20 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
   await commands();
   await TriageNative.addListener('capture', () => void sweep());
   await TriageNative.addListener('command', () => void commands());
+  await TriageNative.addListener('backgroundSync', () => {
+    void sweep();
+    void commands();
+    if (settings.get().syncEvery !== -1) void rt.mirror.sync();
+  });
+
+  // Periodic WorkManager background sync & widget refresh follows sync settings.
+  const applyBgSync = () => {
+    const cur = settings.get();
+    const mins = cur.syncEvery === -1 ? 0 : Math.max(15, cur.syncEvery === 0 ? 15 : Math.round(cur.syncEvery / 60));
+    void TriageNative.scheduleBackgroundSync({ intervalMinutes: mins, wifiOnly: cur.syncWifiOnly }).catch(() => {});
+  };
+  applyBgSync();
+  settings.subscribe(applyBgSync);
 
   // Keep the home-screen widget's snapshot fresh (spec §9: no cloud polling from the widget).
   let timer: ReturnType<typeof setTimeout> | null = null;
@@ -138,15 +152,20 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
       const snap = widgetSnapshot(tasks, metasFromFiles(files), settings.get().focusLimit);
       const one = await oneThing(tasks, files);
       // The native side builds digests and widget "Done" from this snapshot while the app is closed.
-      const open = tasks.filter((t) => t.status !== 'done').map((t) => ({ path: t.path, title: t.title, due: t.due_date, time: t.due_time ?? null, minutes: t.estimated_minutes, urgency: t.urgency_score, quick: isQuickWin(t), deep: isDeepWork(t) }));
+      const curW = currentWeek();
+      const open = tasks.filter((t) => t.status !== 'done').map((t) => ({ path: t.path, title: t.title, due: t.due_date, week: t.due_week ?? null, time: t.due_time ?? null, minutes: t.estimated_minutes, urgency: t.urgency_score, quick: isQuickWin(t), deep: isDeepWork(t) }));
       const ranked = one ? [one, ...snap.actionable.map((a) => tasks.find((t) => t.title === a.title)).filter((t): t is Task => !!t && t.path !== one.path)] : [];
       // Ranked open tasks with paths and dates: the widget ticks, pushes and re-sorts after midnight on its own.
-      const items = [...tasks.filter((t) => t.status !== 'done' && !!t.due_date && t.due_date <= todayStr()), ...snap.actionable.map((a) => tasks.find((t) => t.title === a.title && t.status !== 'done')).filter((t): t is Task => !!t)]
+      const items = [
+        ...tasks.filter((t) => t.status !== 'done' && !!t.due_date && t.due_date <= todayStr()),
+        ...thisWeekTasks(tasks),
+        ...snap.actionable.map((a) => tasks.find((t) => t.title === a.title && t.status !== 'done')).filter((t): t is Task => !!t),
+      ]
         .filter((t, i, all) => all.findIndex((x) => x.path === t.path) === i)
-        .concat(tasks.filter((t) => t.status !== 'done' && !!t.due_date && t.due_date > todayStr()).sort((a, b) => (a.due_date! < b.due_date! ? -1 : 1)).slice(0, 20))
+        .concat(tasks.filter((t) => t.status !== 'done' && ((!!t.due_date && t.due_date > todayStr()) || (!t.due_date && !!t.due_week && t.due_week > curW))).sort((a, b) => ((a.due_date ?? a.due_week!) < (b.due_date ?? b.due_week!) ? -1 : 1)).slice(0, 20))
         .filter((t, i, all) => all.findIndex((x) => x.path === t.path) === i)
         .slice(0, 60)
-        .map((t) => ({ path: t.path, title: t.title, minutes: t.estimated_minutes, project: t.project, quick: isQuickWin(t), due: t.due_date, time: t.due_time ?? null }));
+        .map((t) => ({ path: t.path, title: t.title, minutes: t.estimated_minutes, project: t.project, quick: isQuickWin(t), due: t.due_date, week: t.due_week ?? null, time: t.due_time ?? null }));
       // Progress widget: today's numbers, streak and habits.
       const today = todayStr();
       const doneOn = (t: Task) => (t.completed_at ? t.completed_at.slice(0, 10) : null);
@@ -166,9 +185,9 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
         minutesLeft: plannedOpen.reduce((n, t) => n + t.estimated_minutes, 0),
         streak,
         habits: habits.slice(0, 6).map((h) => ({ icon: h.icon, name: h.name, done: isDone(h, log?.habits[h.id]) })),
-        inbox: tasks.filter((t) => t.status !== 'done' && t.project === 'Inbox' && !t.due_date).length,
+        inbox: tasks.filter((t) => t.status !== 'done' && t.project === 'Inbox' && !t.due_date && !t.due_week).length,
       };
-      const full = { ...snap, items, stats, today: todayStr(), oneThing: ranked.slice(0, 5).map((t) => ({ path: t.path, title: t.title, detail: detailOf(t) })), open: open.slice(0, 300) };
+      const full = { ...snap, items, stats, today: todayStr(), currentWeek: curW, oneThing: ranked.slice(0, 5).map((t) => ({ path: t.path, title: t.title, detail: detailOf(t) })), open: open.slice(0, 300) };
       void TriageNative.updateWidget({ json: JSON.stringify(full) }).catch(() => {});
     }, 500);
   });
@@ -194,7 +213,7 @@ export async function finishAndroidCapture(): Promise<void> {
 
 export { captureAndConfirm };
 
-const detailOf = (t: Task) => [t.due_time, `${t.estimated_minutes} min`, t.project !== 'Inbox' ? t.project : ''].filter(Boolean).join(' · ');
+const detailOf = (t: Task) => [t.due_time, !t.due_date && t.due_week ? weekLabel(t.due_week)?.text : '', `${t.estimated_minutes} min`, t.project !== 'Inbox' ? t.project : ''].filter(Boolean).join(' · ');
 
 async function skipOne(path: string) {
   const k = `skipOne-${todayStr()}`;

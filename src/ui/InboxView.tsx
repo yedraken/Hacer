@@ -1,7 +1,7 @@
 // Inbox tab: smart lists (A19 Planned / Important, A16 Waiting for, A18 Someday) as chips with counts,
 // anything still waiting for AI, then your Inbox with Quick Wins first.
 import { useMemo, useState } from 'react';
-import { CATEGORIES, MINUTES, importantTasks, isQuickWin, parseQuickAdd, plannedGroups, type Task } from '../core';
+import { CATEGORIES, MINUTES, deferredTasks, derivePipeline, importantTasks, isDeferred, isQuickWin, isSnoozed, listText, parseQuickAdd, plannedGroups, type Task } from '../core';
 import type { Capture } from '../storage/repo';
 import { Cards } from './Cards';
 import { useApp } from './ctx';
@@ -10,10 +10,9 @@ import { Empty, SectionTitle, Sheet, chip } from './kit';
 import { SortMenu, TaskList } from './TaskList';
 import { useCaptures } from './hooks';
 import { incubatorFromFiles } from '../app/taskService';
-import { derivePipeline, isSnoozed, listText } from '../core';
 import { MatrixView, SnoozeMenu } from './round3';
 
-type Smart = 'planned' | 'important' | 'waiting' | 'someday' | 'blocked' | 'later' | 'snoozed' | null;
+type Smart = 'planned' | 'important' | 'waiting' | 'someday' | 'blocked' | 'later' | 'snoozed' | 'deferred' | null;
 
 export function InboxView() {
   const app = useApp();
@@ -23,10 +22,12 @@ export function InboxView() {
   const blocked = tasks.filter((t) => t.status !== 'done' && (locked.has(t.path) || derivePipeline(t, openIds) === 'blocked'));
   const later = tasks.filter((t) => t.status !== 'done' && derivePipeline(t, openIds) === 'later');
   const snoozed = allTasks.filter((t) => t.status !== 'done' && isSnoozed(t));
+  const deferred = useMemo(() => deferredTasks(tasks), [tasks]);
   const captures = useCaptures();
   const [smart, setSmart] = useState<Smart>(null);
+  const [selectInbox, setSelectInbox] = useState(false);
   const open = tasks.filter((t) => t.status !== 'done');
-  const inbox = open.filter((t) => t.project === 'Inbox' && !t.due_date);
+  const inbox = open.filter((t) => t.project === 'Inbox' && !t.due_date && !t.due_week && !isDeferred(t));
   const planned = useMemo(() => plannedGroups(tasks), [tasks]);
   const important = useMemo(() => importantTasks(tasks, s.importantIncludesUrgent), [tasks, s.importantIncludesUrgent]);
   const waiting = open.filter((t) => t.tags.includes('waiting') || t.subtasks.some((x) => !x.done && /⏳$/.test(x.text)));
@@ -54,6 +55,11 @@ export function InboxView() {
         <button type="button" className={chip(false)} data-testid="chip-later" onClick={() => setSmart('later')}>
           Later {later.length}
         </button>
+        {deferred.length > 0 && (
+          <button type="button" className={chip(false)} data-testid="chip-deferred" onClick={() => setSmart('deferred')}>
+            Deferred {deferred.length}
+          </button>
+        )}
         {snoozed.length > 0 && (
           <button type="button" className={chip(false)} data-testid="chip-snoozed" onClick={() => setSmart('snoozed')}>
             Snoozed {snoozed.length}
@@ -65,10 +71,32 @@ export function InboxView() {
       </div>
       <Cards />
       {captures.length > 0 && <Waiting captures={captures} />}
-      <SectionTitle right={<SortMenu listKey="inbox" />}>Inbox · {inbox.length}</SectionTitle>
-      {inbox.length ? <TaskList tasks={[...inbox.filter(isQuickWin), ...inbox.filter((t) => !isQuickWin(t))]} listKey="inbox" testId="inbox-list" /> : <Empty>Inbox zero. Nice.</Empty>}
-      <DoneTail belongs={(t) => t.project === 'Inbox' && !t.due_date} />
-      {smart && <SmartList kind={smart} planned={planned} important={important} waiting={smart === 'blocked' ? blocked : smart === 'later' ? later : smart === 'snoozed' ? snoozed : waiting} someday={someday} onClose={() => setSmart(null)} />}
+      <SectionTitle
+        right={
+          <span className="flex items-center gap-1.5">
+            {inbox.length > 0 && (
+              <button
+                type="button"
+                data-testid="inbox-select-toggle"
+                className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
+                onClick={() => setSelectInbox((v) => !v)}
+              >
+                {selectInbox ? 'Done' : 'Select'}
+              </button>
+            )}
+            <SortMenu listKey="inbox" />
+          </span>
+        }
+      >
+        Inbox · {inbox.length}
+      </SectionTitle>
+      {inbox.length ? (
+        <TaskList tasks={[...inbox.filter(isQuickWin), ...inbox.filter((t) => !isQuickWin(t))]} listKey="inbox" testId="inbox-list" selectMode={selectInbox} onSelectModeChange={setSelectInbox} />
+      ) : (
+        <Empty>Inbox zero. Nice.</Empty>
+      )}
+      <DoneTail belongs={(t) => t.project === 'Inbox' && !t.due_date && !t.due_week && !isDeferred(t)} />
+      {smart && <SmartList kind={smart} planned={planned} important={important} waiting={smart === 'blocked' ? blocked : smart === 'later' ? later : smart === 'snoozed' ? snoozed : smart === 'deferred' ? deferred : waiting} someday={someday} onClose={() => setSmart(null)} />}
       {matrix && <MatrixView onClose={() => setMatrix(false)} />}
     </div>
   );
@@ -76,7 +104,7 @@ export function InboxView() {
 
 function SmartList({ kind, planned, important, waiting, someday, onClose }: { kind: Exclude<Smart, null>; planned: ReturnType<typeof plannedGroups>; important: Task[]; waiting: Task[]; someday: Task[]; onClose: () => void }) {
   const app = useApp();
-  const title = { planned: 'Planned', important: 'Important', waiting: 'Waiting for', someday: 'Someday', blocked: 'Blocked', later: 'Later', snoozed: 'Snoozed' }[kind];
+  const title = { planned: 'Planned', important: 'Important', waiting: 'Waiting for', someday: 'Someday', blocked: 'Blocked', later: 'Later', snoozed: 'Snoozed', deferred: 'Deferred' }[kind];
   const all = kind === 'planned' ? planned.flatMap((g) => g.tasks) : kind === 'important' ? important : kind === 'someday' ? someday : waiting;
   return (
     <Sheet
@@ -141,8 +169,9 @@ function SmartList({ kind, planned, important, waiting, someday, onClose }: { ki
 
 /** Only in "AI first" mode: captures wait for AI. Sort one by hand with the chips. */
 function Waiting({ captures }: { captures: Capture[] }) {
-  const { rt } = useApp();
+  const { rt, s } = useApp();
   const [mins, setMins] = useState<Record<string, number>>({});
+  const categories = s.categories?.length ? s.categories : [...CATEGORIES];
   return (
     <div className="mb-2" data-testid="waiting">
       <SectionTitle>Waiting to be sorted · {captures.length}</SectionTitle>
@@ -156,7 +185,7 @@ function Waiting({ captures }: { captures: Capture[] }) {
               </button>
             ))}
             {mins[c.id] &&
-              CATEGORIES.map((cat) => (
+              categories.map((cat) => (
                 <button key={cat} type="button" className={chip(false)} onClick={() => void rt.service.triageManually(c, mins[c.id] as (typeof MINUTES)[number], cat)}>
                   {cat}
                 </button>

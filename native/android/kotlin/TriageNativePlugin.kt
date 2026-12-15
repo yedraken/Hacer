@@ -56,12 +56,14 @@ class TriageNativePlugin : Plugin() {
     override fun load() {
         CaptureQueue.listener = { notifyListeners("capture", JSObject()) }
         CommandQueue.listener = { notifyListeners("command", JSObject()) }
+        SyncScheduler.listener = { notifyListeners("backgroundSync", JSObject()) }
         Alarms.channels(context)
     }
 
     override fun handleOnDestroy() {
         CaptureQueue.listener = null
         CommandQueue.listener = null
+        SyncScheduler.listener = null
         runCatching { activeLoopbackServer?.close() }
         super.handleOnDestroy()
     }
@@ -475,6 +477,45 @@ class TriageNativePlugin : Plugin() {
             while (c.moveToNext()) out.put(JSObject().put("id", c.getLong(0)).put("title", c.getString(1) ?: "").put("begin", c.getLong(2)).put("end", c.getLong(3)).put("allDay", c.getInt(4) == 1))
         }
         call.resolve(JSObject().put("events", out))
+    }
+
+    /** Two-way calendar sync: read one event by id without prompting for permission. */
+    @PluginMethod
+    fun calendarGet(call: PluginCall) {
+        if (getPermissionState("calendar") != PermissionState.GRANTED) return call.resolve(JSObject().put("exists", false).put("permitted", false))
+        val id = call.getLong("eventId") ?: return call.reject("eventId missing")
+        val proj = arrayOf(
+            CalendarContract.Events.TITLE,
+            CalendarContract.Events.DTSTART,
+            CalendarContract.Events.DTEND,
+            CalendarContract.Events.ALL_DAY,
+            CalendarContract.Events.DELETED,
+        )
+        val uri = ContentUris.withAppendedId(CalendarContract.Events.CONTENT_URI, id)
+        var found: JSObject? = null
+        runCatching {
+            context.contentResolver.query(uri, proj, null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    val deleted = c.getInt(4) == 1
+                    found = JSObject()
+                        .put("exists", !deleted)
+                        .put("permitted", true)
+                        .put("title", c.getString(0) ?: "")
+                        .put("begin", c.getLong(1))
+                        .put("end", c.getLong(2))
+                        .put("allDay", c.getInt(3) == 1)
+                }
+            }
+        }
+        call.resolve(found ?: JSObject().put("exists", false).put("permitted", true))
+    }
+
+    @PluginMethod
+    fun scheduleBackgroundSync(call: PluginCall) {
+        val intervalMinutes = call.getInt("intervalMinutes", 30) ?: 30
+        val wifiOnly = call.getBoolean("wifiOnly", false) ?: false
+        SyncScheduler.schedule(context, intervalMinutes, wifiOnly)
+        call.resolve()
     }
 
     // ---------- reminders and digests (A20, A11) ----------

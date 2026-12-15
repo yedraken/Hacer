@@ -9,22 +9,24 @@ export function derivePipeline(t: Task, openIds: Set<string> = new Set(), now = 
   if (t.status === 'done') return 'done';
   if (t.tags.includes('waiting') || (t.blocked_by ?? []).some((id) => openIds.has(id))) return 'blocked';
   const today = ymd(now);
+  if (t.start_date && t.start_date > today) return 'later';
   if (t.due_date && t.due_date <= today) return 'today';
-  if (t.project === 'Inbox' && !t.due_date) return 'inbox';
+  if (t.project === 'Inbox' && !t.due_date && !t.due_week) return 'inbox';
   return 'later';
 }
 
 /** What a hand edit of `pipeline_state` (Obsidian, Zapier) means for Hacer's own fields. */
 export function applyPipeline(t: Task, want: PipelineState, now = new Date()): Partial<Task> {
+  const today = ymd(now);
   switch (want) {
     case 'done':
       return { status: 'done', completed_at: t.completed_at ?? now.toISOString() };
     case 'today':
-      return { status: t.status === 'done' ? 'todo' : t.status, due_date: ymd(now) };
+      return { status: t.status === 'done' ? 'todo' : t.status, due_date: today, due_week: null, ...(t.start_date && t.start_date > today ? { start_date: null } : {}) };
     case 'later':
-      return { status: t.status === 'done' ? 'todo' : t.status, due_date: t.due_date && t.due_date > ymd(now) ? t.due_date : null };
+      return { status: t.status === 'done' ? 'todo' : t.status, due_date: t.due_date && t.due_date > today ? t.due_date : null };
     case 'inbox':
-      return { status: t.status === 'done' ? 'todo' : t.status, due_date: null, project: 'Inbox' };
+      return { status: t.status === 'done' ? 'todo' : t.status, due_date: null, due_week: null, start_date: null, project: 'Inbox' };
     case 'blocked':
       return { tags: [...new Set([...t.tags, 'waiting'])] };
   }

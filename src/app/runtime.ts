@@ -2,7 +2,7 @@
 import { keyVault } from '../ai/keyVault';
 import { platform } from '../adapters/platform';
 import { localDb, migrateLegacyDb } from '../storage/db';
-import { calendarPort } from './calendarSync';
+import { calendarPort, pullCalendarChanges } from './calendarSync';
 import { startScheduler } from './scheduler';
 import { DropboxAdapter } from '../storage/dropbox';
 import { FileSyncAdapter } from '../storage/fileSync';
@@ -12,6 +12,7 @@ import type { StorageAdapter } from '../storage/storageAdapter';
 import { encryption } from '../sync/encryption';
 import { Mirror, type SyncStatus } from '../sync/mirror';
 import { startCalendarFeed } from './calendarFeed';
+import { startConfigSync } from './configSync';
 import { settings, type AppSettings } from './settings';
 import { registerContexts } from '../core';
 import { TaskService } from './taskService';
@@ -94,6 +95,7 @@ async function boot(secondary: boolean): Promise<Runtime> {
   });
   service = new TaskService(localDb, () => settings.get(), () => mirror.markDirty(), !secondary, () => encryption.state === 'unlocked' || encryption.state === 'locked');
   service.calendar = calendarPort;
+  service.fetchAttachment = (p) => mirror.fetchFileNow(p);
   if (secondary) return { service, mirror, cloud };
   // D9: root project folders move under /Projects (also files that arrive from older versions).
   const tidy = async () => {
@@ -113,9 +115,20 @@ async function boot(secondary: boolean): Promise<Runtime> {
   const syncContexts = () => registerContexts(settings.get().contexts);
   syncContexts();
   settings.subscribe(syncContexts);
+  let lastCalPull = 0;
+  const pullCal = () => {
+    if (Date.now() - lastCalPull < 5 * 60_000) return;
+    lastCalPull = Date.now();
+    void service.allTasks().then((list) =>
+      pullCalendarChanges(list, async (path, patch, note) => {
+        await service.update(path, patch, { skipTodayCheck: true, history: { type: 'calendar', note } });
+      }),
+    );
+  };
   const onFocus = () => {
     if (auto()) void mirror.sync();
     void service.retryWaiting();
+    pullCal();
   };
   window.addEventListener('focus', onFocus);
   window.addEventListener('online', onFocus);
@@ -137,6 +150,7 @@ async function boot(secondary: boolean): Promise<Runtime> {
   void mirror.start();
   syncStatus.subscribe((st) => st === 'idle' && void tidy().catch(() => {}));
   const rt = { service, mirror, cloud };
+  startConfigSync(localDb, () => mirror.markDirty());
   startCalendarFeed(rt);
   startScheduler(rt);
   encryption.subscribe((st) => st === 'unlocked' && void mirror.sync()); // resume after unlocking

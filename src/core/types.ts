@@ -1,7 +1,7 @@
 // Task model. A task IS a Markdown file with YAML frontmatter (spec §2).
 
 export const CATEGORIES = ['Work', 'Home', 'Admin', 'Errands', 'Learning'] as const;
-export type Category = (typeof CATEGORIES)[number];
+export type Category = string;
 
 export const MINUTES = [5, 15, 30, 60, 120] as const;
 export type Minutes = (typeof MINUTES)[number];
@@ -24,8 +24,12 @@ export interface TaskMeta {
   due_date: string | null; // YYYY-MM-DD
   assignee: string;
   // ---- schema v3 (optional; absent keys are not written) ----
+  /** Optional defer/start date ("YYYY-MM-DD"): hidden from Today/Inbox until this date. */
+  start_date?: string | null;
+  /** Flexible week target without a specific day ("YYYY-Www", Mon–Sun, e.g. "2026-W51"). */
+  due_week?: string | null;
   energy_level?: Energy | null;
-  /** daily | weekdays | weekly | monthly | weekly:mon,thu | every:3d | every:2w | monthly:15 */
+  /** daily | weekdays | weekly | monthly | weekly:mon,thu | every:3d | every:2w | monthly:15 | after:14d | after:2w | after:1mo */
   recurrence?: string | null;
   /** "16:45" */
   due_time?: string | null;

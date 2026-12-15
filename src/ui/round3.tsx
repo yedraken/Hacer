@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { platform } from '../adapters/platform';
 import { cardStore } from '../app/cards';
+import { showSnackbar } from '../app/events';
 import { downloadExport, eraseEverything, resetDevice, resetSettings } from '../app/reset';
 import { settings } from '../app/settings';
 import {
@@ -199,7 +200,14 @@ export function ChipEditor({ task }: { task: Task }) {
 
 // ---------- S21 rich notes (no HTML is ever run) ----------
 
-function inline(text: string, key: string, onLink: (t: string) => void, images: (ref: string) => string | null, allowWeb: boolean): ReactNode[] {
+function inline(
+  text: string,
+  key: string,
+  onLink: (t: string) => void,
+  images: (ref: string) => string | null,
+  allowWeb: boolean,
+  onPreview: (item: { src: string; name: string; isPdf: boolean }) => void,
+): ReactNode[] {
   const out: ReactNode[] = [];
   const re = /(!\[([^\]]*)\]\(([^)\s]+)\))|(\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|([^\]]+))?\]\])|(\[([^\]]+)\]\(([^)\s]+)\))|(\*\*([^*]+)\*\*)|(\*([^*]+)\*|_([^_]+)_)|(`([^`]+)`)|(https?:\/\/[^\s)]+)/g;
   let last = 0;
@@ -209,7 +217,44 @@ function inline(text: string, key: string, onLink: (t: string) => void, images: 
     const k = `${key}-${i++}`;
     if (m[1]) {
       const src = m[3].startsWith('attachment:') ? images(m[3]) : /^https:/.test(m[3]) && allowWeb ? m[3] : null;
-      out.push(src ? <img key={k} src={src} alt={m[2]} className="my-2 max-h-80 max-w-full rounded-lg border border-rule" /> : <span key={k} className="text-pencil">[image: {m[2] || m[3]}]</span>);
+      const isPdf = !!src && src.startsWith('data:application/pdf');
+      if (src && isPdf) {
+        out.push(
+          <button
+            key={k}
+            type="button"
+            data-testid="pdf-attachment"
+            className="my-1.5 inline-flex min-h-10 items-center gap-1.5 rounded-lg border border-rule bg-card px-3 text-[14px] font-medium text-ink hover:border-ink"
+            onClick={(e) => {
+              e.stopPropagation();
+              onPreview({ src, name: m[2] || 'document.pdf', isPdf: true });
+            }}
+          >
+            📄 {m[2] || 'PDF attachment'} · Preview
+          </button>,
+        );
+      } else if (src) {
+        out.push(
+          <button
+            key={k}
+            type="button"
+            className="my-2 block max-w-full overflow-hidden rounded-lg border border-rule text-left focus:outline-none focus:ring-2 focus:ring-ink"
+            aria-label={`Preview ${m[2] || 'image'}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              onPreview({ src, name: m[2] || 'image', isPdf: false });
+            }}
+          >
+            <img src={src} alt={m[2]} className="max-h-80 max-w-full object-contain" />
+          </button>,
+        );
+      } else {
+        out.push(
+          <span key={k} className="text-pencil">
+            [attachment: {m[2] || m[3]}]
+          </span>,
+        );
+      }
     } else if (m[4]) out.push(<button key={k} type="button" className="font-medium underline decoration-dotted underline-offset-2" onClick={() => onLink(m[5].trim())}>{m[6] ?? m[5]}</button>);
     else if (m[7]) out.push(/^(https?:|mailto:|tel:)/.test(m[9]) ? <a key={k} href={m[9]} target="_blank" rel="noreferrer noopener" className="underline">{m[8]}</a> : <span key={k}>{m[8]}</span>);
     else if (m[10]) out.push(<b key={k}>{m[11]}</b>);
@@ -225,9 +270,17 @@ function inline(text: string, key: string, onLink: (t: string) => void, images: 
 export function Markdown({ text, onLink }: { text: string; onLink: (target: string) => void }) {
   const { rt, s, files } = useApp();
   const [imgs, setImgs] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState<{ src: string; name: string; isPdf: boolean } | null>(null);
   useEffect(() => {
     const refs = [...text.matchAll(/!\[[^\]]*\]\((attachment:[^)\s]+)\)/g)].map((m) => m[1]);
-    void Promise.all(refs.map(async (r) => [r, await rt.service.attachmentUrl(r)] as const)).then((pairs) => setImgs(Object.fromEntries(pairs.filter(([, u]) => u)) as Record<string, string>));
+    if (!refs.length) return;
+    let live = true;
+    void Promise.all(refs.map(async (r) => [r, await rt.service.attachmentUrl(r)] as const)).then(
+      (pairs) => live && setImgs(Object.fromEntries(pairs.filter(([, u]) => u)) as Record<string, string>),
+    );
+    return () => {
+      live = false;
+    };
   }, [text, rt, files]);
   const lines = text.split('\n');
   const blocks: ReactNode[] = [];
@@ -241,7 +294,7 @@ export function Markdown({ text, onLink }: { text: string; onLink: (target: stri
     const h = /^(#{1,3})\s+(.*)$/.exec(l);
     const li = /^\s*[-*]\s+(.*)$/.exec(l);
     const q = /^>\s?(.*)$/.exec(l);
-    const parts = (t: string) => inline(t, k, onLink, (r) => imgs[r] ?? null, s.loadWebImages);
+    const parts = (t: string) => inline(t, k, onLink, (r) => imgs[r] ?? null, s.loadWebImages, setPreview);
     if (li) return void list.push(<li key={k}>{parts(li[1])}</li>);
     flush();
     if (h) blocks.push(<p key={k} className={h[1].length === 1 ? 'mt-2 text-[19px] font-semibold' : 'mt-2 text-[17px] font-semibold'}>{parts(h[2])}</p>);
@@ -250,7 +303,51 @@ export function Markdown({ text, onLink }: { text: string; onLink: (target: stri
     else blocks.push(<div key={k} className="h-2" />);
   });
   flush();
-  return <div className="flex flex-col gap-0.5 text-[15px] leading-relaxed text-ink" data-testid="markdown">{blocks}</div>;
+  return (
+    <>
+      <div className="flex flex-col gap-0.5 text-[15px] leading-relaxed text-ink" data-testid="markdown">
+        {blocks}
+      </div>
+      {preview && (
+        <div
+          className="fixed inset-0 z-50 flex flex-col bg-black/80 p-3 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+          aria-label={preview.name}
+          data-testid="attachment-preview"
+          onClick={() => setPreview(null)}
+        >
+          <div className="mb-2 flex items-center justify-between gap-2 text-white" onClick={(e) => e.stopPropagation()}>
+            <span className="truncate text-[15px] font-medium">{preview.name}</span>
+            <span className="flex shrink-0 items-center gap-2">
+              <a
+                href={preview.src}
+                download={preview.name}
+                className="min-h-10 rounded-full bg-white/15 px-3 py-2 text-[14px] text-white hover:bg-white/25"
+              >
+                Download
+              </a>
+              <button
+                type="button"
+                aria-label="Close preview"
+                className="min-h-10 rounded-full bg-white/15 px-3 text-[14px] text-white hover:bg-white/25"
+                onClick={() => setPreview(null)}
+              >
+                Close
+              </button>
+            </span>
+          </div>
+          <div className="flex min-h-0 flex-1 items-center justify-center" onClick={(e) => e.stopPropagation()}>
+            {preview.isPdf ? (
+              <iframe title={preview.name} src={preview.src} className="h-full w-full max-w-4xl rounded-lg bg-white" />
+            ) : (
+              <img src={preview.src} alt={preview.name} className="max-h-full max-w-full rounded-lg object-contain shadow-2xl" />
+            )}
+          </div>
+        </div>
+      )}
+    </>
+  );
 }
 
 // ---------- S22 snooze ----------
@@ -874,9 +971,39 @@ function QuickDo({ id, title, onDone }: { id: string; title: string; onDone: () 
 // ---------- settings ----------
 
 export function Round3Settings() {
-  const { s, rt } = useApp();
+  const { s, rt, files } = useApp();
   const statuses = useStatuses();
   const [newStatus, setNewStatus] = useState('');
+  const [archiveOpen, setArchiveOpen] = useState(false);
+  const [archiveQ, setArchiveQ] = useState('');
+  const [archiveShown, setArchiveShown] = useState(60);
+  const [archiving, setArchiving] = useState(false);
+  const archived = useMemo(() => {
+    const raw = files.filter((f) => !f.deleted && f.path.toLowerCase().startsWith('/_archive/') && f.path.toLowerCase().endsWith('.md'));
+    return raw.sort((a, b) => b.mtime - a.mtime);
+  }, [files]);
+
+  const filteredArchive = useMemo(() => {
+    const q = archiveQ.trim().toLowerCase();
+    if (!q) return archived;
+    return archived.filter((f) => f.path.toLowerCase().includes(q) || f.content.toLowerCase().includes(q));
+  }, [archived, archiveQ]);
+
+  const runArchiveNow = async () => {
+    if (archiving) return;
+    setArchiving(true);
+    try {
+      const days = s.archiveDoneDays || 30;
+      const moved = await rt.service.autoArchive(days);
+      showSnackbar({
+        key: 'archive-now',
+        message: moved ? `Archived ${moved} completed task${moved === 1 ? '' : 's'}` : `No completed tasks older than ${days} days`,
+      });
+    } finally {
+      setArchiving(false);
+    }
+  };
+
   return (
     <>
       <div className={section}>
@@ -895,17 +1022,76 @@ export function Round3Settings() {
             </button>
           ))}
         </div>
-        <label className={note}>
-          Move done tasks to the archive after
-          <select className={`${input} mt-1 w-auto`} value={s.archiveDoneDays} onChange={(e) => void settings.update({ archiveDoneDays: Number(e.target.value) as 0 | 7 | 30 })}>
-            <option value={7}>7 days</option>
-            <option value={30}>30 days</option>
-            <option value={0}>Never</option>
-          </select>
-        </label>
+        <div className="flex flex-wrap items-end gap-2">
+          <label className={note}>
+            Move done tasks to the archive after
+            <select className={`${input} mt-1 w-auto`} value={s.archiveDoneDays} onChange={(e) => void settings.update({ archiveDoneDays: Number(e.target.value) as 0 | 7 | 30 | 90 })}>
+              <option value={7}>7 days</option>
+              <option value={30}>30 days</option>
+              <option value={90}>90 days</option>
+              <option value={0}>Never</option>
+            </select>
+          </label>
+          <button type="button" disabled={archiving} className={ghost} onClick={() => void runArchiveNow()}>
+            {archiving ? 'Archiving…' : 'Archive now'}
+          </button>
+          <button type="button" data-testid="browse-archive" className={ghost} onClick={() => setArchiveOpen(true)}>
+            Browse archive ({archived.length})
+          </button>
+        </div>
         <Toggle on={s.quickDo} onChange={(v) => void settings.update({ quickDo: v })} label="2-minute rule" hint="For the quickest things you type (send, reply, pay…), offer to do it right now." />
         <Toggle on={s.tshirtSizes} onChange={(v) => void settings.update({ tshirtSizes: v })} label="Show sizes (XS–XL) next to minutes" />
       </div>
+      {archiveOpen && (
+        <Sheet title={`Archive · ${archived.length}`} onClose={() => setArchiveOpen(false)} testId="archive-sheet">
+          <div className="flex flex-col gap-3">
+            <input
+              type="search"
+              className={input}
+              placeholder="Search archived tasks…"
+              value={archiveQ}
+              onChange={(e) => {
+                setArchiveQ(e.target.value);
+                setArchiveShown(60);
+              }}
+              aria-label="Search archive"
+            />
+            {filteredArchive.length === 0 ? (
+              <p className={note}>{archived.length ? 'Nothing matches your search.' : 'No archived tasks yet.'}</p>
+            ) : (
+              <ul className="flex flex-col divide-y divide-rule">
+                {filteredArchive.slice(0, archiveShown).map((f) => {
+                  const title = /^title:\s*"?([^"\n]+)"?/m.exec(f.content)?.[1] ?? f.path.split('/').pop()!.replace(/\.md$/i, '');
+                  const rel = f.path.replace(/^\/_Archive\//i, '').replace(/\/[^/]+$/, '');
+                  return (
+                    <li key={f.path} className="flex min-h-12 items-center justify-between gap-2 py-1.5">
+                      <div className="min-w-0 flex-1">
+                        <p className="truncate text-[15px] text-ink">{title}</p>
+                        <p className="truncate text-[12px] text-pencil">{rel}</p>
+                      </div>
+                      <button
+                        type="button"
+                        className="min-h-10 shrink-0 rounded-full border border-rule px-3 text-[13px] font-medium text-ink hover:border-ink"
+                        onClick={async () => {
+                          const dest = await rt.service.restoreArchived(f.path);
+                          if (dest) showSnackbar({ key: `unarch-${f.path}`, message: `Restored “${title}”` });
+                        }}
+                      >
+                        Restore
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {filteredArchive.length > archiveShown && (
+              <button type="button" className={ghost} onClick={() => setArchiveShown((n) => n + 60)}>
+                Show more ({filteredArchive.length - archiveShown} remaining)
+              </button>
+            )}
+          </div>
+        </Sheet>
+      )}
       <div className={section}>
         <h3 className={h3}>Statuses</h3>
         <p className={note}>Hold a task’s checkbox (or right-click it) to pick one. Synced to your other devices.</p>

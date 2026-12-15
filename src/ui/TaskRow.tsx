@@ -1,7 +1,7 @@
 // One ruled line: checkbox · title + details · minutes. Swipe right = done; swipe left reveals
 // Today / Tomorrow / Someday / Delete; a long swipe left = Delegate (A16). Dragging uses the grip only (A23).
 import { useRef, useState, type HTMLAttributes } from 'react';
-import { SIZE_LABEL, agoLabel, createdAt, describeReminder, isDeepWork, isEvent, isQuickWin, isStarred, optimalTime, subtaskProgress, type DecayStage, type Task } from '../core';
+import { SIZE_LABEL, agoLabel, createdAt, describeReminder, isDeepWork, isDeferred, isEvent, isQuickWin, isStarred, optimalTime, subtaskProgress, weekLabel, type DecayStage, type Task } from '../core';
 import { ChipRow, StatusBadge } from './round3';
 import { Checkbox } from './Checkbox';
 import { AlarmClock, ArrowDown, ArrowUp, Bell, CalendarDays, ChevronDown, ChevronRight, GripVertical, ICON, Link2, Lock, Plus, Repeat, Star } from './icons';
@@ -60,6 +60,9 @@ interface Props extends RowActions {
   dragHandle?: HTMLAttributes<HTMLElement> | null;
   sizes?: boolean;
   waitsFor?: string | null;
+  /** Multi-select mode: tapping row or checkbox toggles selection instead of opening. */
+  selectMode?: boolean;
+  onToggleSelect?: (shiftKey: boolean) => void;
 }
 
 export function TaskRow(p: Props) {
@@ -74,7 +77,7 @@ export function TaskRow(p: Props) {
   const drag = useRef<{ x: number; y: number; active: boolean } | null>(null);
   const holdT = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tod = optimalTime(task);
-  const due = dueLabel(task.due_date);
+  const due = dueLabel(task.due_date) ?? weekLabel(task.due_week);
   const created = showCreated ? createdAt(task.id) : null;
   const prog = subtaskProgress(task);
   const remainingSteps = prog.total - prog.done;
@@ -166,7 +169,23 @@ export function TaskRow(p: Props) {
           }}
         >
           {order && <span className="w-5 shrink-0 text-right text-[14px] tabular-nums text-pencil">{order.n}.</span>}
-          {locked ? (
+          {p.selectMode ? (
+            <button
+              type="button"
+              role="checkbox"
+              aria-checked={!!selected}
+              aria-label={`Select ${task.title}`}
+              className="grid size-12 shrink-0 place-items-center"
+              onClick={(e) => {
+                e.stopPropagation();
+                p.onToggleSelect?.(e.shiftKey);
+              }}
+            >
+              <span className={`grid size-5 place-items-center rounded-full border-2 text-[12px] font-bold transition-colors ${selected ? 'border-ink bg-ink text-paper' : 'border-pencil bg-paper'}`}>
+                {selected ? '✓' : ''}
+              </span>
+            </button>
+          ) : locked ? (
             <span className="grid size-12 shrink-0 place-items-center text-pencil" title="Waits for the step before it" aria-label="Locked: do the step before first">
               <Lock {...ICON} size={16} />
             </span>
@@ -201,7 +220,16 @@ export function TaskRow(p: Props) {
               )}
             </span>
           )}
-          <button type="button" className="flex min-h-14 min-w-0 flex-1 flex-col justify-center gap-0.5 text-left" onClick={(e) => (e.stopPropagation(), open ? setOpen(false) : p.onOpen())}>
+          <button
+            type="button"
+            className="flex min-h-14 min-w-0 flex-1 flex-col justify-center gap-0.5 text-left"
+            onClick={(e) => {
+              e.stopPropagation();
+              if (p.selectMode || (e.shiftKey && p.onToggleSelect)) return p.onToggleSelect?.(e.shiftKey);
+              if (open) setOpen(false);
+              else p.onOpen();
+            }}
+          >
             <span className={`flex items-center gap-1.5 truncate text-[16px] leading-snug ${deep || locked || decay >= 7 || task.status === 'done' ? 'text-pencil' : 'text-ink'} ${striking ? 'strike' : task.status === 'done' ? 'line-through decoration-2' : ''}`}>
               {isStarred(task) && <Star {...ICON} size={14} className="shrink-0 fill-current text-ink" aria-label="Important" />}
               <span className="truncate">{task.title}</span>
@@ -209,6 +237,11 @@ export function TaskRow(p: Props) {
             </span>
             <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] leading-tight text-pencil">
               {task.project !== 'Inbox' && <span className="truncate">{task.project}</span>}
+              {isDeferred(task) && task.start_date && (
+                <span className="rounded bg-paper-2 px-1 text-[11px] font-medium text-ink-soft">
+                  starts {dueLabel(task.start_date)?.text ?? task.start_date}
+                </span>
+              )}
               {due && (
                 <span className={due.overdue ? 'font-medium text-pen-red' : ''}>
                   {task.project !== 'Inbox' ? '· ' : ''}

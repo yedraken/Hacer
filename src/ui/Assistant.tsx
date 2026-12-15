@@ -121,7 +121,7 @@ function Chat() {
       )}
       {!chat.length && ready && (
         <p className={note}>
-          Ask about your tasks (“what’s left for today?”), or tell it what to change (“move the dentist to Friday and add a reminder”, “remind me every Monday at 9 to put the bins out”, “turn on dark mode”). It sees your open tasks and settings, never your private notes or AI keys. Changes come with an Undo; removing a key waits for your tap.
+          Ask about your tasks (“what’s left for today?”), or tell it what to change (“add weekly shop sometime this week every week”, “create a @shopping list”, “remove @shopping”, “remind me every Monday at 9 to put the bins out”, “turn on dark mode”). It sees your open tasks and settings, never your private notes or AI keys. Changes come with an Undo; removing a key waits for your tap.
         </p>
       )}
       <div className="flex flex-col gap-3">

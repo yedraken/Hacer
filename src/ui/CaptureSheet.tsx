@@ -2,7 +2,7 @@
 // The live preview shows what was understood, including guesses ("tomorrow (from ‘tmmr’)").
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { platform } from '../adapters/platform';
-import { describeRec, guessLabel, normalizeSpoken, parseQuickAdd } from '../core';
+import { describeRec, guessLabel, normalizeSpoken, parseQuickAdd, weekLabel } from '../core';
 import { useApp } from './ctx';
 import { Mic, Plus, ICON } from './icons';
 import { chip } from './kit';
@@ -31,6 +31,7 @@ export function Preview({ text, pick, onPick }: { text: string; pick?: string | 
   ) : null;
   const bits: string[] = [];
   if (p.due_date) bits.push(`${dueLabel(p.due_date)?.text}${p.time ? ` ${p.approxTime ? 'about ' : ''}${p.time}` : ''}`);
+  else if (p.due_week) bits.push(weekLabel(p.due_week)?.text ?? p.due_week);
   else if (p.time) bits.push(`today ${p.time}`);
   if (p.duration) bits.push(`${p.duration} min`);
   else if (p.minutes) bits.push(`${p.minutes}m`);
@@ -205,6 +206,9 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
           )}
           <button type="button" className={chip(false)} onClick={() => add('tomorrow')}>
             Tomorrow
+          </button>
+          <button type="button" className={chip(false)} onClick={() => add('this week')}>
+            This week
           </button>
           <button type="button" className={chip(false)} onClick={() => add('remind me')}>
             Remind me

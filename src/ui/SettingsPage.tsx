@@ -2,11 +2,13 @@
 // On desktop the groups are a sidebar with the page beside it.
 import { useState } from 'react';
 import { platform } from '../adapters/platform';
+import { showSnackbar } from '../app/events';
 import type { Runtime } from '../app/runtime';
 import { settings, type Digest, type SortingMode } from '../app/settings';
+import { CATEGORIES, contextKey, contextsInUse } from '../core';
 import { useApp } from './ctx';
-import { ChevronRight, ICON, Search } from './icons';
-import { Segmented, Sheet, Toggle, btn, ghost, input, note, section } from './kit';
+import { ChevronRight, ICON, Search, X } from './icons';
+import { Segmented, Sheet, Toggle, btn, chip, ghost, input, note, section } from './kit';
 import { useMediaQuery, useSettings } from './hooks';
 import { HabitsSettings, ResetSection, Round3Settings } from './round3';
 import { AssistantSettings } from './Assistant';
@@ -139,17 +141,88 @@ function RemindersSection() {
 }
 
 function ContextsSection() {
+  const { rt, tasks } = useApp();
   const s = useSettings();
   const [ssid, setSsid] = useState<string | null>(null);
+  const [newCtx, setNewCtx] = useState('');
+  const [newCat, setNewCat] = useState('');
+  const categories = s.categories?.length ? s.categories : [...CATEGORIES];
+  const savedKeys = new Set(s.contexts.map((c) => contextKey(c.name)));
+  const adHoc = contextsInUse(tasks).filter((u) => !savedKeys.has(u.name));
+
+  const removeContext = async (name: string) => {
+    const cur = settings.get();
+    const key = contextKey(name);
+    const prev = { contexts: cur.contexts, activeContext: cur.activeContext, contextUntil: cur.contextUntil, wifiContexts: cur.wifiContexts };
+    const nextContexts = cur.contexts.filter((c) => contextKey(c.name) !== key);
+    const clearActive = cur.activeContext !== null && contextKey(cur.activeContext) === key;
+    const nextWifi = Object.fromEntries(Object.entries(cur.wifiContexts).filter(([, v]) => contextKey(v) !== key));
+    await settings.update({
+      contexts: nextContexts,
+      ...(clearActive ? { activeContext: null, contextUntil: null } : {}),
+      wifiContexts: nextWifi,
+    });
+    const stripped = await rt.service.stripContextTag(name);
+    showSnackbar({
+      key: `rm-ctx-${key}`,
+      message: stripped.count ? `Removed @${key} from ${stripped.count} task${stripped.count === 1 ? '' : 's'}` : `Removed @${key}`,
+      action: {
+        label: 'Undo',
+        run: async () => {
+          await settings.update(prev);
+          for (const r of stripped.restore) await rt.service.writeRaw(r.path, r.content);
+        },
+      },
+    });
+  };
+
+  const addContext = () => {
+    const n = newCtx.trim().replace(/^@+/, '').replace(/\s+/g, ' ').slice(0, 40);
+    if (!n || !contextKey(n)) return;
+    if (!s.contexts.some((c) => contextKey(c.name) === contextKey(n))) {
+      void settings.update({ contexts: [...s.contexts, { name: n, kind: 'list', mutedProjects: [], mutedTags: [] }] });
+    }
+    setNewCtx('');
+  };
+
+  const addCategory = () => {
+    const n = newCat.trim().replace(/\s+/g, ' ').slice(0, 40);
+    if (!n) return;
+    if (!categories.some((c) => c.toLowerCase() === n.toLowerCase())) {
+      void settings.update({ categories: [...categories, n] });
+    }
+    setNewCat('');
+  };
+
+  const removeCategory = async (name: string) => {
+    if (categories.length <= 1) return;
+    const prev = categories;
+    const next = categories.filter((c) => c.toLowerCase() !== name.toLowerCase());
+    const fallback = next.find((c) => c === 'Admin') ?? next[0];
+    await settings.update({ categories: next });
+    const reassigned = await rt.service.reassignCategory(name, fallback);
+    showSnackbar({
+      key: `rm-cat-${name.toLowerCase()}`,
+      message: reassigned.count ? `Removed “${name}” (${reassigned.count} task${reassigned.count === 1 ? '' : 's'} moved to ${fallback})` : `Removed “${name}”`,
+      action: {
+        label: 'Undo',
+        run: async () => {
+          await settings.update({ categories: prev });
+          for (const r of reassigned.restore) await rt.service.writeRaw(r.path, r.content);
+        },
+      },
+    });
+  };
+
   return (
     <div className={section}>
-      <h3 className={h3}>Contexts</h3>
-      <p className={note}>Tap one on Today to see only what fits. Tag tasks by writing “@name” (at the end of a task, it makes a new list). A place shows its own tasks plus ones you can do anywhere; a list shows only its own. Hidden tasks are always one tap away.</p>
+      <h3 className={h3}>Contexts (@lists)</h3>
+      <p className={note}>Tap one on Today to see only what fits. Tag tasks by writing “@name” (at the end of a task, it makes a new list). Removing a context also clears its @tag from open tasks (with Undo).</p>
       {s.contexts.map((c, i) => (
         <div key={i} className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3">
           <div className="flex gap-2">
             <input className={input} aria-label="Context name" value={c.name} onChange={(e) => void settings.update({ contexts: s.contexts.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)) })} />
-            <button type="button" aria-label={`Remove ${c.name}`} className={`${ghost} shrink-0`} onClick={() => void settings.update({ contexts: s.contexts.filter((_, j) => j !== i), ...(s.activeContext === c.name ? { activeContext: null } : {}) })}>
+            <button type="button" aria-label={`Remove ${c.name}`} className={`${ghost} shrink-0 text-pen-red`} onClick={() => void removeContext(c.name)}>
               Remove
             </button>
           </div>
@@ -172,9 +245,66 @@ function ContextsSection() {
           </label>
         </div>
       ))}
-      <button type="button" className={`${ghost} self-start`} onClick={() => void settings.update({ contexts: [...s.contexts, { name: 'New context', mutedProjects: [], mutedTags: [] }] })}>
-        Add a context
-      </button>
+      <form
+        className="flex flex-wrap gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          addContext();
+        }}
+      >
+        <input className={`${input} min-w-40 flex-1`} aria-label="New context name" placeholder="New @list or place (e.g. Shopping)" value={newCtx} onChange={(e) => setNewCtx(e.target.value)} />
+        <button type="submit" className={btn} disabled={!newCtx.trim()}>
+          Add context
+        </button>
+      </form>
+      {adHoc.length > 0 && (
+        <div className="flex flex-col gap-2 rounded-lg border border-dashed border-rule bg-card/60 p-3" data-testid="adhoc-contexts">
+          <p className="text-[13px] font-semibold uppercase tracking-wide text-pencil">Other @lists on open tasks</p>
+          {adHoc.map((u) => (
+            <div key={u.tag} className="flex min-h-11 items-center gap-2">
+              <span className="min-w-0 flex-1 truncate text-[15px] text-ink">
+                {u.tag} <span className="text-[13px] text-pencil">· {u.count} open</span>
+              </span>
+              <button
+                type="button"
+                className={chip(false)}
+                onClick={() => void settings.update({ contexts: [...s.contexts, { name: u.name[0].toUpperCase() + u.name.slice(1), kind: 'list', mutedProjects: [], mutedTags: [] }] })}
+              >
+                Save
+              </button>
+              <button type="button" aria-label={`Remove ${u.tag}`} className={`${ghost} min-h-10 shrink-0 text-[14px] text-pen-red`} onClick={() => void removeContext(u.name)}>
+                Remove
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
+      <h3 className={`${h3} mt-2`}>Categories</h3>
+      <p className={note}>Used to group tasks in task details and boards. The AI assistant can add or remove these too.</p>
+      <div className="flex flex-wrap gap-1.5" data-testid="category-list">
+        {categories.map((cat) => (
+          <span key={cat} className="inline-flex min-h-10 items-center gap-1 rounded-full border border-rule bg-card pl-3 pr-1 text-[14px] text-ink">
+            <span>{cat}</span>
+            {categories.length > 1 && (
+              <button type="button" aria-label={`Remove category ${cat}`} className="grid size-8 place-items-center rounded-full text-pen-red hover:bg-paper-2" onClick={() => void removeCategory(cat)}>
+                <X {...ICON} size={14} />
+              </button>
+            )}
+          </span>
+        ))}
+      </div>
+      <form
+        className="flex flex-wrap gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          addCategory();
+        }}
+      >
+        <input className={`${input} min-w-40 flex-1`} aria-label="New category name" placeholder="New category (e.g. Shopping, Health)" value={newCat} onChange={(e) => setNewCat(e.target.value)} />
+        <button type="submit" className={btn} disabled={!newCat.trim()}>
+          Add category
+        </button>
+      </form>
       {platform === 'capacitor' && (
         <>
           <p className={note}>Switch automatically on a Wi-Fi network (needs location permission while the app is open).</p>
@@ -203,11 +333,11 @@ function ContextsSection() {
       <h3 className={`${h3} mt-2`}>Energy</h3>
       <p className={note}>In your slump hours, low-energy and quick tasks come first and hard ones wait for the morning.</p>
       {(['peak', 'slump'] as const).map((k) => (
-        <div key={k} className="flex items-center gap-2">
+        <div key={k} className="flex flex-wrap items-center gap-2">
           <span className="w-16 text-[15px] capitalize">{k}</span>
-          <input type="time" aria-label={`${k} from`} className={`${input} w-auto`} value={s.energyHours[k][0]} onChange={(e) => void settings.update({ energyHours: { ...s.energyHours, [k]: [e.target.value, s.energyHours[k][1]] } })} />
+          <input type="time" aria-label={`${k} from`} className={`${input} w-auto min-w-0`} value={s.energyHours[k][0]} onChange={(e) => void settings.update({ energyHours: { ...s.energyHours, [k]: [e.target.value, s.energyHours[k][1]] } })} />
           –
-          <input type="time" aria-label={`${k} until`} className={`${input} w-auto`} value={s.energyHours[k][1]} onChange={(e) => void settings.update({ energyHours: { ...s.energyHours, [k]: [s.energyHours[k][0], e.target.value] } })} />
+          <input type="time" aria-label={`${k} until`} className={`${input} w-auto min-w-0`} value={s.energyHours[k][1]} onChange={(e) => void settings.update({ energyHours: { ...s.energyHours, [k]: [s.energyHours[k][0], e.target.value] } })} />
         </div>
       ))}
       <h3 className={`${h3} mt-2`}>Zen mode</h3>
@@ -277,7 +407,7 @@ const GROUPS: Group[] = [
   { id: 'flow', title: 'Rollover, statuses & privacy', words: 'rollover overdue snowball clean slate morning archive status wheel privacy strict images 2-minute sizes xs', render: () => <Round3Settings /> },
   { id: 'assistant', title: 'Assistant & private notes', words: 'assistant chat ai deepseek voice notes transcript sort private notes scratchpad password fingerprint hello', render: () => <AssistantSettings /> },
   { id: 'reminders', title: 'Reminders', words: 'reminder buzz alarm notification vibrate lock screen', render: () => <RemindersSection /> },
-  { id: 'contexts', title: 'Contexts, energy & Zen', words: 'context @ list lists place category categories home work wifi energy peak slump zen mute', render: () => <ContextsSection /> },
+  { id: 'contexts', title: 'Categories, contexts & Zen', words: 'context @ list lists place category categories home work wifi energy peak slump zen mute', render: () => <ContextsSection /> },
   { id: 'voice', title: 'Voice', words: 'voice mic catchphrase wake speech', render: () => <VoiceSection /> },
   { id: 'sync', title: 'Sync & encryption', words: 'sync dropbox google drive github backup file folder log logger encryption passphrase cloud', render: (rt) => <SyncSection rt={rt} /> },
   { id: 'device', title: platform === 'capacitor' ? 'Android extras' : platform === 'tauri' ? 'Windows' : 'Apps', words: 'android widget notification windows hotkey tray autostart', render: () => <PlatformSection /> },

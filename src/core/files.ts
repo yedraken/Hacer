@@ -18,7 +18,7 @@ const MIN_TIME = Date.UTC(2020, 0, 1);
 
 /** Creation time from an id made by newId(); null for ids from elsewhere. */
 export function createdAt(id: string, now: number = Date.now()): Date | null {
-  const m = /^([0-9a-z]{9})[0-9a-f]{6}(?:-\d{8})?$/.exec(id);
+  const m = /^([0-9a-z]{9})[0-9a-f]{6}(?:-(?:\d{8}|\d{4}W\d{2}))?$/.exec(id);
   if (!m) return null;
   const ms = parseInt(m[1], 36);
   return ms >= MIN_TIME && ms <= now + 86_400_000 ? new Date(ms) : null;

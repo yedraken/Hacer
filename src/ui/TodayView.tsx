@@ -4,13 +4,14 @@
 import { useEffect, useMemo, useState } from 'react';
 import { externalBusy, readBusy } from '../app/calendarSync';
 import { composeDigest } from '../app/digest';
+import { showSnackbar } from '../app/events';
 import { settings } from '../app/settings';
-import { contextKey, contextsInUse, fitsWindow, freeWindow, isMuted, isPlaceContext, planToday, routeByEnergy, todayStr, type CalendarBusy, type Task } from '../core';
+import { contextKey, contextsInUse, fitsWindow, freeWindow, isMuted, isPlaceContext, matchSavedView, planToday, routeByEnergy, thisWeekTasks, todayStr, type CalendarBusy, type SavedView, type Task } from '../core';
 import { Cards } from './Cards';
 import { useApp } from './ctx';
 import { FocusTimer } from './FocusMode';
-import { Target, ICON, Sun } from './icons';
-import { Empty, SectionTitle, chip } from './kit';
+import { Target, ICON, Sun, X } from './icons';
+import { Empty, SectionTitle, Sheet, chip, input } from './kit';
 import { TaskList } from './TaskList';
 import { useMediaQuery, useSettings } from './hooks';
 import { dueLabel } from './TaskRow';
@@ -39,41 +40,133 @@ export function activeContext() {
   const s = settings.get();
   if (!s.activeContext || (s.contextUntil && s.contextUntil < Date.now())) return null;
   // A context from Settings, or any @list in use (e.g. @kate).
-  return s.contexts.find((c) => c.name.toLowerCase() === s.activeContext!.toLowerCase()) ?? { name: s.activeContext, mutedProjects: [], mutedTags: [] };
+  return s.contexts.find((c) => contextKey(c.name) === contextKey(s.activeContext!)) ?? { name: s.activeContext, mutedProjects: [], mutedTags: [] };
 }
 
 /** Hidden while a context is on: muted by its rules, or not in that @list. */
 export const outOfContext = (t: Task, ctx: ReturnType<typeof activeContext>) => isMuted(t, ctx);
 
-/** Chips: your contexts, then other @lists in use; tap to filter, + to add. */
+/** Chips: your contexts, then other @lists in use; tap to filter, + to add, Edit to remove any. */
 export function ContextChips() {
-  const { tasks } = useApp();
+  const { rt, tasks } = useApp();
   const s = useSettings();
   const ctx = activeContext();
+  const [adding, setAdding] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [editing, setEditing] = useState(false);
   const used = contextsInUse(tasks);
   const names = [...s.contexts.map((c) => c.name)];
-  for (const u of used) if (!names.some((n) => contextKey(n) === u.name) && names.length < 10) names.push(u.name);
+  for (const u of used) if (!names.some((n) => contextKey(n) === u.name) && names.length < 12) names.push(u.name);
   const count = (n: string) => used.find((u) => u.name === contextKey(n))?.count ?? 0;
   const pick = (n: string) => void settings.update({ activeContext: ctx && contextKey(ctx.name) === contextKey(n) ? null : n, contextUntil: ctx && contextKey(ctx.name) === contextKey(n) ? null : Date.now() + 4 * 3_600_000 });
+
+  const addContext = () => {
+    const n = draft.trim().replace(/^@+/, '').replace(/\s+/g, ' ').slice(0, 40);
+    if (!n || !contextKey(n)) return;
+    if (!s.contexts.some((c) => contextKey(c.name) === contextKey(n))) {
+      void settings.update({ contexts: [...s.contexts, { name: n, kind: 'list', mutedProjects: [], mutedTags: [] }] });
+    }
+    setDraft('');
+    setAdding(false);
+  };
+
+  const removeContext = async (name: string) => {
+    const cur = settings.get();
+    const key = contextKey(name);
+    const prev = { contexts: cur.contexts, activeContext: cur.activeContext, contextUntil: cur.contextUntil, wifiContexts: cur.wifiContexts };
+    const nextContexts = cur.contexts.filter((c) => contextKey(c.name) !== key);
+    const clearActive = cur.activeContext !== null && contextKey(cur.activeContext) === key;
+    const nextWifi = Object.fromEntries(Object.entries(cur.wifiContexts).filter(([, v]) => contextKey(v) !== key));
+    await settings.update({
+      contexts: nextContexts,
+      ...(clearActive ? { activeContext: null, contextUntil: null } : {}),
+      wifiContexts: nextWifi,
+    });
+    const stripped = await rt.service.stripContextTag(name);
+    showSnackbar({
+      key: `rm-ctx-${key}`,
+      message: stripped.count ? `Removed @${key} from ${stripped.count} task${stripped.count === 1 ? '' : 's'}` : `Removed @${key}`,
+      action: {
+        label: 'Undo',
+        run: async () => {
+          await settings.update(prev);
+          for (const r of stripped.restore) await rt.service.writeRaw(r.path, r.content);
+        },
+      },
+    });
+  };
+
   return (
-    <div className="mb-2 flex flex-wrap items-center gap-1" data-testid="context-chips" role="toolbar" aria-label="Filter by context">
-      {names.map((n) => (
-        <button key={n} type="button" aria-pressed={!!ctx && contextKey(ctx.name) === contextKey(n)} className={chip(!!ctx && contextKey(ctx.name) === contextKey(n))} onClick={() => pick(n)} title={isPlaceContext(n) ? `@${contextKey(n)} tasks, plus tasks you can do anywhere` : `Only @${contextKey(n)} tasks`}>
-          @{n}
-          {count(n) > 0 && <span className="ml-1 text-[12px] opacity-70">{count(n)}</span>}
-        </button>
-      ))}
-      <button
-        type="button"
-        aria-label="Add a context"
-        className="min-h-10 rounded-full px-3 text-[14px] text-pencil hover:bg-paper-2"
-        onClick={() => {
-          const n = prompt('New context (a place or a list), e.g. Garden, Errands, Calls')?.trim().replace(/^@/, '');
-          if (n && !s.contexts.some((c) => contextKey(c.name) === contextKey(n))) void settings.update({ contexts: [...s.contexts, { name: n, mutedProjects: [], mutedTags: [] }] });
-        }}
-      >
-        +
-      </button>
+    <div className="mb-2 flex flex-col gap-1.5" data-testid="context-chips">
+      <div className="flex flex-wrap items-center gap-1" role="toolbar" aria-label="Filter by context">
+        {names.map((n) => {
+          const active = !!ctx && contextKey(ctx.name) === contextKey(n);
+          return editing ? (
+            <span key={n} className="inline-flex min-h-10 items-center overflow-hidden rounded-full border border-rule bg-card pl-3 pr-1 text-[14px] text-ink">
+              <span>@{n}</span>
+              {count(n) > 0 && <span className="ml-1 text-[12px] text-pencil">{count(n)}</span>}
+              <button
+                type="button"
+                aria-label={`Remove @${n}`}
+                className="ml-1 grid size-9 place-items-center rounded-full text-pen-red hover:bg-paper-2"
+                onClick={() => void removeContext(n)}
+              >
+                <X {...ICON} size={15} />
+              </button>
+            </span>
+          ) : (
+            <button key={n} type="button" aria-pressed={active} className={chip(active)} onClick={() => pick(n)} title={isPlaceContext(n) ? `@${contextKey(n)} tasks, plus tasks you can do anywhere` : `Only @${contextKey(n)} tasks`}>
+              @{n}
+              {count(n) > 0 && <span className="ml-1 text-[12px] opacity-70">{count(n)}</span>}
+            </button>
+          );
+        })}
+        {!adding && !editing && (
+          <button
+            type="button"
+            aria-label="Add a context"
+            className="min-h-10 rounded-full px-3 text-[14px] text-pencil hover:bg-paper-2"
+            onClick={() => setAdding(true)}
+          >
+            +
+          </button>
+        )}
+        {names.length > 0 && !adding && (
+          <button
+            type="button"
+            aria-label={editing ? 'Done editing contexts' : 'Edit contexts'}
+            className="min-h-10 rounded-full px-2.5 text-[13px] text-pencil hover:bg-paper-2 hover:text-ink"
+            onClick={() => setEditing((v) => !v)}
+          >
+            {editing ? 'Done' : 'Edit'}
+          </button>
+        )}
+      </div>
+      {adding && (
+        <form
+          className="flex flex-wrap items-center gap-1.5"
+          onSubmit={(e) => {
+            e.preventDefault();
+            addContext();
+          }}
+        >
+          <input
+            className={`${input} min-h-10 w-44 flex-1 text-[15px] sm:flex-none`}
+            aria-label="New context name"
+            placeholder="e.g. Shopping, Calls"
+            enterKeyHint="done"
+            value={draft}
+            onChange={(e) => setDraft(e.target.value)}
+            autoFocus
+          />
+          <button type="submit" className="min-h-10 rounded-lg bg-ink px-3 text-[14px] font-medium text-paper disabled:opacity-40" disabled={!draft.trim()}>
+            Add
+          </button>
+          <button type="button" className="min-h-10 rounded-lg px-2.5 text-[14px] text-pencil hover:bg-paper-2" onClick={() => (setAdding(false), setDraft(''))}>
+            Cancel
+          </button>
+        </form>
+      )}
     </div>
   );
 }
@@ -84,6 +177,9 @@ export function TodayView() {
   const [skipped, setSkipped] = useState<Set<string>>(new Set());
   const [showMuted, setShowMuted] = useState(false);
   const [showSaved, setShowSaved] = useState(false);
+  const [selectToday, setSelectToday] = useState(false);
+  const [selectWeek, setSelectWeek] = useState(false);
+  const [activeView, setActiveView] = useState<SavedView | null>(null);
   const [focus, setFocus] = useState<Task | null>(null);
   const [now, setNow] = useState(new Date());
   useEffect(() => {
@@ -96,8 +192,10 @@ export function TodayView() {
   const ctx = activeContext();
   const win = freeWindow(busy, now);
   const pool = [...plan.due, ...plan.suggested];
-  const muted = pool.filter((t) => outOfContext(t, ctx));
+  const weekAll = useMemo(() => thisWeekTasks(tasks, now, locked), [tasks, now, locked]);
+  const muted = [...pool, ...weekAll].filter((t) => outOfContext(t, ctx));
   const afterMute = showMuted ? pool : pool.filter((t) => !muted.includes(t));
+  const weekList = showMuted ? weekAll : weekAll.filter((t) => !muted.includes(t));
   const fits = afterMute.filter((t) => fitsWindow(t, win?.minutes ?? null));
   const { shown, saved } = routeByEnergy(fits, now, s.energyHours);
   const list = showSaved ? [...shown, ...saved] : shown;
@@ -106,6 +204,8 @@ export function TodayView() {
   const top = shown.find((t) => t.estimated_minutes <= 5) ?? shown[0];
   const xl = useMediaQuery('(min-width: 1280px)');
   const desk = useMediaQuery('(min-width: 900px)');
+  const pinnedViews = useMemo(() => (s.savedViews ?? []).filter((v) => v.pinned !== false), [s.savedViews]);
+  const activeViewTasks = useMemo(() => (activeView ? matchSavedView(tasks, activeView, now) : []), [activeView, tasks, now]);
   const soon = tasks
     .filter((t) => t.status !== 'done' && t.due_date && t.due_date > todayStr(now))
     .sort((a, b) => (a.due_date! + (a.due_time ?? '') < b.due_date! + (b.due_time ?? '') ? -1 : 1))
@@ -116,6 +216,18 @@ export function TodayView() {
     <div data-testid="today">
       <HorizonBar />
       <ContextChips />
+      {pinnedViews.length > 0 && (
+        <div className="mb-2 flex flex-wrap items-center gap-1" data-testid="saved-views-bar" role="toolbar" aria-label="Saved views">
+          {pinnedViews.map((v) => {
+            const cnt = matchSavedView(tasks, v, now).length;
+            return (
+              <button key={v.id} type="button" className={chip(activeView?.id === v.id)} onClick={() => setActiveView(v)}>
+                ★ {v.name} <span className="ml-1 text-[12px] opacity-70">{cnt}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
       {ctx && muted.length > 0 && (
         <p className="mb-2 flex min-h-10 items-center justify-between rounded-md bg-paper-2 px-3 text-[14px] text-ink-soft" data-testid="muting-bar">
           @{ctx.name} · {muted.length} task{muted.length === 1 ? '' : 's'} hidden
@@ -158,11 +270,23 @@ export function TodayView() {
       )}
       <SectionTitle
         right={
-          top && (
-            <button type="button" className="flex min-h-10 items-center gap-1 rounded-full bg-ink px-3 text-[14px] font-medium text-paper" onClick={() => setFocus(top)} data-testid="focus-start">
-              <Target {...ICON} size={16} /> Focus
-            </button>
-          )
+          <span className="flex items-center gap-1.5">
+            {list.length > 0 && (
+              <button
+                type="button"
+                data-testid="today-select-toggle"
+                className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
+                onClick={() => setSelectToday((v) => !v)}
+              >
+                {selectToday ? 'Done' : 'Select'}
+              </button>
+            )}
+            {top && !selectToday && (
+              <button type="button" className="flex min-h-10 items-center gap-1 rounded-full bg-ink px-3 text-[14px] font-medium text-paper" onClick={() => setFocus(top)} data-testid="focus-start">
+                <Target {...ICON} size={16} /> Focus
+              </button>
+            )}
+          </span>
         }
       >
         Today · {list.length}/{s.focusLimit} · {Math.round(total / 6) / 10} h
@@ -172,12 +296,33 @@ export function TodayView() {
           tasks={list}
           listKey={s.keepMyOrder ? 'today' : `today-${todayStr()}`}
           testId="today-list"
+          selectMode={selectToday}
+          onSelectModeChange={setSelectToday}
           suggestions={suggestions}
           onKeep={(t) => void rt.service.addToToday(t.path)}
           onSkip={(t) => void rt.service.skipToday(t.path).then(() => rt.service.skippedToday().then(setSkipped))}
         />
       ) : (
         <Empty action={{ label: 'Add a task', onClick: () => window.dispatchEvent(new CustomEvent('new-task')) }}>Nothing planned for today. Add something, or pull one in from the Inbox.</Empty>
+      )}
+      {weekList.length > 0 && (
+        <section data-testid="this-week-section">
+          <SectionTitle
+            right={
+              <button
+                type="button"
+                data-testid="week-select-toggle"
+                className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
+                onClick={() => setSelectWeek((v) => !v)}
+              >
+                {selectWeek ? 'Done' : 'Select'}
+              </button>
+            }
+          >
+            This week · {weekList.length}
+          </SectionTitle>
+          <TaskList tasks={weekList} listKey="this-week" testId="this-week-list" selectMode={selectWeek} onSelectModeChange={setSelectWeek} />
+        </section>
       )}
       <DoneTail belongs={(t) => (!!t.due_date && t.due_date <= todayStr(now)) || t.completed_at?.slice(0, 10) === todayStr(now)} />
       <DoneToday />
@@ -233,6 +378,37 @@ export function TodayView() {
       )}
       </div>
       {focus && <FocusTimer task={focus} onClose={() => setFocus(null)} />}
+      {activeView && (
+        <Sheet
+          title={`${activeView.name} · ${activeViewTasks.length}`}
+          onClose={() => setActiveView(null)}
+          testId="saved-view-sheet"
+          actions={
+            <button
+              type="button"
+              className="min-h-11 px-2 text-[13px] text-pen-red hover:underline"
+              onClick={async () => {
+                const prev = s.savedViews ?? [];
+                const removed = activeView;
+                setActiveView(null);
+                await settings.update({ savedViews: prev.filter((v) => v.id !== removed.id) });
+                showSnackbar({
+                  key: `rm-sv-${removed.id}`,
+                  message: `Removed Smart View “${removed.name}”`,
+                  action: { label: 'Undo', run: () => void settings.update({ savedViews: prev }) },
+                });
+              }}
+            >
+              Remove
+            </button>
+          }
+        >
+          <p className="mb-2 text-[13px] text-pencil">
+            Filter: <code className="rounded bg-paper-2 px-1.5 py-0.5 text-ink">{[activeView.tag ? (activeView.tag.startsWith('@') ? activeView.tag : `#${activeView.tag}`) : '', activeView.query].filter(Boolean).join(' ')}</code>
+          </p>
+          {activeViewTasks.length ? <TaskList tasks={activeViewTasks} listKey={null} testId="saved-view-list" /> : <Empty>No open tasks match this view right now.</Empty>}
+        </Sheet>
+      )}
       <p className="sr-only">{todayStr()}</p>
     </div>
   );
