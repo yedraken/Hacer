@@ -1,5 +1,6 @@
 // Round 3 screens and pieces: status wheel (S19), chips (S20), rich notes (S21), snooze (S22),
 // rollover sheet (S23), waits-for (S24), habits (S25), horizon bar (S26), matrix, done today, reset.
+import { DragDropContext, Draggable, Droppable } from '@hello-pangea/dnd';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { platform } from '../adapters/platform';
 import { cardStore } from '../app/cards';
@@ -840,40 +841,56 @@ const QUADS: [Quadrant, string, string][] = [
 export function MatrixView({ onClose }: { onClose: () => void }) {
   const { rt, tasks, openTask } = useApp();
   const open = tasks.filter((t) => t.status !== 'done');
-  const [dragging, setDragging] = useState<Task | null>(null);
+  const move = (task: Task, to: Quadrant) => {
+    if (quadrantOf(task) === to) return;
+    void rt.service.update(task.path, quadrantPatch(task, to), { skipTodayCheck: true }).catch(() =>
+      showSnackbar({ key: 'matrix-move', message: 'Couldn’t move this task. Try again.' }),
+    );
+  };
   return (
     <Sheet title="Eisenhower matrix" onClose={onClose} wide testId="matrix">
-      <p className={`${note} mb-2`}>Drag a task to another square: it sets the star (important) and urgency.</p>
-      <div className="grid grid-cols-2 gap-2">
-        {QUADS.map(([q, title, sub]) => (
-          <div
-            key={q}
-            className="min-h-40 rounded-xl border border-rule bg-card p-2"
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={() => dragging && void rt.service.update(dragging.path, quadrantPatch(dragging, q), { skipTodayCheck: true })}
-          >
-            <p className="text-[15px] font-semibold">{title}</p>
-            <p className="mb-1 text-[12px] text-pencil">{sub}</p>
-            {open
-              .filter((t) => quadrantOf(t) === q)
-              .slice(0, 12)
-              .map((t) => (
-                <div key={t.path} className="flex items-center gap-1">
-                  <button type="button" draggable onDragStart={() => setDragging(t)} className="min-h-9 flex-1 truncate rounded px-1 text-left text-[14px] hover:bg-paper-2" onClick={() => openTask(t)}>
-                    {t.title}
-                  </button>
-                  <select aria-label={`Move ${t.title}`} className="h-8 rounded bg-transparent text-[12px] text-pencil md:hidden" value={q} onChange={(e) => void rt.service.update(t.path, quadrantPatch(t, e.target.value as Quadrant), { skipTodayCheck: true })}>
-                    {QUADS.map(([v, l]) => (
-                      <option key={v} value={v}>
-                        {l}
-                      </option>
+      <p className={`${note} mb-3`}>Drag or hold a task to move it. Moving changes its star and urgency. Drop keeps the task.</p>
+      <DragDropContext onDragEnd={({ draggableId, destination }) => {
+        const task = open.find((t) => t.path === draggableId);
+        if (task && destination) move(task, destination.droppableId as Quadrant);
+      }}>
+        <div className="grid grid-cols-2 gap-2">
+          {QUADS.map(([q, title, sub]) => {
+            const items = open.filter((t) => quadrantOf(t) === q);
+            return (
+              <Droppable key={q} droppableId={q}>
+                {(drop, state) => (
+                  <section ref={drop.innerRef} {...drop.droppableProps} aria-label={title}
+                    className={`min-h-40 rounded-xl border p-2 ${state.isDraggingOver ? 'border-ink bg-paper-2' : 'border-rule bg-paper'}`}>
+                    <h3 className="text-[15px] font-semibold">{title} · {items.length}</h3>
+                    <p className="mb-2 text-xs text-pencil">{sub}</p>
+                    {items.map((task, index) => (
+                      <Draggable key={task.path} draggableId={task.path} index={index}>
+                        {(drag, snapshot) => (
+                          <article ref={drag.innerRef} {...drag.draggableProps}
+                            className={`mb-2 rounded-lg border border-rule bg-card p-2 ${snapshot.isDragging ? 'shadow-lg' : ''}`}>
+                            <div {...drag.dragHandleProps} className="flex cursor-grab items-center gap-1 text-sm">
+                              <span aria-hidden="true" className="text-pencil">⠿</span>
+                              <span className="flex-1 break-words [overflow-wrap:anywhere]" onClick={() => openTask(task)}>{task.title}</span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center justify-between text-xs text-pencil">
+                              <button type="button" className="min-h-8 underline" aria-label={`Open ${task.title}`} onClick={() => openTask(task)}>Open</button>
+                              <select aria-label={`Move ${task.title}`} className="h-8 max-w-full rounded bg-card" value={q} onChange={(e) => move(task, e.target.value as Quadrant)}>
+                                {QUADS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+                              </select>
+                            </div>
+                          </article>
+                        )}
+                      </Draggable>
                     ))}
-                  </select>
-                </div>
-              ))}
-          </div>
-        ))}
-      </div>
+                    {drop.placeholder}
+                  </section>
+                )}
+              </Droppable>
+            );
+          })}
+        </div>
+      </DragDropContext>
     </Sheet>
   );
 }

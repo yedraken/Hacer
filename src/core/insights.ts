@@ -1,5 +1,5 @@
 // Review → Insights: numbers behind the charts. Pure functions over tasks, history and journals.
-import { addDays, ymd } from './dates';
+import { addDays, daysBetween, ymd } from './dates';
 import { completionTime, type HistoryEvent } from './history';
 import { isDone, type DayLog, type Habit } from './habits';
 import { derivePipeline, isSnoozed, SIZE_LABEL } from './round3';
@@ -33,7 +33,7 @@ export function addedVsDone(tasks: Task[], logs: Map<string, HistoryEvent[]>, we
   const monday = (d: Date) => addDays(d, -((d.getDay() + 6) % 7));
   const first = monday(addDays(now, -7 * (weeks - 1)));
   const out = Array.from({ length: weeks }, (_, i) => ({ week: ymd(addDays(first, i * 7)), added: 0, done: 0 }));
-  const idx = (d: Date) => Math.floor((new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() - first.getTime()) / (7 * 86_400_000));
+  const idx = (d: Date) => Math.floor(daysBetween(first, d) / 7);
   for (const t of tasks) {
     const ev = logs.get(t.id) ?? [];
     const a = createdTime(ev);

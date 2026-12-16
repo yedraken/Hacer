@@ -1,6 +1,7 @@
 // Today (§5): filled for you within your focus limit. Fixed events first, then what's due, then
 // suggestions (dashed until kept). Context muting, calendar whitespace (A12.1) and energy routing (A13)
 // hide things only with a visible bar saying so.
+import { TaskViews } from './TaskViews';
 import { useEffect, useMemo, useState } from 'react';
 import { externalBusy, readBusy } from '../app/calendarSync';
 import { composeDigest } from '../app/digest';
@@ -262,68 +263,70 @@ export function TodayView() {
       {desk && <HabitRow />}
       <Round3Cards />
       <Cards />
-      {plan.fixed.length > 0 && !xl && (
-        <>
-          <SectionTitle>Fixed</SectionTitle>
-          <TaskList tasks={plan.fixed} listKey={null} testId="today-fixed" />
-        </>
-      )}
-      <SectionTitle
-        right={
-          <span className="flex items-center gap-1.5">
-            {list.length > 0 && (
-              <button
-                type="button"
-                data-testid="today-select-toggle"
-                className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
-                onClick={() => setSelectToday((v) => !v)}
-              >
-                {selectToday ? 'Done' : 'Select'}
-              </button>
-            )}
-            {top && !selectToday && (
-              <button type="button" className="flex min-h-10 items-center gap-1 rounded-full bg-ink px-3 text-[14px] font-medium text-paper" onClick={() => setFocus(top)} data-testid="focus-start">
-                <Target {...ICON} size={16} /> Focus
-              </button>
-            )}
-          </span>
-        }
-      >
-        Today · {list.length}/{s.focusLimit} · {Math.round(total / 6) / 10} h
-      </SectionTitle>
-      {list.length ? (
-        <TaskList
-          tasks={list}
-          listKey={s.keepMyOrder ? 'today' : `today-${todayStr()}`}
-          testId="today-list"
-          selectMode={selectToday}
-          onSelectModeChange={setSelectToday}
-          suggestions={suggestions}
-          onKeep={(t) => void rt.service.addToToday(t.path)}
-          onSkip={(t) => void rt.service.skipToday(t.path).then(() => rt.service.skippedToday().then(setSkipped))}
-        />
-      ) : (
-        <Empty action={{ label: 'Add a task', onClick: () => window.dispatchEvent(new CustomEvent('new-task')) }}>Nothing planned for today. Add something, or pull one in from the Inbox.</Empty>
-      )}
-      {weekList.length > 0 && (
-        <section data-testid="this-week-section">
-          <SectionTitle
-            right={
-              <button
-                type="button"
-                data-testid="week-select-toggle"
-                className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
-                onClick={() => setSelectWeek((v) => !v)}
-              >
-                {selectWeek ? 'Done' : 'Select'}
-              </button>
-            }
-          >
-            This week · {weekList.length}
-          </SectionTitle>
-          <TaskList tasks={weekList} listKey="this-week" testId="this-week-list" selectMode={selectWeek} onSelectModeChange={setSelectWeek} />
-        </section>
-      )}
+      <TaskViews scope="today" tasks={[...new Set([...plan.fixed, ...list, ...weekList])]}>
+        {plan.fixed.length > 0 && !xl && (
+          <>
+            <SectionTitle>Fixed</SectionTitle>
+            <TaskList tasks={plan.fixed} listKey={null} testId="today-fixed" />
+          </>
+        )}
+        <SectionTitle
+          right={
+            <span className="flex items-center gap-1.5">
+              {list.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="today-select-toggle"
+                  className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
+                  onClick={() => setSelectToday((v) => !v)}
+                >
+                  {selectToday ? 'Done' : 'Select'}
+                </button>
+              )}
+              {top && !selectToday && (
+                <button type="button" className="flex min-h-10 items-center gap-1 rounded-full bg-ink px-3 text-[14px] font-medium text-paper" onClick={() => setFocus(top)} data-testid="focus-start">
+                  <Target {...ICON} size={16} /> Focus
+                </button>
+              )}
+            </span>
+          }
+        >
+          Today · {list.length}/{s.focusLimit} · {Math.round(total / 6) / 10} h
+        </SectionTitle>
+        {list.length ? (
+          <TaskList
+            tasks={list}
+            listKey={s.keepMyOrder ? 'today' : `today-${todayStr()}`}
+            testId="today-list"
+            selectMode={selectToday}
+            onSelectModeChange={setSelectToday}
+            suggestions={suggestions}
+            onKeep={(t) => void rt.service.addToToday(t.path)}
+            onSkip={(t) => void rt.service.skipToday(t.path).then(() => rt.service.skippedToday().then(setSkipped))}
+          />
+        ) : (
+          <Empty action={{ label: 'Add a task', onClick: () => window.dispatchEvent(new CustomEvent('new-task')) }}>Nothing planned for today. Add something, or pull one in from the Inbox.</Empty>
+        )}
+        {weekList.length > 0 && (
+          <section data-testid="this-week-section">
+            <SectionTitle
+              right={
+                <button
+                  type="button"
+                  data-testid="week-select-toggle"
+                  className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
+                  onClick={() => setSelectWeek((v) => !v)}
+                >
+                  {selectWeek ? 'Done' : 'Select'}
+                </button>
+              }
+            >
+              This week · {weekList.length}
+            </SectionTitle>
+            <TaskList tasks={weekList} listKey="this-week" testId="this-week-list" selectMode={selectWeek} onSelectModeChange={setSelectWeek} />
+          </section>
+        )}
+      </TaskViews>
       <DoneTail belongs={(t) => (!!t.due_date && t.due_date <= todayStr(now)) || t.completed_at?.slice(0, 10) === todayStr(now)} />
       <DoneToday />
       {saved.length > 0 && (
