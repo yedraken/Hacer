@@ -1,9 +1,9 @@
 // Review (§8.1): this week at a glance, a guided weekly review, Someday picks (A18), the activity feed
 // and Recently deleted (§7.1).
 import { useEffect, useMemo, useState } from 'react';
-import { addWeeks, currentWeek, describeEvent, decayStage, lastTouched, todayStr, tomorrowStr, weekStats, type Task } from '../core';
+import { addDays, areaOf, isDeferred, addWeeks, currentWeek, describeEvent, decayStage, lastTouched, todayStr, tomorrowStr, weekStats, type Task } from '../core';
 import { localDb } from '../storage/db';
-import { incubatorFromFiles } from '../app/taskService';
+import { incubatorFromFiles, tasksFromFiles } from '../app/taskService';
 import { useApp } from './ctx';
 import { Empty, SectionTitle, Sheet, btn, chip, ghost, input, note } from './kit';
 import { TaskList } from './TaskList';
@@ -11,44 +11,63 @@ import { HabitsOverview } from './round3';
 import { Insights } from './Insights';
 
 export function ReviewView() {
-  const { tasks, logs } = useApp();
-  const stats = useMemo(() => weekStats(tasks, logs), [tasks, logs]);
+  const { files, tasks, logs, locked, openTask } = useApp();
+  const today = todayStr();
+  const all = useMemo(() => tasksFromFiles(files, (path) =>
+    path.toLowerCase().endsWith('.md') && ['inbox', 'project', 'legacy', 'archive'].includes(areaOf(path)),
+  ), [files]);
+  const [stats, previous] = useMemo(() => {
+    const now = new Date(`${today}T00:00:00`);
+    return [weekStats(all, logs, now), weekStats(all, logs, addDays(now, -7))];
+  }, [all, logs, today]);
+  const delta = stats.done - previous.done;
+  const active = stats.days.filter((day) => day.done > 0).length;
+  const quick = stats.days.reduce((sum, day) => sum + day.quick, 0);
+  const next = tasks.find((t) => t.status !== 'done' && t.estimated_minutes <= 5 &&
+    !isDeferred(t) && !locked.has(t.path) && !t.tags.includes('waiting') && (!t.due_date || t.due_date <= today) &&
+    (!t.due_week || t.due_week <= currentWeek()));
   const [guided, setGuided] = useState(false);
   const [bin, setBin] = useState(false);
   const max = Math.max(1, ...stats.days.map((d) => d.done));
   return (
     <div data-testid="review">
-      <SectionTitle>This week</SectionTitle>
-      <div className="flex h-32 items-end gap-2" role="img" aria-label={`Tasks completed each day: ${stats.days.map((d) => d.done).join(', ')}`}>
-        {stats.days.map((d) => (
-          <div key={d.date} className="flex flex-1 flex-col items-center gap-1">
-            <div className="flex w-full flex-col justify-end" style={{ height: 96 }}>
-              <div className="w-full rounded-t bg-ink/80" style={{ height: `${((d.done - d.quick) / max) * 96}px` }} />
-              <div className="hl w-full" style={{ height: `${(d.quick / max) * 96}px` }} />
+      <SectionTitle>Last 7 days</SectionTitle>
+      <section className="rounded-xl border border-rule bg-card p-4">
+        <h2 className="text-xl font-semibold">
+          {stats.done ? `${stats.done} ${stats.done === 1 ? 'task' : 'tasks'} finished across ${active} ${active === 1 ? 'day' : 'days'}` : 'Start with one small win'}
+        </h2>
+        <p className="mt-1 text-sm text-pencil">
+          {delta === 0 ? (stats.done ? 'You matched the previous 7 days.' : 'Your first finish will show up here.')
+            : `${Math.abs(delta)} ${delta > 0 ? 'more' : 'fewer'} than the previous 7 days (${previous.done}).`}
+        </p>
+        <div className="mt-4 flex gap-2" role="img" aria-label={stats.days.map((d) => `${d.date}: ${d.done} finished`).join(', ')}>
+          {stats.days.map((d) => (
+            <div key={d.date} className="flex min-w-0 flex-1 flex-col items-center gap-1 text-xs tabular-nums">
+              <span>{d.done}</span>
+              <div className="flex h-20 w-full max-w-10 items-end overflow-hidden rounded-md bg-paper-2">
+                <div className="w-full rounded-t bg-ink/80" style={{ height: `${100 * d.done / max}%` }} />
+              </div>
+              <span className={d.date === today ? 'font-bold' : 'text-pencil'}>
+                {new Date(`${d.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'short' })}
+              </span>
             </div>
-            <span className="text-[11px] text-pencil">{new Date(`${d.date}T00:00:00`).toLocaleDateString(undefined, { weekday: 'narrow' })}</span>
-          </div>
-        ))}
-      </div>
-      <dl className="mt-3 grid grid-cols-3 gap-2 text-center">
-        <div>
-          <dd className="text-[24px] font-semibold text-ink">{stats.done}</dd>
-          <dt className={note}>done</dt>
+          ))}
         </div>
-        <div>
-          <dd className="text-[24px] font-semibold text-ink">{Math.round(stats.minutes / 6) / 10} h</dd>
-          <dt className={note}>cleared</dt>
-        </div>
-        <div>
-          <dd className="text-[24px] font-semibold text-ink">{stats.streak}</dd>
-          <dt className={note}>day streak</dt>
-        </div>
-      </dl>
+        <dl className="mt-4 grid grid-cols-3 gap-2 border-t border-rule pt-3 text-center text-sm">
+          <div><dt className="text-pencil">Quick wins</dt><dd className="font-semibold">{quick}</dd></div>
+          <div><dt className="text-pencil">Estimated</dt><dd className="font-semibold">{Math.floor(stats.minutes / 60)}h {stats.minutes % 60}m</dd></div>
+          <div><dt className="text-pencil">Day streak</dt><dd className="font-semibold">{stats.streak}</dd></div>
+        </dl>
+        {next && <button type="button" className="mt-4 w-full rounded-lg bg-paper-2 p-3 text-left text-sm" onClick={() => openTask(next)}>
+          <span className="font-semibold">Quick win · {next.estimated_minutes}m</span>
+          <span className="block truncate">{next.title}</span>
+        </button>}
+      </section>
       {stats.accuracy && <p className={`${note} mt-2`}>Your {stats.accuracy.estimate}-minute tasks take you about {stats.accuracy.actual} (from the Focus timer).</p>}
       <button type="button" className={`${btn} mt-4 w-full`} onClick={() => setGuided(true)} data-testid="start-review">
         Start weekly review · about 5 min
       </button>
-      <Insights />
+      <Insights all={all} today={today} />
       <HabitsOverview />
       <Someday />
       <DidntHappen />
