@@ -1,5 +1,6 @@
 // Inbox tab: smart lists (A19 Planned / Important, A16 Waiting for, A18 Someday) as chips with counts,
 // anything still waiting for AI, then your Inbox with Quick Wins first.
+import { TaskViews } from './TaskViews';
 import { useMemo, useState } from 'react';
 import { CATEGORIES, MINUTES, deferredTasks, derivePipeline, importantTasks, isDeferred, isQuickWin, isSnoozed, listText, parseQuickAdd, plannedGroups, type Task } from '../core';
 import type { Capture } from '../storage/repo';
@@ -27,7 +28,8 @@ export function InboxView() {
   const [smart, setSmart] = useState<Smart>(null);
   const [selectInbox, setSelectInbox] = useState(false);
   const open = tasks.filter((t) => t.status !== 'done');
-  const inbox = open.filter((t) => t.project === 'Inbox' && !t.due_date && !t.due_week && !isDeferred(t));
+  const inboxTasks = tasks.filter((t) => t.project === 'Inbox' && !t.due_date && !t.due_week && !isDeferred(t));
+  const inbox = inboxTasks.filter((t) => t.status !== 'done');
   const planned = useMemo(() => plannedGroups(tasks), [tasks]);
   const important = useMemo(() => importantTasks(tasks, s.importantIncludesUrgent), [tasks, s.importantIncludesUrgent]);
   const waiting = open.filter((t) => t.tags.includes('waiting') || t.subtasks.some((x) => !x.done && /⏳$/.test(x.text)));
@@ -71,31 +73,33 @@ export function InboxView() {
       </div>
       <Cards />
       {captures.length > 0 && <Waiting captures={captures} />}
-      <SectionTitle
-        right={
-          <span className="flex items-center gap-1.5">
-            {inbox.length > 0 && (
-              <button
-                type="button"
-                data-testid="inbox-select-toggle"
-                className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
-                onClick={() => setSelectInbox((v) => !v)}
-              >
-                {selectInbox ? 'Done' : 'Select'}
-              </button>
-            )}
-            <SortMenu listKey="inbox" />
-          </span>
-        }
-      >
-        Inbox · {inbox.length}
-      </SectionTitle>
-      {inbox.length ? (
-        <TaskList tasks={[...inbox.filter(isQuickWin), ...inbox.filter((t) => !isQuickWin(t))]} listKey="inbox" testId="inbox-list" selectMode={selectInbox} onSelectModeChange={setSelectInbox} />
-      ) : (
-        <Empty>Inbox zero. Nice.</Empty>
-      )}
-      <DoneTail belongs={(t) => t.project === 'Inbox' && !t.due_date && !t.due_week && !isDeferred(t)} />
+      <TaskViews scope="inbox" tasks={inboxTasks}>
+        <SectionTitle
+          right={
+            <span className="flex items-center gap-1.5">
+              {inbox.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="inbox-select-toggle"
+                  className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
+                  onClick={() => setSelectInbox((v) => !v)}
+                >
+                  {selectInbox ? 'Done' : 'Select'}
+                </button>
+              )}
+              <SortMenu listKey="inbox" />
+            </span>
+          }
+        >
+          Inbox · {inbox.length}
+        </SectionTitle>
+        {inbox.length ? (
+          <TaskList tasks={[...inbox.filter(isQuickWin), ...inbox.filter((t) => !isQuickWin(t))]} listKey="inbox" testId="inbox-list" selectMode={selectInbox} onSelectModeChange={setSelectInbox} />
+        ) : (
+          <Empty>Inbox zero. Nice.</Empty>
+        )}
+        <DoneTail belongs={(t) => t.project === 'Inbox' && !t.due_date && !t.due_week && !isDeferred(t)} />
+      </TaskViews>
       {smart && <SmartList kind={smart} planned={planned} important={important} waiting={smart === 'blocked' ? blocked : smart === 'later' ? later : smart === 'snoozed' ? snoozed : smart === 'deferred' ? deferred : waiting} someday={someday} onClose={() => setSmart(null)} />}
       {matrix && <MatrixView onClose={() => setMatrix(false)} />}
     </div>
@@ -118,16 +122,18 @@ function SmartList({ kind, planned, important, waiting, someday, onClose }: { ki
       }
     >
       {kind === 'planned' ? (
-        planned.length ? (
-          planned.map((g) => (
-            <div key={g.group}>
-              <SectionTitle>{g.group}</SectionTitle>
-              <TaskList tasks={g.tasks} listKey={null} />
-            </div>
-          ))
-        ) : (
-          <Empty>Nothing with a date yet.</Empty>
-        )
+        <TaskViews scope="planned" tasks={all}>
+          {planned.length ? (
+            planned.map((g) => (
+              <div key={g.group}>
+                <SectionTitle>{g.group}</SectionTitle>
+                <TaskList tasks={g.tasks} listKey={null} />
+              </div>
+            ))
+          ) : (
+            <Empty>Nothing with a date yet.</Empty>
+          )}
+        </TaskViews>
       ) : kind === 'someday' ? (
         someday.length ? (
           <ul>
