@@ -1,7 +1,7 @@
 // One ruled line: checkbox · title + details · minutes. Swipe right = done; swipe left reveals
 // Today / Tomorrow / Someday / Delete; a long swipe left = Delegate (A16). Dragging uses the grip only (A23).
 import { useRef, useState, type HTMLAttributes } from 'react';
-import { SIZE_LABEL, agoLabel, createdAt, describeReminder, isDeepWork, isDeferred, isEvent, isQuickWin, isStarred, optimalTime, subtaskProgress, weekLabel, type DecayStage, type Task } from '../core';
+import { SIZE_LABEL, agoLabel, createdAt, dayAndWhen, dayFor, describeReminder, isDeepWork, isDeferred, isEvent, isQuickWin, isStarred, optimalTime, subtaskProgress, weekLabel, type DayPart, type DecayStage, type Task } from '../core';
 import { ChipRow, StatusBadge } from './round3';
 import { Checkbox } from './Checkbox';
 import { AlarmClock, ArrowDown, ArrowUp, Bell, CalendarDays, ChevronDown, ChevronRight, GripVertical, ICON, Link2, Lock, Plus, Repeat, Star } from './icons';
@@ -15,12 +15,14 @@ function linkedTitleOf(text: string): string | null {
   return m ? m[1].trim() : null;
 }
 
-export function dueLabel(due: string | null): { text: string; overdue: boolean } | null {
+export function dueLabel(due: string | null, part?: DayPart | null): { text: string; overdue: boolean } | null {
   if (!due) return null;
   const today = new Date();
   const t = new Date(today.getFullYear(), today.getMonth(), today.getDate());
   const d = new Date(`${due}T00:00:00`);
   const diff = Math.round((d.getTime() - t.getTime()) / 86_400_000);
+  // Up past midnight: last night's "before bed" isn't late yet.
+  if (diff === -1 && part && due === dayFor(part, today)) return { text: 'tonight', overdue: false };
   if (diff === 0) return { text: 'today', overdue: false };
   if (diff === 1) return { text: 'tomorrow', overdue: false };
   if (diff < 0) return { text: diff === -1 ? 'yesterday' : `${-diff} days ago`, overdue: true };
@@ -77,7 +79,7 @@ export function TaskRow(p: Props) {
   const drag = useRef<{ x: number; y: number; active: boolean } | null>(null);
   const holdT = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tod = optimalTime(task);
-  const due = dueLabel(task.due_date) ?? weekLabel(task.due_week);
+  const due = dueLabel(task.due_date, task.due_time ? null : task.due_part) ?? weekLabel(task.due_week);
   const created = showCreated ? createdAt(task.id) : null;
   const prog = subtaskProgress(task);
   const remainingSteps = prog.total - prog.done;
@@ -245,8 +247,7 @@ export function TaskRow(p: Props) {
               {due && (
                 <span className={due.overdue ? 'font-medium text-pen-red' : ''}>
                   {task.project !== 'Inbox' ? '· ' : ''}
-                  {due.text}
-                  {task.due_time && ` ${task.due_time}`}
+                  {dayAndWhen(due.text, task)}
                 </span>
               )}
               {isEvent(task) && <CalendarDays {...ICON} size={13} aria-label="Event" />}

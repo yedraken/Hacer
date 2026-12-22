@@ -1,6 +1,7 @@
 // Read and write task files: YAML frontmatter + Markdown body (spec §2).
 // The YAML subset is small on purpose: scalars, quoted strings, flow or block lists.
 // Files written by people or Zapier are parsed leniently; files we write are canonical.
+import { asDayPart } from './dayparts';
 import { isValidWeek } from './dates';
 import { projectOf } from './paths';
 import { blockOf, dumpListOfMaps, parseListOfMaps } from './yamlBlocks';
@@ -144,7 +145,7 @@ const asTags = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typ
 // ---------- files ----------
 
 const SPEC_KEYS = ['id', 'title', 'status', 'estimated_minutes', 'urgency_score', 'category', 'tags', 'due_date', 'assignee'];
-const V3_KEYS = ['start_date', 'due_week', 'energy_level', 'recurrence', 'due_time', 'reminder', 'rank', 'calendar_event', 'completed_at', 'pipeline_state', 'custom_status', 'snoozed_until', 'optimal_time'] as const;
+const V3_KEYS = ['start_date', 'due_week', 'energy_level', 'recurrence', 'due_time', 'due_part', 'reminder', 'rank', 'calendar_event', 'completed_at', 'pipeline_state', 'custom_status', 'snoozed_until', 'optimal_time'] as const;
 const KNOWN = new Set<string>([...SPEC_KEYS, ...V3_KEYS, 'blocked_by', 'failed_execution', 'chips']);
 const CHIP_TYPES = ['contact', 'meeting', 'file', 'url', 'place'];
 
@@ -220,6 +221,7 @@ export function parseTaskFile(path: string, content: string, fallbackId: () => s
     energy_level: asEnergy(yaml.energy_level),
     recurrence: asOpt(yaml.recurrence),
     due_time: asTime(yaml.due_time) ?? legacyTime,
+    due_part: dueDate && !asTime(yaml.due_time) && !legacyTime ? asDayPart(yaml.due_part) : null,
     reminder: asOpt(yaml.reminder),
     rank: asOpt(yaml.rank),
     calendar_event: asOpt(yaml.calendar_event) ?? legacyCal,

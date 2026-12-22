@@ -5,7 +5,7 @@ import { platform } from '../adapters/platform';
 import { showSnackbar } from '../app/events';
 import type { Runtime } from '../app/runtime';
 import { settings, type Digest, type SortingMode } from '../app/settings';
-import { CATEGORIES, contextKey, contextsInUse } from '../core';
+import { CATEGORIES, DAY_PARTS, PART_LABEL, contextKey, contextsInUse } from '../core';
 import { useApp } from './ctx';
 import { ChevronRight, ICON, Search, X } from './icons';
 import { Segmented, Sheet, Toggle, btn, chip, ghost, input, note, section } from './kit';
@@ -73,6 +73,18 @@ function TodaySection() {
             )}
           </div>
         ))}
+        <div data-testid="day-times">
+          <h3 className={h3}>Your day</h3>
+          <p className={note}>For tasks with a loose time, like “before I sleep” or “after lunch”. Roughly when is each one for you? Reminders follow these.</p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            {DAY_PARTS.map((p) => (
+              <label key={p} className={note}>
+                {PART_LABEL[p][0].toUpperCase() + PART_LABEL[p].slice(1)}
+                <input type="time" className={`${input} mt-1`} value={s.dayTimes[p]} onChange={(e) => e.target.value && void settings.update({ dayTimes: { ...s.dayTimes, [p]: e.target.value } })} />
+              </label>
+            ))}
+          </div>
+        </div>
         <label className={note}>
           Evening roll-over
           <input type="time" className={`${input} mt-1 w-auto`} value={s.rolloverTime} onChange={(e) => void settings.update({ rolloverTime: e.target.value })} />
@@ -402,7 +414,7 @@ const GROUPS: Group[] = [
   { id: 'appearance', title: 'Appearance', words: 'theme dark night light paper lines dotted plain created ago', render: () => <AppearanceSection /> },
   { id: 'ai', title: 'Sorting & AI', words: 'ai key keys provider groq openai anthropic offline sorting triage', render: () => (<><SortingSection /><KeysSection /></>) },
   { id: 'calendar', title: 'Calendar', words: 'calendar google samsung events ics feed export alert busy', render: (rt) => <CalendarSection rt={rt} /> },
-  { id: 'today', title: 'Today & digest', words: 'today focus limit digest morning evening weekly review rollover someday incubator important done finished completed crossed out strike keep visible clear', render: () => <TodaySection /> },
+  { id: 'today', title: 'Today & digest', words: 'your day before bed bedtime sleep end of day lunch tonight today focus limit digest morning evening weekly review rollover someday incubator important done finished completed crossed out strike keep visible clear', render: () => <TodaySection /> },
   { id: 'habits', title: 'Habits', words: 'habit streak journal water workout meditate', render: () => <HabitsSettings /> },
   { id: 'flow', title: 'Rollover, statuses & privacy', words: 'rollover overdue snowball clean slate morning archive status wheel privacy strict images 2-minute sizes xs', render: () => <Round3Settings /> },
   { id: 'assistant', title: 'Assistant & private notes', words: 'assistant chat ai deepseek voice notes transcript sort private notes scratchpad password fingerprint hello', render: () => <AssistantSettings /> },

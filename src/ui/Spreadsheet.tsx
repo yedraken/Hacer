@@ -1,7 +1,7 @@
 // Spreadsheets: export to CSV (Excel, Google Sheets, Todoist…), copy as a table, and import CSV from
 // other to-do apps with a column check and a preview.
 import { useMemo, useRef, useState } from 'react';
-import { FIELD_LABELS, areaOf, guessDayFirst, guessMapping, guessMappingFromData, parseCsv, projectsOf, rowsToDrafts, type CsvFormat, type Draft, type Field, type Task } from '../core';
+import { dayAndWhen, FIELD_LABELS, areaOf, guessDayFirst, guessMapping, guessMappingFromData, parseCsv, projectsOf, rowsToDrafts, type CsvFormat, type Draft, type Field, type Task } from '../core';
 import { copyAsTable, exportCsv } from '../app/spreadsheet';
 import { showSnackbar } from '../app/events';
 import { tasksFromFiles } from '../app/taskService';
@@ -239,7 +239,7 @@ export function ImportSheet({ name, rows, onClose }: { name: string; rows: strin
                       {d.title}
                     </p>
                     <p className="text-[12px] text-pencil">
-                      {[target ?? d.project ?? 'Inbox', d.due_date ? `${dueLabel(d.due_date)?.text}${d.due_time ? ` ${d.due_time}` : ''}` : null, d.recurrence ? 'repeats' : null, d.minutes ? `${d.minutes} min` : null, ...d.tags.map((t) => (t.startsWith('@') ? t : `#${t}`)), d.steps.length ? `${d.steps.length} steps` : null].filter(Boolean).join(' · ')}
+                      {[target ?? d.project ?? 'Inbox', d.due_date ? dayAndWhen(dueLabel(d.due_date)?.text ?? '', d) : null, d.recurrence ? 'repeats' : null, d.minutes ? `${d.minutes} min` : null, ...d.tags.map((t) => (t.startsWith('@') ? t : `#${t}`)), d.steps.length ? `${d.steps.length} steps` : null].filter(Boolean).join(' · ')}
                     </p>
                   </li>
                 ))}

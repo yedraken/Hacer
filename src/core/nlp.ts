@@ -10,6 +10,8 @@ import { addWeeks, isoWeek, ymd } from './dates';
 import { parseRec } from './recurrence';
 import { isKnownContext } from './contexts';
 import { ENERGY, MINUTES, type Energy, type Minutes } from './types';
+import { dayFor, partTime, type DayPart } from './dayparts';
+import { countOf, endsWithDeadline, readVague, tidyVague, TODAY_MARK } from './vague';
 
 export { ymd };
 
@@ -35,6 +37,10 @@ export interface Parsed {
   duration: number | null;
   /** The time came from "morning", "tonight"… and is shown as "about". */
   approxTime: boolean;
+  /** A part of the day instead of a time ("before I sleep", "after lunch"). `time` is then only its stand-in. */
+  part: DayPart | null;
+  /** Counted from now ("in a bit", "within the hour", "asap"): not an appointment either. */
+  fromNow: boolean;
   recurrence: string | null;
   /** "0" (at the time), "-30m", or null. */
   reminder: string | null;
@@ -64,6 +70,8 @@ const PREP = /^\s*(?:remind me to\s+|need to\s+)?(?:plan|prep|prepare|pack|make|
 // "Book a table for Friday 7pm": the booking is today; Friday is when the booking is for.
 const ARRANGE = /^\s*(?:remind me to\s+|need to\s+)?(?:book|reserve|order|buy tickets?|get tickets?|rsvp|confirm|cancel|reschedule|rearrange|arrange|organi[sz]e|schedule|sort out)\b/i;
 const FOR = /\s(?:for|about|regarding)\s/i;
+/** "Call the vet", "book the dentist": arranging something, not the thing itself. */
+export const isArranging = (raw: string) => TALK.test(raw) || ARRANGE.test(raw);
 
 const DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
 const DAY_RE = '(sun(?:day)?|mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:r|rs|rsday)?|fri(?:day)?|sat(?:urday)?)';
@@ -96,22 +104,32 @@ function rules(dayFirst: boolean): Rule[] {
     { re: new RegExp(`${LEAD}\\bthe day after tomorrow\\b`, 'i'), date: (_, n) => addDays(n, 2) },
     { re: new RegExp(`${LEAD}\\b(today|tonight|this evening)\\b`, 'i'), date: (_, n) => addDays(n, 0) },
     { re: new RegExp(`${LEAD}\\b(tomorrow|tmrw|tmr)\\b`, 'i'), date: (_, n) => addDays(n, 1) },
-    { re: new RegExp(`${LEAD}\\bin (\\d{1,3}|a|an|one|two|three) (day|days|week|weeks)\\b`, 'i'), date: (m, n) => {
-        const words: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3 };
-        const k = words[m[1].toLowerCase()] ?? +m[1];
-        return addDays(n, /week/i.test(m[2]) ? k * 7 : k);
-      } },
+    { re: new RegExp(`${LEAD}\\b(?:with)?in (?:the next )?(\\d{1,3}|(?:a )?couple(?: of)?|(?:a )?few|a|an|one|two|three|four|five|six) (day|days|week|weeks)\\b`, 'i'), date: (m, n) => addDays(n, countOf(m[1]) * (/week/i.test(m[2]) ? 7 : 1)) },
     { re: new RegExp(`${LEAD}\\bin a fortnight\\b`, 'i'), date: (_, n) => addDays(n, 14) },
     { re: new RegExp(`${LEAD}\\b(?:the )?end of next week\\b`, 'i'), date: (_, n) => addDays(n, ((8 - n.getDay()) % 7 || 7) + 4) },
+    // "early / midweek / late next week", "midweek"
+    { re: new RegExp(`${LEAD}\\b(?:the )?(early|mid|middle of|late|later)[ -](?:in )?next week\\b`, 'i'), date: (m, n) => addDays(n, (((8 - n.getDay()) % 7) || 7) + (/^mid/i.test(m[1]) ? 2 : /^late/i.test(m[1]) ? 4 : 0)) },
+    { re: new RegExp(`${LEAD}\\b(?:mid-?week|(?:the )?middle of (?:the|this) week)\\b`, 'i'), date: (_, n) => addDays(n, (3 - n.getDay() + 7) % 7) },
     { re: new RegExp(`${LEAD}\\bnext week\\b`, 'i'), date: (_, n) => addDays(n, ((8 - n.getDay()) % 7) || 7) },
     { re: new RegExp(`${LEAD}\\bnext month\\b`, 'i'), date: (_, n) => new Date(n.getFullYear(), n.getMonth() + 1, 1) },
-    { re: new RegExp(`${LEAD}\\b(this |next |at the )?weekend\\b`, 'i'), date: (m, n) => {
+    // Before the weekend = Friday; after it = Monday.
+    { re: /\bbefore (?:the|this) weekend\b/i, date: (_, n) => addDays(n, n.getDay() === 6 || n.getDay() === 0 ? 0 : 5 - n.getDay()) },
+    { re: /\bafter (?:the|this) weekend\b/i, date: (_, n) => addDays(n, ((8 - n.getDay()) % 7) || 7) },
+    { re: new RegExp(`${LEAD}\\b(this |next |at the |over the |over this |during the |on the )?weekend\\b`, 'i'), date: (m, n) => {
         const toSat = (6 - n.getDay() + 7) % 7; // Saturday; on Sunday "this weekend" is today
         const base = n.getDay() === 0 ? 0 : toSat;
         return addDays(n, base + (m[1]?.trim().toLowerCase() === 'next' ? 7 : 0));
       } },
     { re: new RegExp(`${LEAD}\\b(?:the )?end of (?:the |this )?week\\b`, 'i'), date: (_, n) => addDays(n, (5 - n.getDay() + 7) % 7) },
     { re: new RegExp(`${LEAD}\\b(?:the )?end of (?:the |this )?month\\b`, 'i'), date: (_, n) => new Date(n.getFullYear(), n.getMonth() + 1, 0) },
+    { re: new RegExp(`${LEAD}\\b(?:the )?end of (?:the |this )?year\\b|\\b(?:by|before) (?:the )?new year\\b`, 'i'), date: (_, n) => new Date(n.getFullYear(), 11, 31) },
+    // Only with "before / by / on": "buy Christmas cards" has no date in it.
+    { re: /\b(before|by|on) (christmas eve|(?:christmas|xmas)(?: day)?|boxing day|new year['’]?s eve|new year['’]?s day|halloween)\b(?!\s+(?:party|dinner|lunch|cards?|presents?|shopping|tree))/i, date: (m, n) => {
+        const h = m[2].toLowerCase();
+        const [mo, d] = h === 'christmas eve' ? [11, 24] : h === 'boxing day' ? [11, 26] : h === 'halloween' ? [9, 31] : /eve$/.test(h) ? [11, 31] : /^new/.test(h) ? [0, 1] : [11, 25];
+        const day = dateFrom(null, mo, d, n);
+        return day && /before/i.test(m[1]) && ymd(day) > ymd(n) ? addDays(day, -1) : day;
+      } },
     { re: new RegExp(`${LEAD}\\b(next|this)?\\s?${DAY_RE}\\b`, 'i'), date: (m, n) => {
         const target = dayIndex(m[2]);
         let diff = (target - n.getDay() + 7) % 7 || 7; // the coming one, never today
@@ -151,7 +169,7 @@ function roundMinutes(n: number): Minutes {
 const ALIASES: Record<string, string> = {
   tmr: 'tomorrow', tmrw: 'tomorrow', tmmr: 'tomorrow', tmoz: 'tomorrow', tomoz: 'tomorrow', '2moro': 'tomorrow', '2mrw': 'tomorrow',
   '2morrow': 'tomorrow', tomrw: 'tomorrow', tommorow: 'tomorrow', tommorrow: 'tomorrow', tomorow: 'tomorrow', tmorrow: 'tomorrow', tomoro: 'tomorrow',
-  tdy: 'today', '2day': 'today', tonite: 'tonight', '2nite': 'tonight', eod: 'end of day', cob: 'end of day', eow: 'end of week',
+  tdy: 'today', '2day': 'today', tonite: 'tonight', '2nite': 'tonight', eow: 'end of week',
 };
 const FUZZY_TARGETS = ['today', 'tomorrow', 'tonight', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const FUZZY_MONTHS = ['january', 'february', 'march', 'april', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
@@ -198,11 +216,11 @@ function fixDateWords(s: string, guesses: Guess[]): string {
 
 const DAY_WORD = '(?:mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun)(?:day|nesday|sday|rsday|urday)?s?';
 
-function parseRepeat(s: string): { s: string; rec: string | null; timeHint: string | null; firstDay: number | null } {
+function parseRepeat(s: string): { s: string; rec: string | null; partHint: DayPart | null; firstDay: number | null } {
   const other = new RegExp(`\\s(?:every|each)\\s+other\\s+(${DAY_WORD})\\b`, 'i').exec(s);
   if (other) {
     const day = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'].indexOf(other[1].slice(0, 3).toLowerCase());
-    return { s: s.slice(0, other.index) + ' ' + s.slice(other.index + other[0].length), rec: 'every:2w', timeHint: null, firstDay: day };
+    return { s: s.slice(0, other.index) + ' ' + s.slice(other.index + other[0].length), rec: 'every:2w', partHint: null, firstDay: day };
   }
   const ORDN: Record<string, number> = { first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, fifth: 5, '5th': 5, last: -1 };
   const ordRe = '(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last)';
@@ -210,11 +228,11 @@ function parseRepeat(s: string): { s: string; rec: string | null; timeHint: stri
   if (nth && (/\b(every|each|month)\b/i.test(nth[0]))) {
     const pick = (o: string, d: string) => `${ORDN[o.toLowerCase()]}${d.slice(0, 3).toLowerCase()}`;
     const picks = [pick(nth[1], nth[2]), ...(nth[3] ? [pick(nth[3], nth[4])] : [])];
-    return { s: s.slice(0, nth.index) + ' ' + s.slice(nth.index + nth[0].length), rec: `monthly:${picks.join(',')}`, timeHint: null, firstDay: null };
+    return { s: s.slice(0, nth.index) + ' ' + s.slice(nth.index + nth[0].length), rec: `monthly:${picks.join(',')}`, partHint: null, firstDay: null };
   }
   // Raw schema tokens, as written in the files: "monthly:1", "weekly:mon,thu", "every:3d", "after:14d", "yearly:02-15".
   const raw = /\s((?:daily|weekdays|weekly|monthly|every|after|yearly)(?::[a-z0-9,-]+)?)(?=\s|$)/i.exec(s);
-  if (raw && raw[1].includes(':') && parseRec(raw[1].toLowerCase())) return { s: s.slice(0, raw.index) + ' ' + s.slice(raw.index + raw[0].length), rec: raw[1].toLowerCase(), timeHint: null, firstDay: null };
+  if (raw && raw[1].includes(':') && parseRec(raw[1].toLowerCase())) return { s: s.slice(0, raw.index) + ' ' + s.slice(raw.index + raw[0].length), rec: raw[1].toLowerCase(), partHint: null, firstDay: null };
   // Relative completion repeats: "every 2 weeks after completion", "14 days after done", "3 months after finishing".
   const rel = /\s(?:(?:every|each)\s+)?(\d{1,3}|a|an|one|two|three|four|six)\s+(days?|weeks?|months?)\s+after\s+(?:completion|completing|done|finishing|finished)\b/i.exec(s);
   if (rel) {
@@ -222,7 +240,7 @@ function parseRepeat(s: string): { s: string; rec: string | null; timeHint: stri
     const n = nums[rel[1].toLowerCase()] ?? +rel[1];
     const u = rel[2].toLowerCase();
     const unit = u.startsWith('mo') ? 'mo' : u.startsWith('w') ? 'w' : 'd';
-    if (n >= 1) return { s: s.slice(0, rel.index) + ' ' + s.slice(rel.index + rel[0].length), rec: `after:${n}${unit}`, timeHint: null, firstDay: null };
+    if (n >= 1) return { s: s.slice(0, rel.index) + ' ' + s.slice(rel.index + rel[0].length), rec: `after:${n}${unit}`, partHint: null, firstDay: null };
   }
   const rules: [RegExp, (m: RegExpExecArray) => string][] = [
     [/\s(?:on\s+)?the\s+first\s+weekday\s+of\s+(?:the|each|every)\s+month\b/i, () => 'monthly:1wd'],
@@ -249,29 +267,30 @@ function parseRepeat(s: string): { s: string; rec: string | null; timeHint: stri
     // "every Thursday evening": the part of the day right after the rule is its time.
     const after = /^\s+(?:in\s+the\s+)?(morning|afternoon|evening|night)s?\b/i.exec(s.slice(m.index + m[0].length));
     const end = m.index + m[0].length + (after ? after[0].length : 0);
-    const part = (after?.[1] ?? /(morning|afternoon|evening|night)/i.exec(m[0])?.[1])?.toLowerCase() ?? null;
-    const hint = part ? PART_TIME[part === 'night' ? 'tonight' : part] : null;
-    return { s: s.slice(0, m.index) + ' ' + s.slice(end), rec: rec(m), timeHint: hint, firstDay: null };
+    const word = (after?.[1] ?? /(morning|afternoon|evening|night)/i.exec(m[0])?.[1])?.toLowerCase() ?? null;
+    return { s: s.slice(0, m.index) + ' ' + s.slice(end), rec: rec(m), partHint: word ? DAY_WORDS[word] : null, firstDay: null };
   }
-  return { s, rec: null, timeHint: null, firstDay: null };
+  return { s, rec: null, partHint: null, firstDay: null };
 }
 
-const PART_TIME: Record<string, string> = { morning: '09:00', afternoon: '14:00', evening: '18:00', tonight: '20:00' };
-// Loose times: shown as "about" in the preview.
-const LOOSE: [RegExp, string, boolean][] = [
-  [/\s(?:at\s+lunch(?:\s?time)?|(?:at\s+)?lunchtime|over lunch)\b/i, '12:30', false],
-  [/\s(?:first thing(?: in the morning)?)\b/i, '09:00', false],
-  [/\s(?:after work)\b/i, '18:00', false],
-  [/\s(?:by\s+)?(?:the\s+)?end of (?:the\s+)?(?:work\s?)?day\b/i, '17:00', true],
-  [/\s(?:at\s+)?midnight\b/i, '23:59', false],
+const DAY_WORDS: Record<string, DayPart> = { morning: 'morning', afternoon: 'afternoon', evening: 'evening', night: 'tonight' };
+// Loose times: shown as "about" in the preview. The vaguer ones ("before bed") are in vague.ts.
+const LOOSE: [RegExp, DayPart | null][] = [
+  [/\s(?:(?:at|by|before)\s+lunch\s?time|at\s+lunch|lunchtime|over lunch|(?:on|in|during)\s+(?:my\s+)?lunch(?:\s+(?:break|hour))?)\b/i, 'lunch'],
+  [/\s(?:first thing(?: in the morning)?)\b/i, 'morning'],
+  [/\s(?:after work)\b/i, 'evening'],
+  [/\s(?:by|before)\s+midnight\b/i, 'end_of_day'],
+  [/\s(?:at\s+)?midnight\b/i, null],
 ];
+// Before a time: "by 5pm", "before noon", "at around 4".
+const AT = '(?:at|by|before|after|around|about|roughly|approximately|circa|no later than)';
 const HOUR_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10, eleven: 11, twelve: 12 };
 const WORD_NUM: Record<string, number> = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, five: 5, half: 0.5 };
 const hm = (h: number, m: number) => `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 
 export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'en-GB'): Parsed {
   const guesses: Guess[] = [];
-  let s = ` ${fixDateWords(input.replace(/\s+/g, ' ').trim(), guesses)} `;
+  let s = tidyVague(` ${fixDateWords(input.replace(/\s+/g, ' ').trim(), guesses)} `);
   const tags: string[] = [];
   let project: string | null = null;
   let urgency: number | null = null;
@@ -282,6 +301,15 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
   let dueWeek: string | null = null;
   let time: string | null = null;
   let approxTime = false;
+  let part: DayPart | null = null;
+  let fromNow = false;
+  /** The words mean today ("tonight", "before I sleep"), so a time that has gone never means tomorrow. */
+  let sameDay = false;
+  const setPart = (p: DayPart) => {
+    part = p;
+    time = partTime(p);
+    approxTime = true;
+  };
   let reminder: string | null = null;
   let starred = false;
   let energy: Energy | null = null;
@@ -345,7 +373,9 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
       subject = s.slice(m.index);
       const sp = parseQuickAdd(subject.replace(/^\s*(?:about|regarding|re:?|concerning|that|to say|saying|for)\s/i, ' '), now, locale);
       // "Call Dave about the invoice today": a bare today/tomorrow at the end is when to call.
-      const whenToAct = /\b(today|tonight|tomorrow|this evening|asap)\s*[.!]?\s*$/i.test(subject) && !/\b(?:on|is|are|was|happening|starts?|at)\s+(today|tonight|tomorrow)\b/i.test(subject);
+      const whenToAct = /\b(today|tonight|tomorrow|this evening|asap)\s*[.!]?\s*$/i.test(subject) && !/\b(?:on|is|are|was|happening|starts?|at)\s+(today|tonight|tomorrow)\b/i.test(subject)
+        // "…about the invoice before I sleep": so is a deadline at the end, unless it's in what you're saying.
+        || (/^\s*(?:about|regarding|re:?|concerning|for)\s/i.test(subject) && endsWithDeadline(subject));
       subjectDate = whenToAct ? null : sp.due_date;
       if (!whenToAct && (subjectDate || sp.time)) s = s.slice(0, m.index) + ' \u0001 ';
       else subject = null;
@@ -387,6 +417,26 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     }
   }
 
+  // "at some point today", "during the day", "later on": any time, so by the end of that day.
+  const anyTime = s.includes(TODAY_MARK);
+  if (anyTime) {
+    sameDay = true;
+    s = s.split(TODAY_MARK).join(' ');
+  }
+  // "asap", "right now": today, and urgent.
+  s = s.replace(/\s(?:asap|a\.s\.a\.p\.?|as\s+soon\s+as\s+(?:possible|i\s+can|you\s+can)|(?:right|straight)\s+(?:now|away)|immediately|urgently)(?=\s*[.!]?\s*$)/i, () => {
+    sameDay = true;
+    fromNow = true;
+    urgency ??= 4;
+    return ' ';
+  });
+  // "around 4ish", "4pm-ish"
+  s = s.replace(new RegExp(`\\s(?:(${AT})\\s+)?(\\d{1,2}(?::\\d{2})?\\s?(?:am|pm)?)[\\s-]?ish\\b`, 'i'), (all, pre: string | undefined, t: string) => {
+    if (!pre && !/[:m]/i.test(t)) return all;
+    approxTime = true;
+    return ` at ${t}`;
+  });
+
   // Repeats.
   const rep = parseRepeat(s);
   s = rep.s;
@@ -415,6 +465,21 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
         time = hm(sh, sm);
         duration = len;
         s = s.slice(0, range.index) + ' ' + s.slice(range.index + range[0].length);
+      }
+    }
+  }
+
+  // "between 2 and 4pm": a window to do it in, so it starts at 2 but isn't two hours long.
+  if (!time) {
+    const win = /\sbetween\s+(\d{1,2})(?::(\d{2}))?\s?(am|pm)?\s+and\s+(\d{1,2})(?::(\d{2}))?\s?(am|pm)?(?=\s|$|[,.])/i.exec(s);
+    if (win && (win[2] || win[3] || win[5] || win[6])) {
+      const mer = (h: number, ap?: string) => (ap ? (h % 12) + (ap.toLowerCase() === 'pm' ? 12 : 0) : h);
+      let h = mer(+win[1], win[3] ?? win[6]);
+      if (!win[3] && win[6] && h > mer(+win[4], win[6])) h -= 12;
+      if (h >= 0 && h < 24 && +(win[2] ?? 0) < 60) {
+        time = hm(h, +(win[2] ?? 0));
+        approxTime = true;
+        s = s.slice(0, win.index) + ' ' + s.slice(win.index + win[0].length);
       }
     }
   }
@@ -458,9 +523,13 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
 
   // Time of day: "at 3pm", "3:30pm", "at 15:00", "noon", "midday". A bare number is never a time.
   if (!time) {
-    const timeRe = /\s(?:at\s+|@\s*)?(?:(\d{1,2})(?::(\d{2}))?\s?(am|pm)|(\d{1,2})[:.](\d{2})|(noon|midday))(?=\s|$|[,.])/i;
+    const timeRe = new RegExp(`\\s(?:${AT}\\s+(?:${AT}\\s+)?|@\\s*)?(?:(\\d{1,2})(?::(\\d{2}))?\\s?(am|pm)|(\\d{1,2})[:.](\\d{2})|(noon|midday))(?=\\s|$|[,.])`, 'i');
     const atOnly = /\sat\s+(\d{1,2})(?=\s|$|[,.])/i; // "at 9" → 09:00
-    const tm = timeRe.exec(s) ?? atOnly.exec(s);
+    // "by 5", "around 9": only at the end or before a day, and not "raise prices by 5".
+    const byOnly = new RegExp(`\\s${AT}\\s+(?:${AT}\\s+)?(\\d{1,2})(?=\\s*$|[,.]\\s|\\s+(?:today|tonight|tomorrow|on|this|mon|tue|wed|thu|fri|sat|sun))`, 'i');
+    const sum = /\b(?:increase|raise|reduce|cut|lower|drop|grow|multiply|divide|improve|shorten|extend)\b/i.test(s);
+    const by = !timeRe.test(s) && !atOnly.test(s) && !sum ? byOnly.exec(s) : null;
+    const tm = timeRe.exec(s) ?? atOnly.exec(s) ?? by;
     if (tm) {
       let h: number | null = null;
       let min = 0;
@@ -476,41 +545,64 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
         if (h >= 1 && h <= 7) h += 12; // "at 3" means the afternoon
         // "dinner at 8", "drinks at 9": evening plans mean pm.
         else if (h >= 8 && h <= 11 && /\b(dinner|supper|drinks?|party|pub|bar|movie|film|cinema|concert|gig|show|date night|tonight|evening|night)\b/i.test(s)) h += 12;
+        // "by 9" in the afternoon means tonight.
+        else if (by && h >= 8 && h <= 11 && now.getHours() >= h && !/\b(?:tomorrow|morning|next|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b/i.test(s)) h += 12;
       }
       if (h !== null && h < 24 && min < 60) {
         time = hm(h, min);
+        if (/\b(?:after|around|about|roughly|approximately|circa)\b/i.test(tm[0])) approxTime = true;
         s = s.slice(0, tm.index) + ' ' + s.slice(tm.index + tm[0].length);
       }
     }
   }
 
-  // Loose times: lunchtime, first thing, after work, end of day, midnight.
+  // Loose times: lunchtime, first thing, after work, midnight.
   if (!time)
-    for (const [re, t, today] of LOOSE) {
+    for (const [re, p] of LOOSE) {
       const m = re.exec(s);
       if (!m) continue;
-      time = t;
-      approxTime = true;
-      if (today && !due) due = ymd(now);
+      if (p) setPart(p);
+      else time = '23:59';
+      if (p === 'end_of_day') sameDay = true;
       s = s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length);
       break;
     }
 
+  // Vague times: "before I sleep", "by the end of the day", "after lunch", "in a bit" (vague.ts).
+  let leaving = false;
+  if (!time) {
+    const v = readVague(s);
+    if (v) {
+      s = v.s;
+      sameDay ||= v.day === 'today';
+      leaving = v.day === 'leaving';
+      if (v.part) setPart(v.part);
+      if (v.inMinutes) {
+        fromNow = true;
+        approxTime = true;
+        const t = new Date(now.getTime() + v.inMinutes * 60_000);
+        t.setMinutes(Math.ceil(t.getMinutes() / 5) * 5, 0, 0);
+        time = hm(t.getHours(), t.getMinutes());
+        due = ymd(t);
+      }
+    }
+  }
+
   // Parts of the day, only next to a date word ("tomorrow morning") or as "this evening" / "tonight".
   if (!time) {
-    const part = /(\b(?:today|tomorrow|mon|tue|wed|thu|fri|sat|sun)[a-z]*\s+|\bthis\s+|\bin\s+the\s+)(morning|afternoon|evening)\b/i.exec(s);
-    if (part) {
-      time = PART_TIME[part[2].toLowerCase()];
-      approxTime = true;
-      const keep = /^(this|in)\b/i.test(part[1]) ? ' today ' : part[1];
-      s = s.slice(0, part.index) + keep + s.slice(part.index + part[0].length);
+    const m = /(\b(?:today|tomorrow|mon|tue|wed|thu|fri|sat|sun)[a-z]*\s+|\bthis\s+|\bin\s+the\s+)(morning|afternoon|evening|night)\b/i.exec(s);
+    if (m && !(/^in\b/i.test(m[1]) && /night/i.test(m[2]))) {
+      const word = m[2].toLowerCase();
+      setPart(DAY_WORDS[word]);
+      // "this evening" is today. "in the morning" is the next one: said at night, that's tomorrow.
+      const keep = /^this\b/i.test(m[1]) ? ' today ' : /^in\b/i.test(m[1]) ? ' ' : m[1];
+      if (/^this\b/i.test(m[1])) sameDay = true;
+      s = s.slice(0, m.index) + keep + s.slice(m.index + m[0].length);
     } else if (/\btonight\b/i.test(s)) {
-      time = PART_TIME.tonight;
-      approxTime = true;
-    } else if (rep.timeHint) {
-      time = rep.timeHint;
-      approxTime = true;
-    }
+      setPart('tonight');
+      sameDay = true;
+    } else if (rep.partHint) setPart(rep.partHint);
+    else if (anyTime) setPart('end_of_day');
   }
 
   // Start / defer date: "starts Monday", "starting tomorrow", "defer until 2026-12-20", "defer to Friday".
@@ -553,13 +645,23 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
   // Flexible this-week phrases ("this week", "sometime this week", "during the week", "in the week").
   // Runs after exact date rules so "end of this week" / "Friday this week" stay dated.
   if (!due && !dueWeek && !time) {
-    const flexThis = /\s(?:(?:sometime|anytime|at some point)\s+)?(?:(?:during|in|for|over|by)\s+)?this\s+week\b|\s(?:(?:sometime|anytime|at some point)\s+)?(?:during|in)\s+the\s+week\b/i.exec(s);
+    const flexThis = /\s(?:(?:sometime|anytime|at some point)\s+)?(?:(?:during|in|for|over|by|within|later|early)\s+)?this\s+week\b|\s(?:(?:sometime|anytime|at some point)\s+)?(?:during|in|within)\s+the\s+week\b/i.exec(s);
     if (flexThis) {
       dueWeek = isoWeek(now);
       s = s.slice(0, flexThis.index) + ' ' + s.slice(flexThis.index + flexThis[0].length);
     }
   }
 
+  // Words that mean today. A repeat starts on its own first day instead.
+  // Past midnight and still up, "before bed" belongs to the day that's ending.
+  const today0 = ymd(now);
+  if (sameDay && !due && !dueWeek && !recurrence) due = dayFor(part, now);
+  // "Before I leave": today, or in the evening probably tomorrow. Either way, offer the other.
+  if (leaving && !due && !dueWeek && !recurrence) {
+    const evening = now.getHours() >= 18;
+    due = ymd(addDays(now, evening ? 1 : 0));
+    if (evening) ambiguous = [{ label: 'Tomorrow', due }, { label: 'Today', due: today0 }];
+  }
   // A time with no date: today, or tomorrow if that time has already gone ("call Sam at 9am" at 9pm).
   if (time && !due && !recurrence) {
     const [h, m] = time.split(':').map(Number);
@@ -584,6 +686,7 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     .trim()
     .replace(/\s+([,.;:!?])/g, '$1')
     .replace(/^and\s+/i, '')
+    .replace(wantsReminder ? /^to\s+/i : /^,\s*/, '')
     .replace(/[\s,;:-]+$/g, '')
     .replace(/\s+(?:and|at|by)$/i, '')
     .trim();
@@ -598,7 +701,9 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     urgency,
     minutes,
     duration,
-    approxTime,
+    approxTime: approxTime && !!time,
+    part,
+    fromNow,
     recurrence,
     reminder,
     starred,
@@ -652,7 +757,7 @@ export function spokenNumbers(text: string): string {
     .replace(/\b([ap])\.?\s?m\b\.?/gi, (_, x: string) => `${x.toLowerCase()}m`)
     .replace(/\bo'?\s?clock\b/gi, "o'clock")
     // "at four thirty pm", "four o'clock", "by ten am", "half past four" keeps words for the parser
-    .replace(new RegExp(`\\b(at|by|from|until|till|to|around|about)\\s+(${hour})(?:\\s+(${mins}))?(?:\\s+(am|pm|o'clock))?\\b`, 'gi'), (_, pre: string, h: string, m?: string, ap?: string) => {
+    .replace(new RegExp(`\\b(at|by|before|after|from|until|till|to|around|about)\\s+(${hour})(?:\\s+(${mins}))?(?:\\s+(am|pm|o'clock))?\\b`, 'gi'), (_, pre: string, h: string, m?: string, ap?: string) => {
       let hh = NUM[h.toLowerCase()];
       const mm = m ? MIN_WORDS[m.toLowerCase()] : 0;
       const suffix = ap && ap.toLowerCase() !== "o'clock" ? ap.toLowerCase() : '';

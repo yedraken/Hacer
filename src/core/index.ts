@@ -7,6 +7,7 @@ export * from './files';
 export * from './views';
 export * from './hold';
 export * from './nlp';
+export * from './dayparts';
 export * from './gtd';
 export * from './calendar';
 export * from './offline';

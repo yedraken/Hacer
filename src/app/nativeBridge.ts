@@ -2,7 +2,7 @@
 import { systemNotify } from '../adapters/notify';
 import { platform } from '../adapters/platform';
 import type { SpeechSession } from '../adapters/speech';
-import { HABITS_PATH, addDaysStr, currentWeek, isDone, journalPath, parseHabits, parseJournal, isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, thisWeekTasks, todayStr, topQuickWins, weekLabel, widgetSnapshot, type Task } from '../core';
+import { HABITS_PATH, addDaysStr, currentWeek, isDone, journalPath, parseHabits, parseJournal, isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, thisWeekTasks, todayStr, topQuickWins, weekLabel, whenLabel, widgetSnapshot, type Task } from '../core';
 import { localDb } from '../storage/db';
 import type { Runtime } from './runtime';
 import { settings } from './settings';
@@ -165,7 +165,7 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
         .concat(tasks.filter((t) => t.status !== 'done' && ((!!t.due_date && t.due_date > todayStr()) || (!t.due_date && !!t.due_week && t.due_week > curW))).sort((a, b) => ((a.due_date ?? a.due_week!) < (b.due_date ?? b.due_week!) ? -1 : 1)).slice(0, 20))
         .filter((t, i, all) => all.findIndex((x) => x.path === t.path) === i)
         .slice(0, 60)
-        .map((t) => ({ path: t.path, title: t.title, minutes: t.estimated_minutes, project: t.project, quick: isQuickWin(t), due: t.due_date, week: t.due_week ?? null, time: t.due_time ?? null }));
+        .map((t) => ({ path: t.path, title: t.title, minutes: t.estimated_minutes, project: t.project, quick: isQuickWin(t), due: t.due_date, week: t.due_week ?? null, time: whenLabel(t) || null }));
       // Progress widget: today's numbers, streak and habits.
       const today = todayStr();
       const doneOn = (t: Task) => (t.completed_at ? t.completed_at.slice(0, 10) : null);
@@ -213,7 +213,7 @@ export async function finishAndroidCapture(): Promise<void> {
 
 export { captureAndConfirm };
 
-const detailOf = (t: Task) => [t.due_time, !t.due_date && t.due_week ? weekLabel(t.due_week)?.text : '', `${t.estimated_minutes} min`, t.project !== 'Inbox' ? t.project : ''].filter(Boolean).join(' · ');
+const detailOf = (t: Task) => [whenLabel(t), !t.due_date && t.due_week ? weekLabel(t.due_week)?.text : '', `${t.estimated_minutes} min`, t.project !== 'Inbox' ? t.project : ''].filter(Boolean).join(' · ');
 
 async function skipOne(path: string) {
   const k = `skipOne-${todayStr()}`;

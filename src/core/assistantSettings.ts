@@ -1,3 +1,4 @@
+import { DAY_PARTS, PART_LABEL } from './dayparts';
 // S33 assistant: the app settings it may read and change, with the values each one accepts.
 // Pure data and checks; app/assistant.ts applies them (and undoes them) through settings.update.
 // Keys are paths into AppSettings ("reminders.defaultBefore"); tests check they all exist.
@@ -62,6 +63,7 @@ export const SETTING_SPECS: Record<string, SettingSpec> = {
   doneStay: S('Done tasks', 'hide|day|keep (hide at once, keep until tomorrow, keep until cleared)', oneOf('hide', 'day', 'keep')),
   keepMyOrder: S('Keep my Today order the next day', 'true|false', bool),
   importantIncludesUrgent: S('Important also shows urgency 4–5', 'true|false', bool),
+  ...Object.fromEntries(DAY_PARTS.map((p) => [`dayTimes.${p}`, S(`Your day: ${PART_LABEL[p]}`, 'HH:MM', time)])),
   rolloverTime: S('Evening roll-over time', 'HH:MM', time),
   rolloverMode: S('Unfinished tasks', 'snowball|morning|clean', oneOf('snowball', 'morning', 'clean')),
   incubatorDay: S('Someday ideas day', '0-6 (0 = Sunday)', int(0, 6)),

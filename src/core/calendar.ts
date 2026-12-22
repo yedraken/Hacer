@@ -1,7 +1,8 @@
 // Calendar support: spotting events, task times (due_time), iCalendar (.ics) output and Google Calendar links.
 import { tokenize } from './normalize';
 import { rrule } from './recurrence';
-import type { Parsed } from './nlp';
+import { isDeadlinePart } from './dayparts';
+import { isArranging, type Parsed } from './nlp';
 import type { Task } from './types';
 
 export const EVENT_TAG = 'event';
@@ -18,12 +19,19 @@ const WITH_SOCIAL = /\b(lunch|dinner|coffee|drinks|catch ?up|meeting|call|chat)\
  * Does this capture look like something that happens at a time (a meeting, an appointment)
  * rather than a to-do? A time of day plus a date is a strong signal; event words help.
  */
-export function looksLikeEvent(raw: string, parsed: Pick<Parsed, 'time' | 'due_date'> & { subjectDate?: string | null }): boolean {
+export function looksLikeEvent(raw: string, parsed: Pick<Parsed, 'time' | 'due_date'> & { subjectDate?: string | null; part?: Parsed['part']; fromNow?: boolean }): boolean {
   if (parsed.subjectDate !== undefined && parsed.subjectDate !== null) return false; // a message about an event isn't the event
   // "Prepare slides for the meeting on Friday", "buy a present for Ana's birthday": a deadline, not the event.
   if (/^\s*(?:prepare|prep|buy|get|pack|print|write|finish|draft|plan|bring|collect|pick up|make|wrap|practise|practice|revise for|study for|read up)\b/i.test(raw) && /\bfor\b/i.test(raw)) return false;
   const words = new Set(tokenize(raw));
   const eventWord = EVENT_WORDS.some((w) => words.has(w)) || WITH_SOCIAL.test(raw);
+  // "Bins out before bed", "clean the kitchen tonight": a job for that part of the day, not an appointment.
+  // "Drinks with Sam tonight" still is one.
+  if (parsed.part || parsed.fromNow) {
+    if (parsed.fromNow || isDeadlinePart(parsed.part) || isArranging(raw)) return false;
+    const rest = new Set(tokenize(raw.replace(/\b(?:before|by|after|at|over|on|during)\s+(?:my\s+|the\s+)?(?:lunch|dinner|breakfast)(?:\s?time)?\b/gi, ' ')));
+    return EVENT_WORDS.some((w) => rest.has(w));
+  }
   if (parsed.time && (parsed.due_date || eventWord)) return true;
   return eventWord && !!parsed.due_date && /\b(meeting|appointment|appt|interview|dentist|doctor|wedding|flight|party|birthday|concert|webinar|conference)\b/i.test(raw);
 }

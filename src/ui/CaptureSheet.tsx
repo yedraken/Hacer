@@ -2,7 +2,7 @@
 // The live preview shows what was understood, including guesses ("tomorrow (from ‘tmmr’)").
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { platform } from '../adapters/platform';
-import { describeRec, guessLabel, normalizeSpoken, parseQuickAdd, weekLabel } from '../core';
+import { PART_LABEL, dayAndWhen, describeRec, guessLabel, normalizeSpoken, parseQuickAdd, weekLabel } from '../core';
 import { useApp } from './ctx';
 import { Mic, Plus, ICON } from './icons';
 import { chip } from './kit';
@@ -30,8 +30,9 @@ export function Preview({ text, pick, onPick }: { text: string; pick?: string | 
     </span>
   ) : null;
   const bits: string[] = [];
-  if (p.due_date) bits.push(`${dueLabel(p.due_date)?.text}${p.time ? ` ${p.approxTime ? 'about ' : ''}${p.time}` : ''}`);
+  if (p.due_date) bits.push(p.part ? dayAndWhen(dueLabel(p.due_date, p.part)?.text ?? '', { due_date: p.due_date, due_time: null, due_part: p.part }) : `${dueLabel(p.due_date)?.text}${p.time ? ` ${p.approxTime ? 'about ' : ''}${p.time}` : ''}`);
   else if (p.due_week) bits.push(weekLabel(p.due_week)?.text ?? p.due_week);
+  else if (p.part) bits.push(PART_LABEL[p.part]);
   else if (p.time) bits.push(`today ${p.time}`);
   if (p.duration) bits.push(`${p.duration} min`);
   else if (p.minutes) bits.push(`${p.minutes}m`);
@@ -206,6 +207,12 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
           )}
           <button type="button" className={chip(false)} onClick={() => add('tomorrow')}>
             Tomorrow
+          </button>
+          <button type="button" className={chip(false)} onClick={() => add('by the end of the day')}>
+            End of day
+          </button>
+          <button type="button" className={chip(false)} onClick={() => add('before bed')}>
+            Before bed
           </button>
           <button type="button" className={chip(false)} onClick={() => add('this week')}>
             This week

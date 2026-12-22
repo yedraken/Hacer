@@ -183,7 +183,7 @@ export function FocusOverlay({ onClose }: { onClose: () => void }) {
   const [nudge, setNudge] = useState('');
   useEffect(() => void habitNudge(habits, hlogs).then(setNudge), [habits, hlogs]);
   const plan = useMemo(() => planToday({ tasks, locked, limit: Math.max(5, s.focusLimit) }), [tasks, locked, s.focusLimit]);
-  const pool = [...plan.fixed, ...plan.due, ...plan.suggested];
+  const pool = [...plan.fixed, ...plan.due, ...plan.loose, ...plan.suggested];
   const deep = pool.find(isDeepWork) ?? pool.find((t) => t.estimated_minutes >= 30);
   const quick = pool.filter(isQuickWin).slice(0, 3);
   const decayed = tasks

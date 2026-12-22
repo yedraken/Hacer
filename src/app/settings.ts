@@ -1,6 +1,6 @@
 // Non-secret, per-device settings (never contain keys; taxonomy synced separately via /_config/taxonomy.json).
 import { DEFAULT_AI_SETTINGS, type AiSettings } from '../ai/providers';
-import { CATEGORIES, DEFAULT_ENERGY_HOURS, type Context, type EnergyHours, type SavedView } from '../core';
+import { CATEGORIES, DEFAULT_DAY_TIMES, DEFAULT_ENERGY_HOURS, setDayTimes, type Context, type DayPart, type EnergyHours, type SavedView } from '../core';
 import { localDb } from '../storage/db';
 
 export type Theme = 'auto' | 'light' | 'night';
@@ -92,6 +92,8 @@ export interface AppSettings {
   zen: { mode: 'auto' | 'ask' | 'off'; threshold: number };
   /** §5.1 */
   rolloverTime: string;
+  /** "Your day": roughly when each part of the day is, for reminders (see core/dayparts.ts). */
+  dayTimes: Record<DayPart, string>;
   keepMyOrder: boolean;
   /** A18 */
   incubatorDay: number;
@@ -168,6 +170,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   wifiContexts: {},
   zen: { mode: 'auto', threshold: 30 },
   rolloverTime: '21:00',
+  dayTimes: DEFAULT_DAY_TIMES,
   keepMyOrder: false,
   incubatorDay: 0,
   incubatorTime: '10:00',
@@ -208,16 +211,19 @@ export const settings = {
       reminders: { ...DEFAULT_SETTINGS.reminders, ...saved?.reminders },
       zen: { ...DEFAULT_SETTINGS.zen, ...saved?.zen },
       energyHours: { ...DEFAULT_SETTINGS.energyHours, ...saved?.energyHours },
+      dayTimes: { ...DEFAULT_DAY_TIMES, ...saved?.dayTimes },
     };
     if (!current.deviceId) {
       current.deviceId = Math.random().toString(36).slice(2, 10);
       await localDb.kv.set('settings', current);
     }
+    setDayTimes(current.dayTimes);
     listeners.forEach((l) => l(current));
     return current;
   },
   async update(patch: Partial<AppSettings>): Promise<void> {
     current = { ...current, ...patch };
+    setDayTimes(current.dayTimes);
     await localDb.kv.set('settings', current);
     listeners.forEach((l) => l(current));
   },

@@ -185,4 +185,22 @@ describe('assistant end-to-end: categories, @contexts, due_week, and Undo', () =
     expect(finalOpen).toHaveLength(20);
     expect(finalOpen.every((t) => t.due_week === currentWeek() && t.due_date === null && t.category === 'Admin')).toBe(true);
   });
+
+  it('loose times from capture to file: kept off the calendar, not bumped when Today is full, swapped with exact times', async () => {
+    await settings.update({ calendarMode: 'auto', focusLimit: 1 });
+    await (await svc.capture('water plants today', 'typed', { snackbar: false }))!.done;
+    const bins = (await (await svc.capture('take the bins out before I sleep', 'typed', { snackbar: false }))!.done)!;
+    expect(bins).toMatchObject({ title: 'Take the bins out', due_part: 'before_bed', due_time: null });
+    expect(bins.due_date).toBeTruthy();
+    expect(bins.tags).not.toContain('event');
+    const drinks = (await (await svc.capture('drinks with Sam tomorrow night', 'typed', { snackbar: false }))!.done)!;
+    expect(drinks).toMatchObject({ due_part: null, due_time: '20:00' });
+    expect(drinks.tags).toContain('event');
+
+    const timed = await svc.update(bins.path, { due_time: '21:15' }, { skipTodayCheck: true });
+    expect(timed).toMatchObject({ due_time: '21:15', due_part: null });
+    const loose = await svc.update(bins.path, { due_part: 'end_of_day' }, { skipTodayCheck: true });
+    expect(loose).toMatchObject({ due_time: null, due_part: 'end_of_day' });
+    expect(await svc.update(bins.path, { due_date: null })).toMatchObject({ due_date: null, due_part: null });
+  });
 });

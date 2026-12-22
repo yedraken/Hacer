@@ -1,5 +1,6 @@
 // Round 3 core: pipeline mirror (S19), statuses (S19), snooze (S22), dependencies (S24),
 // rollover modes (S23), T-shirt sizes (D27), chips (S20), auto-archive.
+import { isPastDue } from './dayparts';
 import { addDays, ymd } from './dates';
 import { IMPORTANT_TAG, type Chip, type PipelineState, type Task } from './types';
 
@@ -107,8 +108,7 @@ export type RolloverMode = 'snowball' | 'morning' | 'clean';
 
 /** Unfinished tasks from before today that a rollover would touch (repeats, events, snoozed are left alone). */
 export function missedTasks(tasks: Task[], now = new Date()): Task[] {
-  const today = ymd(now);
-  return tasks.filter((t) => t.status !== 'done' && t.due_date && t.due_date < today && !t.recurrence && !t.tags.includes('event') && !isSnoozed(t, now));
+  return tasks.filter((t) => t.status !== 'done' && isPastDue(t, now) && !t.recurrence && !t.tags.includes('event') && !isSnoozed(t, now));
 }
 
 export function daysOverdue(t: Task, now = new Date()): number {

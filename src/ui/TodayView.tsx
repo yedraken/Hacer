@@ -7,7 +7,7 @@ import { externalBusy, readBusy } from '../app/calendarSync';
 import { composeDigest } from '../app/digest';
 import { showSnackbar } from '../app/events';
 import { settings } from '../app/settings';
-import { contextKey, contextsInUse, fitsWindow, freeWindow, isMuted, isPlaceContext, matchSavedView, planToday, routeByEnergy, thisWeekTasks, todayStr, type CalendarBusy, type SavedView, type Task } from '../core';
+import { clockOf, contextKey, contextsInUse, dayAndWhen, fitsWindow, freeWindow, isMuted, isPlaceContext, matchSavedView, planToday, routeByEnergy, thisWeekTasks, todayStr, type CalendarBusy, type SavedView, type Task } from '../core';
 import { Cards } from './Cards';
 import { useApp } from './ctx';
 import { FocusTimer } from './FocusMode';
@@ -193,8 +193,9 @@ export function TodayView() {
   const ctx = activeContext();
   const win = freeWindow(busy, now);
   const pool = [...plan.due, ...plan.suggested];
+  const looseShown = showMuted ? plan.loose : plan.loose.filter((t) => !outOfContext(t, ctx));
   const weekAll = useMemo(() => thisWeekTasks(tasks, now, locked), [tasks, now, locked]);
-  const muted = [...pool, ...weekAll].filter((t) => outOfContext(t, ctx));
+  const muted = [...pool, ...plan.loose, ...weekAll].filter((t) => outOfContext(t, ctx));
   const afterMute = showMuted ? pool : pool.filter((t) => !muted.includes(t));
   const weekList = showMuted ? weekAll : weekAll.filter((t) => !muted.includes(t));
   const fits = afterMute.filter((t) => fitsWindow(t, win?.minutes ?? null));
@@ -209,7 +210,7 @@ export function TodayView() {
   const activeViewTasks = useMemo(() => (activeView ? matchSavedView(tasks, activeView, now) : []), [activeView, tasks, now]);
   const soon = tasks
     .filter((t) => t.status !== 'done' && t.due_date && t.due_date > todayStr(now))
-    .sort((a, b) => (a.due_date! + (a.due_time ?? '') < b.due_date! + (b.due_time ?? '') ? -1 : 1))
+    .sort((a, b) => (a.due_date! + (clockOf(a) ?? '') < b.due_date! + (clockOf(b) ?? '') ? -1 : 1))
     .slice(0, 6);
   const total = list.reduce((sum, t) => sum + t.estimated_minutes, 0);
 
@@ -263,11 +264,17 @@ export function TodayView() {
       {desk && <HabitRow />}
       <Round3Cards />
       <Cards />
-      <TaskViews scope="today" tasks={[...new Set([...plan.fixed, ...list, ...weekList])]}>
+      <TaskViews scope="today" tasks={[...new Set([...plan.fixed, ...looseShown, ...list, ...weekList])]}>
         {plan.fixed.length > 0 && !xl && (
           <>
             <SectionTitle>Fixed</SectionTitle>
             <TaskList tasks={plan.fixed} listKey={null} testId="today-fixed" />
+          </>
+        )}
+        {looseShown.length > 0 && (
+          <>
+            <SectionTitle>Through the day</SectionTitle>
+            <TaskList tasks={looseShown} listKey={null} testId="today-loose" />
           </>
         )}
         <SectionTitle
@@ -304,7 +311,7 @@ export function TodayView() {
             onKeep={(t) => void rt.service.addToToday(t.path)}
             onSkip={(t) => void rt.service.skipToday(t.path).then(() => rt.service.skippedToday().then(setSkipped))}
           />
-        ) : (
+        ) : looseShown.length ? null : (
           <Empty action={{ label: 'Add a task', onClick: () => window.dispatchEvent(new CustomEvent('new-task')) }}>Nothing planned for today. Add something, or pull one in from the Inbox.</Empty>
         )}
         {weekList.length > 0 && (
@@ -370,7 +377,7 @@ export function TodayView() {
               <ul className="flex flex-col gap-1.5">
                 {soon.map((t) => (
                   <li key={t.path} className="flex gap-3 text-[14px] text-ink">
-                    <span className="w-20 shrink-0 text-pencil">{dueLabel(t.due_date)?.text}{t.due_time ? ` ${t.due_time}` : ''}</span>
+                    <span className="w-20 shrink-0 text-pencil">{dayAndWhen(dueLabel(t.due_date)?.text ?? '', t)}</span>
                     <span className="truncate">{t.title}</span>
                   </li>
                 ))}
