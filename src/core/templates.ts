@@ -63,6 +63,6 @@ export function templateFromTasks(tasks: Task[]): { name: string; content: strin
     .map((t) => {
       const off = start && t.due_date ? Math.round((parseYmd(t.due_date).getTime() - parseYmd(start).getTime()) / 86_400_000) : null;
       const notes = [off !== null ? (off === 0 ? 'Due: start' : `Due: +${off}d`) : '', t.notes].filter(Boolean).join('\n\n');
-      return { name: t.title, content: serializeTask({ ...t, due_date: null, due_time: null, reminder: null, rank: null, calendar_event: null, completed_at: null, notes, subtasks: t.subtasks.map((s) => ({ ...s, done: false })) }) };
+      return { name: t.title, content: serializeTask({ ...t, due_date: null, due_time: null, due_part: null, reminder: null, rank: null, calendar_event: null, completed_at: null, notes, subtasks: t.subtasks.map((s) => ({ ...s, done: false })) }) };
     });
 }

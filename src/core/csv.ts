@@ -1,6 +1,7 @@
 // Spreadsheets: export tasks as CSV (generic, or Todoist's import format) and import CSV from other
 // to-do apps (Todoist, TickTick, Microsoft To Do via exports, Asana, Trello, plain spreadsheets).
 import { describeRec } from './recurrence';
+import { asDayPart, whenLabel, type DayPart } from './dayparts';
 import { parseQuickAdd } from './nlp';
 import { IMPORTANT_TAG, MINUTES, type Minutes, type Task } from './types';
 
@@ -93,7 +94,7 @@ export function tasksToRows(tasks: Task[], format: CsvFormat = 'spreadsheet'): s
       t.status === 'done' ? 'Done' : t.custom_status || (t.status === 'doing' ? 'In progress' : 'To do'),
       t.project,
       t.due_date ?? '',
-      t.due_time ?? '',
+      whenLabel(t),
       t.recurrence ? describeRec(t.recurrence) : '',
       tagList(t),
       t.tags.includes(IMPORTANT_TAG) ? 'Yes' : '',
@@ -176,6 +177,8 @@ export interface Draft {
   project: string | null;
   due_date: string | null;
   due_time: string | null;
+  /** "before bed", when the time column says that instead of a time. */
+  due_part?: DayPart | null;
   recurrence: string | null;
   tags: string[];
   urgency: number | null;
@@ -188,7 +191,7 @@ export interface Draft {
 const pad = (n: number) => String(n).padStart(2, '0');
 
 /** ISO, 2026-12-04 10:00, 04/12/2026 (day first unless that's impossible), "Dec 4 2026", or words like "tomorrow". */
-export function parseDateCell(v: string, dayFirst = true, now = new Date()): { date: string | null; time: string | null; recurrence: string | null } {
+export function parseDateCell(v: string, dayFirst = true, now = new Date()): { date: string | null; time: string | null; recurrence: string | null; part?: DayPart | null } {
   const s = v.trim();
   if (!s) return { date: null, time: null, recurrence: null };
   let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2}))?/.exec(s);
@@ -213,7 +216,7 @@ export function parseDateCell(v: string, dayFirst = true, now = new Date()): { d
   }
   // Words ("tomorrow", "every monday at 9"): the quick-add parser.
   const p = parseQuickAdd(`x ${s}`, now);
-  return { date: p.due_date, time: p.time, recurrence: p.recurrence };
+  return { date: p.due_date, time: p.part ? null : p.time, recurrence: p.recurrence, part: p.part };
 }
 
 /** 04/12/2026: day first or month first? The data decides when it can (a 13+ in either place). */
@@ -285,6 +288,7 @@ export function rowsToDrafts(rows: string[][], mapping: Field[], opts: { dayFirs
     }
     const when = parseDateCell(get(r, 'due'), opts.dayFirst ?? true, opts.now);
     const time = get(r, 'time') ? parseDateCell(`2000-01-01 ${get(r, 'time')}`).time ?? (/^\d{1,2}:\d{2}$/.test(get(r, 'time')) ? get(r, 'time').padStart(5, '0') : null) : when.time;
+    const part = when.date ? (asDayPart(get(r, 'time')) ?? (time ? null : (when.part ?? null))) : null;
     const rep = get(r, 'repeat') ? parseQuickAdd(`x ${/^(every|each|daily|weekly|monthly|yearly|weekdays)/i.test(get(r, 'repeat')) ? get(r, 'repeat') : `every ${get(r, 'repeat')}`}`, opts.now).recurrence : null;
     const pr = priorityOf(get(r, 'priority'), todoist);
     const status = get(r, 'status');
@@ -297,7 +301,8 @@ export function rowsToDrafts(rows: string[][], mapping: Field[], opts: { dayFirs
       notes: get(r, 'notes'),
       project: get(r, 'project') || section,
       due_date: when.date,
-      due_time: time,
+      due_time: part ? null : time,
+      due_part: part,
       recurrence: rep ?? when.recurrence,
       tags: [...tags],
       urgency: pr.urgency,

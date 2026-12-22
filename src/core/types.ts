@@ -1,5 +1,7 @@
 // Task model. A task IS a Markdown file with YAML frontmatter (spec §2).
 
+import type { DayPart } from './dayparts';
+
 export const CATEGORIES = ['Work', 'Home', 'Admin', 'Errands', 'Learning'] as const;
 export type Category = string;
 
@@ -33,6 +35,8 @@ export interface TaskMeta {
   recurrence?: string | null;
   /** "16:45" */
   due_time?: string | null;
+  /** Instead of due_time: morning | lunch | afternoon | end_of_work | evening | tonight | end_of_day | before_bed */
+  due_part?: DayPart | null;
   /** Absolute local "2026-12-04T16:30", or an offset from the task's time: "-15m", "-1h", "0". */
   reminder?: string | null;
   /** Manual order key (fractional index). */

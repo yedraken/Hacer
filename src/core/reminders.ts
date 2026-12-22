@@ -1,6 +1,9 @@
 // Reminders (A20). `reminder` is an absolute local time or an offset from the task's time.
 import { at, ymd } from './dates';
+import { partReminderAt, partTime, whenLabel } from './dayparts';
 import type { Task } from './types';
+
+type Remindable = Pick<Task, 'reminder' | 'due_date' | 'due_time' | 'status'> & Partial<Pick<Task, 'id' | 'due_part'>>;
 
 const ABS = /^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2})$/;
 const OFF = /^(-?\d+)\s*(m|h)?$/i;
@@ -12,10 +15,10 @@ export function parseOffset(r: string): number | null {
 }
 
 /**
- * When this task's reminder fires, or null. With no explicit reminder, timed tasks use the default
+ * When this task's reminder fires, or null. With no explicit reminder, tasks with a time or a part of the day use the default
  * offset (minutes before; null = off). Done tasks never remind.
  */
-export function reminderAt(t: Pick<Task, 'reminder' | 'due_date' | 'due_time' | 'status'>, defaultBefore: number | null = 10): Date | null {
+export function reminderAt(t: Remindable, defaultBefore: number | null = 10): Date | null {
   if (t.status === 'done') return null;
   const r = t.reminder?.trim();
   if (r) {
@@ -24,10 +27,11 @@ export function reminderAt(t: Pick<Task, 'reminder' | 'due_date' | 'due_time' | 
     if (abs) return at(abs[1], `${abs[2]}:${abs[3]}`);
     const off = parseOffset(r);
     if (off === null || !t.due_date) return null;
-    const base = at(t.due_date, t.due_time ?? '09:00');
+    const base = at(t.due_date, t.due_time ?? (t.due_part ? partTime(t.due_part) : '09:00'));
     return new Date(base.getTime() + off * 60_000);
   }
-  if (defaultBefore === null || !t.due_date || !t.due_time) return null;
+  if (defaultBefore === null || !t.due_date) return null;
+  if (!t.due_time) return t.due_part ? partReminderAt(t, defaultBefore) : null;
   return new Date(at(t.due_date, t.due_time).getTime() - defaultBefore * 60_000);
 }
 
@@ -51,7 +55,7 @@ export function upcomingReminders(tasks: Task[], now = new Date(), opts: { defau
     if (!d) continue;
     const ms = d.getTime();
     if (ms < now.getTime() - grace || ms > now.getTime() + horizon) continue;
-    const when = t.due_time ? `${t.due_date === ymd(now) ? 'Today' : t.due_date} ${t.due_time}` : (t.due_date ?? '');
+    const when = whenLabel(t) ? `${t.due_date === ymd(now) ? 'Today' : t.due_date} ${whenLabel(t)}` : (t.due_date ?? '');
     out.push({ id: t.id, path: t.path, title: t.title, at: ms, body: [when, `${t.estimated_minutes} min`, t.project].filter(Boolean).join(' · ') });
   }
   return out.sort((a, b) => a.at - b.at);
@@ -69,7 +73,7 @@ export function reminderPicks(now = new Date()): { label: string; value: string 
   return picks;
 }
 
-export function describeReminder(t: Pick<Task, 'reminder' | 'due_date' | 'due_time' | 'status'>, defaultBefore: number | null): string {
+export function describeReminder(t: Remindable, defaultBefore: number | null): string {
   const d = reminderAt(t, defaultBefore);
   if (!d) return '';
   const today = ymd(new Date());

@@ -2,6 +2,7 @@
 // Pure functions; the app layer (app/assistant.ts) calls the model and applies the changes.
 import { CATEGORIES, IMPORTANT_TAG, MINUTES, type Category, type Energy, type Minutes, type Task } from './types';
 import { derivePipeline, isSnoozed } from './round3';
+import { asDayPart, DAY_PARTS, PART_LABEL, partTime, type DayPart } from './dayparts';
 import { dayLabel, parseQuickAdd } from './nlp';
 import { describeRec, formatRec, isWeekBasedRec, parseRec, repeatStart } from './recurrence';
 import { addWeeks, currentWeek, isValidWeek, weekLabel } from './dates';
@@ -22,6 +23,8 @@ export interface TaskFields {
   /** Flexible week without a specific day ("YYYY-Www", e.g. "2026-W51"); null clears. */
   due_week?: string | null;
   due_time?: string | null;
+  /** "before_bed", "end_of_day"…: a part of the day instead of a time. */
+  due_part?: DayPart | null;
   estimated_minutes?: Minutes;
   urgency_score?: number;
   energy_level?: Energy | null;
@@ -91,6 +94,7 @@ export interface MiniTask {
   start?: string;
   week?: string;
   time?: string;
+  part?: string;
   min: number;
   urg: number;
   energy?: string;
@@ -135,6 +139,7 @@ export function minimizeTasks(tasks: Task[], now = new Date()): MiniTask[] {
       if (t.start_date) m.start = t.start_date;
       if (t.due_week) m.week = t.due_week;
       if (t.due_time) m.time = t.due_time;
+      else if (t.due_part) m.part = t.due_part;
       if (t.energy_level) m.energy = t.energy_level;
       if (t.category) m.category = t.category;
       if (t.tags.length) m.tags = t.tags.slice(0, 6);
@@ -199,7 +204,7 @@ function schema(o: PromptOptions): string {
   return `Reply with ONLY one JSON object, no markdown fences:
 {"chat_reply": "<short answer for the user>", "mutations": [ ... ]}
 Each mutation is one of:
-{"action":"CREATE_TASK","payload":{"title":"...","start_date":"YYYY-MM-DD"|null,"due_date":"YYYY-MM-DD"|null,"due_week":"YYYY-Www"|"this_week"|"next_week"|null,"due_time":"HH:MM"|null,"repeat":"<rule>"|null,"reminder":"<when>"|null,"must_not_miss":false,"in_calendar":true,"remind_at_place":"here"|"<saved place>"|null,"estimated_minutes":15,"urgency_score":1-5,"energy_level":"low"|"medium"|"high","category":${cats},"project":"Inbox","tags":["..."],"pipeline_state":"today"|"later"|"inbox"|"someday","status":"todo"|"doing","custom_status":"..."|null,"snooze_until":"YYYY-MM-DDTHH:MM"|null,"waits_for":["<id>"],"subtasks":["..."]}}
+{"action":"CREATE_TASK","payload":{"title":"...","start_date":"YYYY-MM-DD"|null,"due_date":"YYYY-MM-DD"|null,"due_week":"YYYY-Www"|"this_week"|"next_week"|null,"due_time":"HH:MM"|null,"due_part":${DAY_PARTS.map((p) => JSON.stringify(p)).join('|')}|null,"repeat":"<rule>"|null,"reminder":"<when>"|null,"must_not_miss":false,"in_calendar":true,"remind_at_place":"here"|"<saved place>"|null,"estimated_minutes":15,"urgency_score":1-5,"energy_level":"low"|"medium"|"high","category":${cats},"project":"Inbox","tags":["..."],"pipeline_state":"today"|"later"|"inbox"|"someday","status":"todo"|"doing","custom_status":"..."|null,"snooze_until":"YYYY-MM-DDTHH:MM"|null,"waits_for":["<id>"],"subtasks":["..."]}}
 {"action":"UPDATE_TASK","target_id":"<id from the list>","payload":{ any of the CREATE_TASK fields except subtasks, plus "remove_tags":["..."] }}
 {"action":"APPEND_SUBTASKS","target_id":"<id>","payload":["step one","step two"]}
 {"action":"COMPLETE_TASK","target_id":"<id>"}
@@ -211,6 +216,7 @@ Repeats and reminders (the app does both; never say it can't):
 - Anything that happens again (every week, every Monday, daily, monthly…) is ONE task with "repeat". Never make one task per day, week or occurrence: when the user ticks it off, the app adds the next one.
 - repeat is one of: "daily", "weekdays", "weekly" (same weekday as due_date, or flexible next week when using due_week), "weekly:mon,thu", "every:3d", "every:2w", "every:3mo", "after:14d" / "after:2w" / "after:1mo" (repeats N days/weeks/months AFTER completion), "monthly" (same day of the month as due_date), "monthly:15", "monthly:1mon" (first Monday; "-1fri" = last Friday), "monthly:1wd" (first weekday of the month), "yearly", "yearly:03-14". null stops it repeating.
 - due_date is the first time it happens; add due_time when the user gives a time.
+Vague times of day: when the user gives a loose time instead of a clock time, set due_part and leave due_time out; never invent an exact time. "before I sleep / go to bed" = before_bed; "by the end of the day", "before the day is over" = end_of_day; "EOD", "close of business" = end_of_work; "tonight" = tonight; "after lunch" = afternoon; "when I get home" = evening. With no other day given, due_date is today (between midnight and 04:00, before_bed belongs to yesterday's date). "At some point today" is just due_date today. due_part tasks remind around that part of the day (${DAY_PARTS.map((p) => `${p} ${partTime(p)}`).join(', ')}).
 - reminder: "0" = at the task's time, "-15m" or "-2h" = that long before it, "YYYY-MM-DDTHH:MM" = at that moment, "off" = never, null = ${defaultReminderText(o)}. A repeating task reminds again each time.
 - must_not_miss: true rings a full-screen alarm instead of a notification.
 - snooze_until hides a task until then; status "doing" marks it in progress; custom_status is a short label like "Left voicemail"; waits_for lists task ids that must be done first.
@@ -319,6 +325,11 @@ function fields(p: Record<string, unknown>, known: Set<string>, allowedCategorie
   else if (f.due_week && !f.due_date) f.due_date = null;
   if (p.due_time === null) f.due_time = null;
   else if (typeof p.due_time === 'string' && TIME.test(p.due_time)) f.due_time = p.due_time;
+  if (p.due_part === null) f.due_part = null;
+  else {
+    const part = asDayPart(p.due_part);
+    if (part && !f.due_time) f.due_part = part;
+  }
   const min = Number(p.estimated_minutes);
   if (Number.isFinite(min) && min > 0) f.estimated_minutes = MINUTES.reduce((a, b) => (Math.abs(b - min) < Math.abs(a - min) ? b : a));
   const urg = Math.round(Number(p.urgency_score));
@@ -577,7 +588,7 @@ export function describeMutation(m: Mutation, titleOf: (id: string) => string): 
                 : f.pipeline_state && f.pipeline_state !== 'inbox'
                   ? f.pipeline_state
                   : null,
-      f.due_time,
+      f.due_time ?? (f.due_part ? PART_LABEL[f.due_part] : null),
       f.project && f.project !== 'Inbox' ? `in ${f.project}` : null,
     ]
       .filter(Boolean)

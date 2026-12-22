@@ -2,6 +2,7 @@
 // "The One Thing" (A12.3), decay (A15), Zen mode (A17) and Incubator resurrection (A18).
 import { inContext } from './contexts';
 import { addDays, at, currentWeek, daysBetween, parseYmd, ymd } from './dates';
+import { clockOf, isLooseToday, isPastDue, partTime } from './dayparts';
 import { createdAt } from './files';
 import { compareRank } from './rank';
 import { isDeepWork, isQuickWin, compareTasks } from './views';
@@ -33,6 +34,8 @@ export interface PlanInput {
 export interface TodayPlan {
   /** Timed tasks and events today. Don't count against the limit. */
   fixed: Task[];
+  /** Today, in a part of the day ("before bed"), in the order they come round. Don't count against the limit either. */
+  loose: Task[];
   /** Due today or earlier. */
   due: Task[];
   /** Suggested by the planner (dashed outline until kept). */
@@ -73,7 +76,8 @@ export function planToday(p: PlanInput): TodayPlan {
   const today = ymd(now);
   const open = p.tasks.filter((t) => isOpen(t) && !p.locked.has(t.path) && !isDeferred(t, now));
   const fixed = open.filter((t) => t.due_date === today && isTimed(t)).sort((a, b) => (a.due_time! < b.due_time! ? -1 : 1));
-  const due = open.filter((t) => t.due_date && t.due_date <= today && !fixed.includes(t)).sort(compareTasks);
+  const loose = open.filter((t) => isLooseToday(t, now)).sort((a, b) => clockOf(a)!.localeCompare(clockOf(b)!) || compareTasks(a, b));
+  const due = open.filter((t) => t.due_date && t.due_date <= today && !fixed.includes(t) && !loose.includes(t)).sort(compareTasks);
   const freeMinutes = freeMinutesToday(p.busy, fixed);
   const room = Math.max(0, p.limit - due.length);
   // Flexible weekly tasks (due_week) live in their own "This week" list so they aren't duplicated in suggestions.
@@ -83,7 +87,7 @@ export function planToday(p: PlanInput): TodayPlan {
     .sort((a, b) => b[1] - a[1] || compareTasks(a[0], b[0]))
     .slice(0, room)
     .map(([t]) => t);
-  return { fixed, due, suggested, freeMinutes };
+  return { fixed, loose, due, suggested, freeMinutes };
 }
 
 /** Open flexible tasks scheduled for this week or carried over from an earlier week (no specific date). */
@@ -108,7 +112,7 @@ export function plannedGroups(tasks: Task[], now = new Date()): { group: Planned
     if (!isOpen(t)) continue;
     if (t.due_date) {
       const d = t.due_date;
-      const g: PlannedGroup = d < today ? 'Overdue' : d === today ? 'Today' : d === tomorrow ? 'Tomorrow' : d < weekEnd ? 'This week' : 'Later';
+      const g: PlannedGroup = isPastDue(t, now) ? 'Overdue' : d <= today ? 'Today' : d === tomorrow ? 'Tomorrow' : d < weekEnd ? 'This week' : 'Later';
       groups[g].push(t);
     } else if (t.due_week) {
       const g: PlannedGroup = t.due_week < curWeek ? 'Overdue' : t.due_week === curWeek ? 'This week' : 'Later';
@@ -122,9 +126,10 @@ export function plannedGroups(tasks: Task[], now = new Date()): { group: Planned
     const ka = keyOf(a);
     const kb = keyOf(b);
     if (ka !== kb) return ka < kb ? -1 : 1;
-    if (a.due_time && b.due_time) return a.due_time < b.due_time ? -1 : 1;
-    if (a.due_time) return -1;
-    if (b.due_time) return 1;
+    const [ca, cb] = [clockOf(a), clockOf(b)];
+    if (ca && cb && ca !== cb) return ca < cb ? -1 : 1;
+    if (ca && !cb) return -1;
+    if (cb && !ca) return 1;
     return compareRank(a, b);
   };
   return (Object.keys(groups) as PlannedGroup[]).filter((g) => groups[g].length).map((g) => ({ group: g, tasks: groups[g].sort(order) }));
@@ -228,9 +233,12 @@ export function nextOneThing(p: OneThingInput): Task | null {
   });
   if (fixedNow && !p.skippedOne?.has(fixedNow.path)) return fixedNow;
   const win = freeWindow(p.busy ?? [], now);
+  // "Before bed" comes up once it's nearly that time (or past it).
+  const ripe = plan.loose.find((t) => at(t.due_date!, partTime(t.due_part!)).getTime() - now.getTime() <= 60 * 60_000 && !isMuted(t, p.context ?? null) && !p.skippedOne?.has(t.path) && fitsWindow(t, win?.minutes ?? null));
+  if (ripe) return ripe;
   const candidates = [...plan.due, ...plan.suggested].filter((t) => !isMuted(t, p.context ?? null) && !p.skippedOne?.has(t.path) && fitsWindow(t, win?.minutes ?? null));
   const { shown } = routeByEnergy(candidates, now, p.energyHours);
-  return shown[0] ?? null;
+  return shown[0] ?? plan.loose.find((t) => !isMuted(t, p.context ?? null) && !p.skippedOne?.has(t.path)) ?? null;
 }
 
 // ---------- A15: decay ----------
@@ -255,9 +263,8 @@ export function zenShouldBeOn(pressure: number, wasOn: boolean, threshold = 30):
 }
 
 export function overdueCount(tasks: Task[], now = new Date()): number {
-  const today = ymd(now);
   const curWeek = currentWeek(now);
-  return tasks.filter((t) => isOpen(t) && !isDeferred(t, now) && ((!!t.due_date && t.due_date < today) || (!t.due_date && !!t.due_week && t.due_week < curWeek))).length;
+  return tasks.filter((t) => isOpen(t) && !isDeferred(t, now) && (isPastDue(t, now) || (!t.due_date && !!t.due_week && t.due_week < curWeek))).length;
 }
 
 // ---------- A18: Incubator resurrection ----------
@@ -278,9 +285,10 @@ export function pickResurrection(items: Task[], shown: Record<string, number>, n
 
 // ---------- evening roll-over (§5.1) ----------
 
+/** "Before bed" and "by end of day" still have time when the card appears, so they aren't asked about. */
 export function rolloverCandidates(tasks: Task[], now = new Date()): Task[] {
   const today = ymd(now);
-  return tasks.filter((t) => isOpen(t) && t.due_date === today && !t.recurrence);
+  return tasks.filter((t) => isOpen(t) && t.due_date === today && !t.recurrence && !(t.due_part === 'before_bed' || t.due_part === 'end_of_day'));
 }
 
 export const tomorrowStr = (now = new Date()) => ymd(addDays(now, 1));

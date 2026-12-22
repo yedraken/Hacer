@@ -1,4 +1,5 @@
 // GTD rules (spec §8): Today + focus limit, parallel/sequential projects, and the widget snapshot.
+import { isLooseToday } from './dayparts';
 import { createdAt } from './files';
 import { folderFor } from './paths';
 import { ymd } from './nlp';
@@ -25,7 +26,7 @@ export function todayTasks(tasks: Task[], now = new Date()): Task[] {
 
 /** True if one more task fits on Today. `except` = a task already counted (when editing it). */
 export function todayHasRoom(tasks: Task[], limit: number, now = new Date(), except?: string): boolean {
-  return todayTasks(tasks, now).filter((t) => t.path !== except).length < limit;
+  return todayTasks(tasks, now).filter((t) => t.path !== except && !isLooseToday(t, now)).length < limit;
 }
 
 // ---------- projects ----------

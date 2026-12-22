@@ -102,7 +102,7 @@ export function HelpSection() {
         <h3 className={h3}>How to use Hacer</h3>
         <Fold title="The daily loop" open>
           <p>
-            <b className="text-ink">1. Capture</b> anything the moment you think of it: tap +, type “dentist tomorrow at 3pm” or “weekly shop this week every week”, done. Dates, flexible weeks, times, #tags, +Project, “every Monday”, “remind me” are understood as you type.
+            <b className="text-ink">1. Capture</b> anything the moment you think of it: tap +, type “dentist tomorrow at 3pm” or “weekly shop this week every week”, done. Dates, flexible weeks, times, #tags, +Project, “every Monday”, “remind me” and loose times like “before I sleep” or “by the end of the day” are understood as you type.
           </p>
           <p>
             <b className="text-ink">@lists &amp; categories</b> sort tasks by where or who: end a task with “@shopping” (or use a place like @home, @errands, @calls anywhere) and it lands in that list, with a chip on Today. Tap Edit on the chip bar (or Settings → Contexts) to remove any @list and untag open tasks cleanly (with Undo). You can also add or remove custom categories — or ask the AI assistant to do it.

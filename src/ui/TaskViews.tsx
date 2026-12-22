@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react';
-import { parseYmd, todayStr, weekStart, type Task } from '../core';
+import { clockOf, parseYmd, todayStr, weekStart, type Task } from '../core';
 import { BoardView } from './BoardView';
 import { useApp } from './ctx';
 import { Empty, Segmented } from './kit';
@@ -41,7 +41,7 @@ function Timeline({ tasks }: { tasks: Task[] }) {
     <div data-testid="timeline" className="ml-2 border-l border-rule pl-4">
       {[...groups.keys()].sort().map((key) => {
         const group = groups.get(key)!;
-        group.sort((a, b) => (a.due_time || '24:00').localeCompare(b.due_time || '24:00'));
+        group.sort((a, b) => (clockOf(a) ?? '24:00').localeCompare(clockOf(b) ?? '24:00'));
         const date = key.slice(0, 10);
         const label = key === 'unscheduled' ? 'Unscheduled' : parseYmd(date).toLocaleDateString(undefined, {
           weekday: 'short', month: 'short', day: 'numeric', year: 'numeric',

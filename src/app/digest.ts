@@ -1,7 +1,7 @@
 // Daily digests (A11). The notification text is built locally so it always arrives on time;
 // the AI briefing (Stage 3, exact prompt) is written when you open Focus Mode, then cached for the day (D12).
 import { DIGEST_PROMPT, DECAY_PROMPT, chatText } from '../ai/llm';
-import { completionTime, decayStage, isDeepWork, isQuickWin, lastTouched, planToday, todayStr, type CalendarBusy, type HistoryEvent, type Task } from '../core';
+import { completionTime, decayStage, isDeepWork, isQuickWin, lastTouched, planToday, todayStr, whenLabel, type CalendarBusy, type HistoryEvent, type Task } from '../core';
 import { localDb } from '../storage/db';
 import { settings, type Digest } from './settings';
 
@@ -15,7 +15,7 @@ const hm = (d: Date) => `${String(d.getHours()).padStart(2, '0')}:${String(d.get
 export function composeDigest(type: Digest['type'], tasks: Task[], logs: Map<string, HistoryEvent[]>, busy: CalendarBusy[], now = new Date(), locked = new Set<string>()): DigestContent {
   const today = todayStr(now);
   const plan = planToday({ tasks, locked, limit: settings.get().focusLimit, now, busy });
-  const list = [...plan.due, ...plan.suggested];
+  const list = [...plan.due, ...plan.loose, ...plan.suggested];
   const quick = list.filter(isQuickWin);
   const deep = list.filter(isDeepWork);
   const events = plan.fixed.length + busy.filter((b) => todayStr(b.start) === today).length;
@@ -52,8 +52,8 @@ export async function morningBriefing(tasks: Task[], force = false): Promise<Bri
   const cached = await localDb.kv.get<Briefing>(key);
   if (cached && !force) return cached;
   const plan = planToday({ tasks, locked: new Set(), limit: Math.max(5, settings.get().focusLimit) });
-  const top = [...plan.fixed, ...plan.due, ...plan.suggested].slice(0, 5);
-  const lines = top.map((t) => `- ${t.title} · ${t.estimated_minutes} min · energy ${t.energy_level ?? 'medium'}${t.due_date ? ` · due ${t.due_date}${t.due_time ? ` ${t.due_time}` : ''}` : ''} · ${t.project}`).join('\n');
+  const top = [...plan.fixed, ...plan.due, ...plan.loose, ...plan.suggested].slice(0, 5);
+  const lines = top.map((t) => `- ${t.title} · ${t.estimated_minutes} min · energy ${t.energy_level ?? 'medium'}${t.due_date ? ` · due ${t.due_date}${whenLabel(t) ? ` ${whenLabel(t)}` : ''}` : ''} · ${t.project}`).join('\n');
   const ai = top.length ? await chatText(DIGEST_PROMPT, lines, settings.get().ai) : null;
   const out: Briefing = ai ? { text: ai, fromAi: true } : { text: localBriefing(top), fromAi: false };
   await localDb.kv.set(key, out);

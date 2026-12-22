@@ -1,11 +1,12 @@
 // Sharing a copy of a task or list (A22): text, a task file, or a calendar invite.
 import { buildIcs } from './calendar';
+import { whenLabel } from './dayparts';
 import { newId } from './files';
 import { parseTaskFile, serializeTask } from './frontmatter';
 import type { Task } from './types';
 
 export function shareText(t: Task): string {
-  const when = t.due_date ? `${t.due_date}${t.due_time ? ` ${t.due_time}` : ''}` : '';
+  const when = t.due_date ? `${t.due_date} ${whenLabel(t)}`.trim() : '';
   const lines = [t.title];
   if (when) lines.push(`Due: ${when}`);
   if (t.subtasks.length) lines.push('', ...t.subtasks.map((s) => `${s.done ? '☑' : '☐'} ${s.text}`));
@@ -14,7 +15,7 @@ export function shareText(t: Task): string {
 }
 
 export function listText(name: string, tasks: Task[]): string {
-  return [name, '', ...tasks.map((t) => `☐ ${t.title}${t.due_date ? ` (${t.due_date}${t.due_time ? ` ${t.due_time}` : ''})` : ''}`)].join('\n');
+  return [name, '', ...tasks.map((t) => `☐ ${t.title}${t.due_date ? ` (${`${t.due_date} ${whenLabel(t)}`.trim()})` : ''}`)].join('\n');
 }
 
 /** The real file, minus keys that only make sense on your devices. */

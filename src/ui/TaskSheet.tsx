@@ -4,15 +4,18 @@ import { platform } from '../adapters/platform';
 import type { TaskPatch } from '../app/taskService';
 import {
   CATEGORIES,
+  DAY_PARTS,
   ENERGY,
   IMPORTANT_TAG,
   MINUTES,
+  PART_LABEL,
   STATUSES,
   addDays,
   addWeeks,
   agoLabel,
   createdAt,
   currentWeek,
+  dayFor,
   describeEvent,
   describeRec,
   describeReminder,
@@ -239,9 +242,28 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
               <input type="date" className={input} value={t.due_date ?? ''} onChange={(e) => setNow({ due_date: e.target.value || null, ...(e.target.value ? { due_week: null } : {}) })} />
             </Field>
             <Field label="Time">
-              <input type="time" className={input} value={t.due_time ?? ''} onChange={(e) => setNow({ due_time: e.target.value || null }, true)} />
+              <input type="time" className={input} value={t.due_time ?? ''} onChange={(e) => setNow({ due_time: e.target.value || null, ...(e.target.value ? { due_part: null } : {}) }, true)} />
             </Field>
           </div>
+          <Field label="Or some time in the day">
+            <div className="flex flex-wrap gap-1" data-testid="day-parts">
+              {DAY_PARTS.map((p) => (
+                <button
+                  key={p}
+                  type="button"
+                  aria-pressed={t.due_part === p}
+                  className={chip(t.due_part === p)}
+                  onClick={() => {
+                    const day = dayFor(p, new Date());
+                    setNow(t.due_part === p ? { due_part: null } : { due_part: p, due_time: null, due_week: null, due_date: t.due_date && t.due_date >= day ? t.due_date : day }, true);
+                  }}
+                >
+                  {PART_LABEL[p][0].toUpperCase() + PART_LABEL[p].slice(1)}
+                </button>
+              ))}
+            </div>
+            {t.due_part && <p className={note}>No exact time, so it stays out of your calendar. Change when each part is in Settings → Today.</p>}
+          </Field>
           <div className="flex flex-wrap gap-1">
             <button type="button" className={chip(t.due_date === todayStr())} onClick={() => void service.addToToday(pathRef.current)}>
               Today
@@ -250,7 +272,7 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
               type="button"
               data-testid="chip-this-week"
               className={chip(!t.due_date && t.due_week === currentWeek())}
-              onClick={() => setNow({ due_date: null, due_time: null, due_week: currentWeek() }, true)}
+              onClick={() => setNow({ due_date: null, due_time: null, due_part: null, due_week: currentWeek() }, true)}
             >
               This week
             </button>
@@ -258,7 +280,7 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
               type="button"
               data-testid="chip-next-week"
               className={chip(!t.due_date && t.due_week === addWeeks(currentWeek(), 1))}
-              onClick={() => setNow({ due_date: null, due_time: null, due_week: addWeeks(currentWeek(), 1) }, true)}
+              onClick={() => setNow({ due_date: null, due_time: null, due_part: null, due_week: addWeeks(currentWeek(), 1) }, true)}
             >
               Next week
             </button>
@@ -272,12 +294,12 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
               onClick={() => {
                 const now = new Date();
                 const endOfMonthWeek = isoWeek(new Date(now.getFullYear(), now.getMonth() + 1, 0));
-                setNow({ due_date: null, due_time: null, due_week: endOfMonthWeek }, true);
+                setNow({ due_date: null, due_time: null, due_part: null, due_week: endOfMonthWeek }, true);
               }}
             >
               This month
             </button>
-            <button type="button" className={chip(!t.due_date && !t.due_week)} onClick={() => setNow({ due_date: null, due_time: null, due_week: null })}>
+            <button type="button" className={chip(!t.due_date && !t.due_week)} onClick={() => setNow({ due_date: null, due_time: null, due_part: null, due_week: null })}>
               No date
             </button>
             <button type="button" className={`${chip(isEvent(t))} flex items-center gap-1`} onClick={() => void (isEvent(t) ? service.removeFromCalendar(pathRef.current) : service.addToCalendar(pathRef.current))}>

@@ -33,6 +33,10 @@ import {
   isTaskContent,
   keyAbove,
   learn,
+  dayAndWhen,
+  dayFor,
+  isArranging,
+  isDeadlinePart,
   looksLikeEvent,
   metaPath,
   migratedPath,
@@ -256,7 +260,7 @@ export class TaskService {
     const key = `cap-${c.id}`;
     const done = this.triage(c).then(async (t) => {
       if (snack && t) {
-        const when = t.due_date ? ` · ${dayLabel(t.due_date).toLowerCase()}${t.due_time ? ` ${t.due_time}` : ''}` : t.due_week ? ` · ${weekLabel(t.due_week)?.text ?? t.due_week}` : '';
+        const when = t.due_date ? ` · ${dayAndWhen(dayLabel(t.due_date).toLowerCase(), t)}` : t.due_week ? ` · ${weekLabel(t.due_week)?.text ?? t.due_week}` : '';
         showSnackbar({ key, message: `Added: ${t.title}${when}`, action: { label: 'Undo', run: () => void this.remove(t.path, false) } });
       } else if (snack && (await this.waiting(c.id))) showSnackbar({ key, message: `Saved: ${parseQuickAdd(c.raw).title} · waiting for AI` });
       return t;
@@ -394,11 +398,14 @@ export class TaskService {
     // unless it is a flexible weekly task (due_week without due_date).
     let due = c.due !== undefined ? c.due : (parsed.due_date ?? (parsed.time ? todayStr() : null));
     if (!due && !parsed.due_week && parsed.recurrence) due = firstOn(parsed.recurrence, new Date());
-    const event = !parsed.subjectDate && (looksLikeEvent(c.raw, { time: parsed.time, due_date: due }) || (offlineEvent && !!due && !!parsed.time));
-    t.due_date = event || parsed.someday ? due : await this.fitToday(due, t.title);
+    const event = !parsed.subjectDate && (looksLikeEvent(c.raw, { time: parsed.time, due_date: due, part: parsed.part, fromNow: parsed.fromNow }) || (offlineEvent && !!due && !!parsed.time && !((parsed.part || parsed.fromNow) && (isArranging(c.raw) || isDeadlinePart(parsed.part)))));
+    // "Before bed" keeps its part of the day; "drinks with Sam tonight" needs a time for the calendar.
+    const part = due && !event ? parsed.part : null;
+    t.due_date = event || part || parsed.fromNow || parsed.someday ? due : await this.fitToday(due, t.title);
     t.start_date = parsed.someday ? null : parsed.start_date;
     t.due_week = t.due_date || parsed.someday ? null : parsed.due_week;
-    t.due_time = parsed.time;
+    t.due_time = part ? null : parsed.time;
+    t.due_part = part;
     t.recurrence = parsed.recurrence;
     t.reminder = parsed.reminder;
     t.energy_level = triage.energy_level ?? null;
@@ -737,7 +744,11 @@ export class TaskService {
     if (!t) return null;
     if (patch.due_date && patch.due_week === undefined) patch = { ...patch, due_week: null };
     else if (patch.due_week && patch.due_date === undefined) patch = { ...patch, due_date: null, due_time: null };
-    if (!opts.skipTodayCheck && patch.due_date !== undefined && patch.due_date !== t.due_date) patch = { ...patch, due_date: await this.fitToday(patch.due_date, t.title, path) };
+    // A time replaces a part of the day and the other way round; neither means much without a day.
+    if (patch.due_part) patch = { ...patch, due_time: null };
+    else if (patch.due_time || patch.due_date === null) patch = { ...patch, due_part: null };
+    const part = patch.due_part !== undefined ? patch.due_part : t.due_part;
+    if (!opts.skipTodayCheck && !part && patch.due_date !== undefined && patch.due_date !== t.due_date) patch = { ...patch, due_date: await this.fitToday(patch.due_date, t.title, path) };
     const next: Task = { ...t, ...patch, tags: patch.tags ?? t.tags, subtasks: patch.subtasks ?? t.subtasks };
     const project = patch.project !== undefined ? cleanProject(patch.project) : t.project;
     if (project !== t.project) {
@@ -872,7 +883,7 @@ export class TaskService {
           const taken = await this.taken();
           copyPath = `${folder}/${stem}.md`;
           for (let n = 2; taken.has(copyPath.toLowerCase()); n++) copyPath = `${folder}/${stem} ${n}.md`;
-          const copy: Task = { ...t, id, path: copyPath, status: 'todo', due_date: null, due_week: flexibleNextWeek, due_time: null, completed_at: null, reminder: null, subtasks: t.subtasks.map((s) => ({ ...s, done: false })) };
+          const copy: Task = { ...t, id, path: copyPath, status: 'todo', due_date: null, due_week: flexibleNextWeek, due_time: null, due_part: null, completed_at: null, reminder: null, subtasks: t.subtasks.map((s) => ({ ...s, done: false })) };
           copyContent = serializeTask(copy);
           await this.writeTask(copy, { type: 'created', via: 'recurrence' });
         }
@@ -1328,7 +1339,7 @@ export class TaskService {
     const guess = classifyOffline(f.title, await this.learned());
     const built = buildTask(f.title, { ...guess, ...(f.estimated_minutes ? { estimated_minutes: f.estimated_minutes } : {}), ...(f.urgency_score ? { urgency_score: f.urgency_score } : {}), ...(f.energy_level ? { energy_level: f.energy_level } : {}), ...(f.category ? { category: f.category } : {}) }, { project, taken: await this.taken(), source, nameById: this.nameById() });
     if (!built) return null;
-    let due = f.due_date !== undefined ? f.due_date : f.due_week ? null : f.pipeline_state === 'today' ? todayStr() : null;
+    let due = f.due_date !== undefined ? f.due_date : f.due_week ? null : f.pipeline_state === 'today' ? todayStr() : f.due_part ? dayFor(f.due_part, new Date()) : null;
     let dueWeek = due ? null : (f.due_week ?? null);
     const dueTime = due ? (f.due_time ?? null) : null;
     // A repeating task sits on a day its rule allows, unless it's a flexible weekly task (due_week without due_date).
@@ -1343,6 +1354,7 @@ export class TaskService {
       start_date: f.start_date ?? null,
       due_week: dueWeek,
       due_time: dueTime,
+      due_part: due && !dueTime ? (f.due_part ?? null) : null,
       tags,
       notes: f.notes ?? '',
       subtasks: (f.subtasks ?? []).map((text) => ({ text, done: false })),
@@ -1363,7 +1375,7 @@ export class TaskService {
     const paths: string[] = [];
     for (const [i, d] of list.entries()) {
       const t = await this.createStructured(
-        { title: d.title, notes: d.notes || undefined, project: opts.into ?? d.project ?? INBOX, due_date: d.due_date, due_time: d.due_time, ...(d.minutes ? { estimated_minutes: d.minutes } : {}), ...(d.urgency ? { urgency_score: d.urgency } : {}), tags: d.tags, starred: d.important, subtasks: d.steps },
+        { title: d.title, notes: d.notes || undefined, project: opts.into ?? d.project ?? INBOX, due_date: d.due_date, due_time: d.due_time, due_part: d.due_part ?? null, ...(d.minutes ? { estimated_minutes: d.minutes } : {}), ...(d.urgency ? { urgency_score: d.urgency } : {}), tags: d.tags, starred: d.important, subtasks: d.steps },
         'import',
         'import',
       );
@@ -1385,6 +1397,10 @@ export class TaskService {
     if (f.start_date !== undefined) patch.start_date = f.start_date;
     if (f.due_week !== undefined) patch.due_week = f.due_week;
     if (f.due_time !== undefined) patch.due_time = f.due_time;
+    if (f.due_part !== undefined) {
+      patch.due_part = f.due_part;
+      if (f.due_part && !t.due_date && f.due_date === undefined && !f.due_week) patch.due_date = dayFor(f.due_part, new Date());
+    }
     if (f.estimated_minutes) patch.estimated_minutes = f.estimated_minutes;
     if (f.urgency_score) patch.urgency_score = f.urgency_score;
     if (f.energy_level !== undefined) patch.energy_level = f.energy_level;
