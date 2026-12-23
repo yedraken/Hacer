@@ -110,6 +110,8 @@ async function call<T>(path: string, init: RequestInit = {}, token?: string | nu
   let res: Response;
   try {
     res = await fetch(`${API}${path}`, {
+      // GitHub lets browsers reuse answers for a minute; sync needs what's there now.
+      cache: 'no-store',
       ...init,
       headers: {
         Accept: 'application/vnd.github+json',

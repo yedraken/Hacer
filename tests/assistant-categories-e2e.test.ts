@@ -14,6 +14,7 @@ const { filesMap, capturesMap, kvMap, mockLocalDb, mockChatJson, setReply } = vi
       put: async (f) => void filesMap.set(f.path, f),
       bulkPut: async (fs) => fs.forEach((f) => filesMap.set(f.path, f)),
       remove: async (p) => void filesMap.delete(p),
+      modify: async (p, change) => { const r = change(filesMap.get(p)); if (r === null) filesMap.delete(p); else if (r) filesMap.set(p, r); },
       subscribe: () => () => {},
     } as FileStore,
     captures: {

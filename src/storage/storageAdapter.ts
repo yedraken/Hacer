@@ -11,6 +11,8 @@ export interface ListResult {
   folders: string[];
   cursor: string;
   reset: boolean; // true when this is a full listing (no cursor, or cursor expired)
+  /** Full listings of a drive that records deletions: every lower-cased path deleted on purpose. */
+  deletions?: Set<string>;
 }
 
 export interface StorageAdapter {
