@@ -1,6 +1,8 @@
 // Mirrors the local file store with the cloud folder, one file per task (spec §1–2).
 // Conflicts use Dropbox revs: an upload names the rev it was based on, so nothing is overwritten
-// silently. When both sides changed, the newer edit wins.
+// silently. When both sides changed a task, the two are merged field by field.
+// You can edit while a sync is running: after every network call the file is looked at again
+// (FileStore.modify), and anything you changed meanwhile stays, to be sent next time.
 import { DROPS, isHistoryPath, isJournalPath, isTaxonomyPath, merge3, mergeJournals, mergeLogs, mergeTaxonomy, originalOfConflict } from '../core';
 import { LAZY_STUB_PREFIX, isAttachmentPath, isLazyStub } from '../app/attachments';
 import type { FileStore, KeyValue, LocalFile } from '../storage/repo';
@@ -241,8 +243,13 @@ export class Mirror {
       const remote = new Set(r.files.map((f) => f.path.toLowerCase()));
       for (const f of local) {
         if (f.rev && !f.dirty && !f.deleted && !remote.has(f.path.toLowerCase())) {
-          await this.o.files.remove(f.path);
-          deleted++;
+          // A shared backup file also says what was deleted. Missing without being deleted means another
+          // device's older copy of the file replaced ours (OneDrive, Syncthing…): put the task back.
+          if (r.deletions && !r.deletions.has(f.path.toLowerCase())) await this.o.files.modify(f.path, (now) => now && !now.deleted ? { ...now, rev: null, dirty: true } : undefined);
+          else if (await this.dropLocal(f.path)) deleted++;
+        } else if (f.rev && !remote.has(f.path.toLowerCase())) {
+          // Edited here, gone there: goes back up as new. Deleted on both: nothing left to do.
+          await this.o.files.modify(f.path, (now) => (!now || now.deleted ? null : { ...now, rev: null }));
         }
       }
     }
@@ -251,11 +258,7 @@ export class Mirror {
       this.remoteMeta.delete(lower);
       const f = byLower.get(lower);
       if (!f) continue;
-      if (f.dirty) await this.o.files.put({ ...f, rev: null }); // edited here: re-create remotely
-      else {
-        await this.o.files.remove(f.path);
-        deleted++;
-      }
+      if (await this.dropLocal(f.path)) deleted++;
     }
 
     for (const e of r.files) {
@@ -277,7 +280,7 @@ export class Mirror {
       // Lazy attachment sync: store a tiny stub instead of downloading megabytes eagerly; fetched on tap.
       if (isAttachmentPath(e.path)) {
         if (f && f.path !== e.path) await this.o.files.remove(f.path);
-        await this.o.files.put({
+        await this.putPulled({
           path: e.path,
           content: `${LAZY_STUB_PREFIX}${e.rev}`,
           rev: e.rev,
@@ -290,8 +293,13 @@ export class Mirror {
       }
       const dl = await this.o.adapter.download(e.path);
       const content = await this.codec.decode(dl.content);
-      if (f && f.path !== e.path) await this.o.files.remove(f.path); // case-only rename elsewhere
-      await this.o.files.put({ path: e.path, content, rev: dl.rev, dirty: false, deleted: false, mtime: e.serverModified, base: content });
+      if (f && f.path !== e.path) {
+        // Case-only rename elsewhere. Edited here meanwhile: keep that, under the new name.
+        let mine: LocalFile | undefined;
+        await this.o.files.modify(f.path, (now) => ((mine = now), null));
+        if (mine?.dirty) await this.o.files.put({ ...mine, path: e.path });
+      }
+      await this.putPulled({ path: e.path, content, rev: dl.rev, dirty: false, deleted: false, mtime: e.serverModified, base: content });
       downloaded++;
     }
     // Desktop Dropbox / Drive clients leave "(… conflicted copy …)" files when two devices save at
@@ -311,6 +319,22 @@ export class Mirror {
     this.cursor = r.cursor;
     await this.o.kv.set(CURSOR_KEY, r.cursor);
     return { drops, downloaded, deleted };
+  }
+
+  /** Save a downloaded file, unless you've changed yours since: then the push merges the two. */
+  private putPulled(f: LocalFile): Promise<void> {
+    return this.o.files.modify(f.path, (now) => (now && (now.dirty || now.deleted) ? undefined : f));
+  }
+
+  /** Deleted elsewhere. Edited here: keep it and send it as new. Returns true if it's gone. */
+  private async dropLocal(path: string): Promise<boolean> {
+    let gone = true;
+    await this.o.files.modify(path, (now) => {
+      if (!now?.dirty || now.deleted) return null;
+      gone = false;
+      return { ...now, rev: null };
+    });
+    return gone;
   }
 
   /** On-demand fetch for lazy-synced attachment stubs. */
@@ -342,7 +366,10 @@ export class Mirror {
     let uploaded = 0;
     let deleted = 0;
     let merged = 0;
-    for (const f of pending) {
+    for (const p of pending) {
+      // Earlier uploads took a while: send what's there now.
+      const f = await this.o.files.get(p.path);
+      if (!f || !(f.dirty || f.deleted)) continue;
       if (f.deleted) {
         await this.pushDelete(f);
         deleted++;
@@ -356,90 +383,123 @@ export class Mirror {
   }
 
   private async pushDelete(f: LocalFile): Promise<void> {
-    if (!f.rev) return this.o.files.remove(f.path);
+    // Made again under the same name while the delete was on its way: that one goes up as new.
+    const gone = () => this.o.files.modify(f.path, (now) => (!now || now.deleted ? null : { ...now, rev: null, base: undefined, dirty: true }));
+    if (!f.rev) return gone();
     try {
       await this.o.adapter.remove(f.path, f.rev);
-      await this.o.files.remove(f.path);
+      await gone();
     } catch (e) {
-      if (e instanceof NotFoundError) return this.o.files.remove(f.path);
+      if (e instanceof NotFoundError) return gone();
       if (e instanceof ConflictError) {
         // Edited elsewhere after we deleted: keep their newer version.
-        const dl = await this.o.adapter.download(f.path);
-        return this.o.files.put({ ...f, content: await this.codec.decode(dl.content), rev: dl.rev, dirty: false, deleted: false, mtime: Date.now() });
+        const theirs = await this.fetchRemote(f.path);
+        if (!theirs) return gone();
+        return this.o.files.modify(f.path, (now) => (now && !now.deleted ? undefined : { ...f, content: theirs.content, base: theirs.content, rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now() }));
       }
       throw e;
     }
   }
 
+  /** The cloud's copy, decrypted; null if it isn't there. */
+  private async fetchRemote(path: string): Promise<{ content: string; rev: string } | null> {
+    try {
+      const dl = await this.o.adapter.download(path);
+      return { content: await this.codec.decode(dl.content), rev: dl.rev };
+    } catch (e) {
+      if (e instanceof NotFoundError) return null;
+      throw e;
+    }
+  }
+
+  /** Two versions of a file that both came from `base`. Null = this kind of file isn't merged. */
+  private combine(path: string, base: string | null, ours: string, theirs: string): string | null {
+    // History logs merge as a union of lines; daily journals habit by habit (S25); taxonomy cleanly merges categories/contexts/views.
+    if (isJournalPath(path)) return mergeJournals(theirs, ours);
+    if (isTaxonomyPath(path)) return mergeTaxonomy(theirs, ours);
+    if (isHistoryPath(path)) return mergeLogs(theirs, ours);
+    // Field by field, so a date changed on the phone and a step ticked on the laptop both survive.
+    if (path.toLowerCase().endsWith('.md')) return merge3(base, ours, theirs);
+    return null;
+  }
+
+  /** The cloud now has `content` as `rev`, made from our `sent`. Edits since `sent` stay on top, still to send. */
+  private uploaded(path: string, sent: LocalFile, content: string, rev: string): Promise<void> {
+    return this.o.files.modify(path, (now) => {
+      // Deleted (or moved) while it was uploading: the cloud's copy has to go too.
+      if (!now) return { ...sent, content, rev, base: content, dirty: false, deleted: true, mtime: Date.now() };
+      // With changes from elsewhere in it, a delete here has to look again (old rev → conflict).
+      if (now.deleted) return content === sent.content ? { ...now, rev } : undefined;
+      if (now.content === sent.content) return { ...now, content, rev, base: content, dirty: false };
+      return { ...now, content: this.combine(path, sent.content, now.content, content) ?? now.content, rev, base: content, dirty: true };
+    });
+  }
+
   private async pushUpload(f: LocalFile): Promise<boolean> {
+    const { path } = f;
     if (isLazyStub(f.content)) {
-      await this.o.files.put({ ...f, dirty: false });
+      await this.o.files.modify(path, (now) => (now && isLazyStub(now.content) ? { ...now, dirty: false } : undefined));
       return false;
     }
-    const body = await this.codec.encode(f.content);
+    // Remember what the first upload sends: if the app closes before the answer arrives, the next sync
+    // can tell our own copy from someone else's.
+    if (!f.rev && f.base === undefined) await this.o.files.modify(path, (now) => (now && !now.rev && now.base === undefined ? { ...now, base: f.content } : undefined));
     try {
-      const { rev } = await this.o.adapter.upload(f.path, body, f.rev);
-      await this.o.files.put({ ...f, rev, dirty: false, base: f.content });
+      const { rev } = await this.o.adapter.upload(path, await this.codec.encode(f.content), f.rev);
+      await this.uploaded(path, f, f.content, rev);
       return false;
     } catch (e) {
       if (!(e instanceof ConflictError)) throw e;
-      syncLog.info(this.o.adapter.name, 'merge', `Resolving conflict on ${f.path}`);
-      if (isHistoryPath(f.path) || isJournalPath(f.path) || isTaxonomyPath(f.path)) {
-        // History logs merge as a union of lines; daily journals habit by habit (S25); taxonomy cleanly merges categories/contexts/views.
-        const theirs = await this.o.adapter.download(f.path);
-        const theirText = await this.codec.decode(theirs.content);
-        const merged = isJournalPath(f.path) ? mergeJournals(theirText, f.content) : isTaxonomyPath(f.path) ? mergeTaxonomy(theirText, f.content) : mergeLogs(theirText, f.content);
-        const { rev } = await this.o.adapter.upload(f.path, await this.codec.encode(merged), theirs.rev);
-        await this.o.files.put({ ...f, content: merged, rev, dirty: false });
-        return true;
-      }
-      if (!f.rev) {
-        const theirs0 = await this.o.adapter.download(f.path);
-        const theirContent = await this.codec.decode(theirs0.content);
-        const mine = idOf(f.content);
-        if (mine && mine === idOf(theirContent)) {
-          // Same task made on two devices (e.g. the next copy of a repeating task): one survives.
-          await this.o.files.put({ path: f.path, content: theirContent, rev: theirs0.rev, dirty: false, deleted: false, mtime: Date.now() });
-          return true;
-        }
-        if (/\/_vault\.json$/i.test(f.path)) {
-          // Private notes set up on two devices before they synced: the first vault wins.
-          await this.o.files.put({ path: f.path, content: theirContent, rev: theirs0.rev, dirty: false, deleted: false, mtime: Date.now() });
-          return true;
-        }
-        // Another device created a different file with the same name: keep both.
-        const taken = new Set((await this.o.files.all()).map((x) => x.path.toLowerCase()));
-        const numbered = (n: number) => f.path.replace(/(\.md\.enc|\.[^./]+)?$/i, (ext) => ` (${n})${ext}`);
-        let n = 2;
-        let alt = numbered(n);
-        while (taken.has(alt.toLowerCase()) || this.remoteMeta.has(alt.toLowerCase())) alt = numbered(++n);
-        await this.o.files.remove(f.path);
-        const { rev } = await this.o.adapter.upload(alt, body, null);
-        await this.o.files.put({ ...f, path: alt, rev, dirty: false });
-        // And fetch theirs.
-        const theirs = await this.o.adapter.download(f.path);
-        await this.o.files.put({ path: f.path, content: await this.codec.decode(theirs.content), rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now() });
-        return true;
-      }
-      const theirs = await this.o.adapter.download(f.path);
-      if (f.path.toLowerCase().endsWith('.md')) {
-        // Both edited the same task: merge field by field against the last synced version, so a
-        // date changed on the phone and a step ticked on the laptop both survive.
-        const merged = merge3(f.base ?? null, f.content, await this.codec.decode(theirs.content));
-        const { rev } = await this.o.adapter.upload(f.path, await this.codec.encode(merged), theirs.rev);
-        await this.o.files.put({ ...f, content: merged, rev, dirty: false, base: merged, mtime: Date.now() });
-        return true;
-      }
-      // Other files: newer edit wins.
-      const theirTime = this.remoteMeta.get(f.path.toLowerCase())?.serverModified ?? Date.now();
-      if (f.mtime > theirTime) {
-        const { rev } = await this.o.adapter.upload(f.path, body, theirs.rev);
-        await this.o.files.put({ ...f, rev, dirty: false });
-      } else {
-        await this.o.files.put({ ...f, content: await this.codec.decode(theirs.content), rev: theirs.rev, dirty: false });
-      }
+      syncLog.info(this.o.adapter.name, 'merge', `Resolving conflict on ${path}`);
+    }
+
+    const theirs = await this.fetchRemote(path);
+    if (!theirs) {
+      // Deleted elsewhere, edited here: the edit wins.
+      const { rev } = await this.o.adapter.upload(path, await this.codec.encode(f.content), null);
+      await this.uploaded(path, f, f.content, rev);
       return true;
     }
+    // Made on two devices before either synced (rev null). The same task (e.g. the next copy of a repeating
+    // one) is merged; private notes set up twice: the first vault wins; anything else keeps both.
+    const mine = idOf(f.content);
+    const isMerged = isHistoryPath(path) || isJournalPath(path) || isTaxonomyPath(path);
+    if (!f.rev && !isMerged && f.content !== theirs.content) {
+      if (/\/_vault\.json$/i.test(path)) {
+        await this.o.files.put({ path, content: theirs.content, rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now(), base: theirs.content });
+        return true;
+      }
+      if (!mine || mine !== idOf(theirs.content)) return this.keepBoth(path, theirs);
+    }
+    const base = f.base ?? (f.rev ? null : f.content);
+    let merged = this.combine(path, base, f.content, theirs.content);
+    if (merged === null) {
+      // Other files: newer edit wins.
+      const theirTime = this.remoteMeta.get(path.toLowerCase())?.serverModified ?? Date.now();
+      merged = f.mtime > theirTime ? f.content : theirs.content;
+    }
+    const { rev } = merged === theirs.content ? theirs : await this.o.adapter.upload(path, await this.codec.encode(merged), theirs.rev);
+    await this.uploaded(path, f, merged, rev);
+    return true;
+  }
+
+  /** Another device made a different file with the same name: ours gets a number, theirs keeps the name. */
+  private async keepBoth(path: string, theirs: { content: string; rev: string }): Promise<boolean> {
+    const taken = new Set((await this.o.files.all()).map((x) => x.path.toLowerCase()));
+    const numbered = (n: number) => path.replace(/(\.md\.enc|\.[^./]+)?$/i, (ext) => ` (${n})${ext}`);
+    let n = 2;
+    while (taken.has(numbered(n).toLowerCase()) || this.remoteMeta.has(numbered(n).toLowerCase())) n++;
+    const alt = numbered(n);
+    let ours: LocalFile | undefined;
+    await this.o.files.modify(path, (now) => {
+      ours = now;
+      return { path, content: theirs.content, rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now(), base: theirs.content };
+    });
+    if (!ours || ours.deleted) return true; // deleted meanwhile
+    const moved: LocalFile = { ...ours, path: alt, rev: null, base: undefined, dirty: true };
+    await this.o.files.put(moved);
+    await this.pushUpload(moved);
+    return true;
   }
 
   private async eatConflictCopy(e: RemoteEntry, original: string): Promise<void> {
@@ -455,7 +515,8 @@ export class Mirror {
             : original.toLowerCase().endsWith('.md')
               ? merge3(null, local.content, copy)
               : local.content;
-      if (merged !== local.content) await this.o.files.put({ ...local, content: merged, dirty: true, mtime: Date.now() });
+      if (merged !== local.content)
+        await this.o.files.modify(local.path, (now) => (!now || now.deleted ? undefined : { ...now, content: now.content === local.content ? merged : (this.combine(original, local.content, now.content, merged) ?? now.content), dirty: true, mtime: Date.now() }));
     } else {
       // The original is gone: the copy becomes it.
       await this.o.files.put({ path: original, content: copy, rev: null, dirty: true, deleted: false, mtime: Date.now() });

@@ -37,13 +37,20 @@ function split(text: string): { fm: Map<string, string>; body: string; ok: boole
 
 const updatedOf = (fm: Map<string, string>) => (/^updated:\s*["']?([^"'\n]+)/.exec(fm.get('updated') ?? '')?.[1] ?? '').trim();
 
+/** "- [ ] step" ⇄ "- [x] step"; null for any other line. */
+const flipped = (l: string): string | null => (/^\s*- \[ \] /.test(l) ? l.replace('[ ]', '[x]') : /^\s*- \[x\] /i.test(l) ? l.replace(/\[x\]/i, '[ ]') : null);
+
 /** Line merge: theirs' additions and removals applied to ours, new lines placed after their neighbour. */
 function mergeLines(base: string, ours: string, theirs: string): string {
   if (ours === theirs || theirs === base) return ours;
   if (ours === base) return theirs;
   const b = base.split('\n');
-  const o = ours.split('\n');
   const t = theirs.split('\n');
+  // A step they ticked (or unticked) changes where it is, so the steps keep their order.
+  const o = ours.split('\n').map((l) => {
+    const other = flipped(l);
+    return other && b.includes(l) && !t.includes(l) && t.includes(other) && !b.includes(other) ? other : l;
+  });
   const inBase = new Set(b);
   const inTheirs = new Set(t);
   // Lines they removed (in base, gone from theirs) go from ours too.
@@ -52,7 +59,8 @@ function mergeLines(base: string, ours: string, theirs: string): string {
   for (let i = 0; i < t.length; i++) {
     const l = t[i];
     if (inBase.has(l) || result.includes(l)) continue;
-    let at = result.length;
+    const next = t.slice(i + 1).find((x) => x.trim() && result.includes(x));
+    let at = next !== undefined ? result.indexOf(next) : result.length;
     for (let j = i - 1; j >= 0; j--) {
       const k = result.lastIndexOf(t[j]);
       if (k >= 0) {

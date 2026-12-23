@@ -30,6 +30,12 @@ export interface FileStore {
   put(f: LocalFile): Promise<void>;
   bulkPut(fs: LocalFile[]): Promise<void>;
   remove(path: string): Promise<void>; // forget entirely (after remote delete confirmed)
+  /**
+   * Look at the file as it is now and change it, with nothing able to write in between. Return the new
+   * file, null to forget it, or undefined to leave it alone. Sync uses this after every network call, so
+   * an edit made meanwhile is never overwritten.
+   */
+  modify(path: string, change: (now: LocalFile | undefined) => LocalFile | null | undefined): Promise<void>;
   subscribe(cb: (files: LocalFile[]) => void): () => void;
 }
 

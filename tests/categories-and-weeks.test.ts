@@ -62,6 +62,7 @@ function makeDb(jitter = 0): LocalDb {
     put: async (f) => (await wait(), void files.set(f.path, f)),
     bulkPut: async (fs) => (await wait(), fs.forEach((f) => files.set(f.path, f))),
     remove: async (p) => (await wait(), void files.delete(p)),
+    modify: async (p, change) => { const r = change(files.get(p)); if (r === null) files.delete(p); else if (r) files.set(p, r); },
     subscribe: () => () => {},
   };
   const captureStore: CaptureStore = {

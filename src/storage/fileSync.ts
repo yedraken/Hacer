@@ -238,7 +238,6 @@ export interface SingleFileTransport {
  */
 export class SingleFileSyncAdapter implements StorageAdapter {
   readonly name = 'Backup File';
-  private lastStamp: string | null = null;
 
   constructor(private transport: SingleFileTransport, private onDisconnect?: () => Promise<void>) {}
 
@@ -246,8 +245,9 @@ export class SingleFileSyncAdapter implements StorageAdapter {
     return true;
   }
 
-  currentCursor(): string | null {
-    return this.lastStamp;
+  /** What's in the file. Not its save time: two saves can share one, and ours can hide someone else's. */
+  private stampOf(b: HacerBackup): string {
+    return contentRev(Object.entries(b.files).map(([k, f]) => `${k}:${f.rev}`).sort().join('\n'));
   }
 
   private async load(): Promise<HacerBackup> {
@@ -259,16 +259,12 @@ export class SingleFileSyncAdapter implements StorageAdapter {
   private async save(b: HacerBackup): Promise<void> {
     b.updatedAt = Date.now();
     await this.transport.write(serializeBackup(b));
-    this.lastStamp = String(b.updatedAt);
   }
 
-  async list(cursor: string | null): Promise<ListResult> {
+  /** Always everything: it's one local file, and "same as last time" can hide a change made and undone in between. */
+  async list(): Promise<ListResult> {
     const b = await this.load();
-    const stamp = String(b.updatedAt);
-    this.lastStamp = stamp;
-    if (cursor && cursor === stamp) {
-      return { files: [], deleted: [], folders: [], cursor: stamp, reset: false };
-    }
+    const stamp = this.stampOf(b);
     const files: RemoteEntry[] = Object.values(b.files).map((f) => ({
       path: f.path,
       rev: f.rev,
@@ -285,6 +281,7 @@ export class SingleFileSyncAdapter implements StorageAdapter {
       folders: [...folderSet],
       cursor: stamp,
       reset: true,
+      deletions: new Set(Object.keys(b.deleted)),
     };
   }
 
@@ -326,15 +323,16 @@ export class SingleFileSyncAdapter implements StorageAdapter {
 
   async waitForChanges(cursor: string, timeoutS: number): Promise<{ changes: boolean }> {
     const end = Date.now() + Math.min(timeoutS, 30) * 1000;
+    let seen: number | null = null;
     while (Date.now() < end) {
       await new Promise((r) => setTimeout(r, 5_000));
       try {
         if (this.transport.stat) {
           const mtime = await this.transport.stat();
-          if (mtime && String(mtime) !== cursor) return { changes: true };
+          if (mtime && mtime === seen) continue; // not saved since we last read it
+          seen = mtime;
         }
-        const b = await this.load();
-        if (String(b.updatedAt) !== cursor) return { changes: true };
+        if (this.stampOf(await this.load()) !== cursor) return { changes: true };
       } catch {
         return { changes: false };
       }
@@ -481,11 +479,11 @@ export class FileSyncAdapter implements StorageAdapter {
     return new SingleFileSyncAdapter(transport);
   }
 
-  async list(cursor: string | null): Promise<ListResult> {
+  async list(): Promise<ListResult> {
     const c = this.requireConfig();
     if (c.mode === 'file') {
       const a = this.singleFileAdapter(c);
-      const r = await a.list(cursor);
+      const r = await a.list();
       this.lastCursor = r.cursor;
       return r;
     }
@@ -508,7 +506,6 @@ export class FileSyncAdapter implements StorageAdapter {
     }
     const sig = contentRev(files.map((f) => `${f.path.toLowerCase()}:${f.rev}`).sort().join('\n'));
     this.lastCursor = sig;
-    if (cursor && cursor === sig) return { files: [], deleted: [], folders: [], cursor: sig, reset: false };
     return { files, deleted: [], folders, cursor: sig, reset: true };
   }
 
@@ -537,9 +534,7 @@ export class FileSyncAdapter implements StorageAdapter {
     const c = this.requireConfig();
     if (c.mode === 'file') {
       const a = this.singleFileAdapter(c);
-      const res = await a.upload(path, content, rev);
-      this.lastCursor = a.currentCursor();
-      return res;
+      return a.upload(path, content, rev);
     }
     // Folder mode: check current rev for safe conflict detection
     const cur = await this.download(path).catch((e) => (e instanceof NotFoundError ? null : Promise.reject(e)));
@@ -565,7 +560,6 @@ export class FileSyncAdapter implements StorageAdapter {
     if (c.mode === 'file') {
       const a = this.singleFileAdapter(c);
       await a.remove(path, rev);
-      this.lastCursor = a.currentCursor();
       return;
     }
     const cur = await this.download(path);
@@ -599,7 +593,7 @@ export class FileSyncAdapter implements StorageAdapter {
     const c = this.requireConfig();
     if (c.mode === 'file') return this.singleFileAdapter(c).waitForChanges(cursor, timeoutS);
     await new Promise((r) => setTimeout(r, Math.min(timeoutS, 15) * 1000));
-    const listing = await this.list(cursor).catch(() => null);
+    const listing = await this.list().catch(() => null);
     return { changes: !!listing && listing.cursor !== cursor };
   }
 
@@ -616,7 +610,7 @@ export class FileSyncAdapter implements StorageAdapter {
     const probe = `/.hacer_sync_check_${Date.now()}.txt`;
     syncLog.info('Backup File', 'test', `Testing read + write in folder "${c.label}"…`);
     try {
-      const listing = await this.list(null);
+      const listing = await this.list();
       const uploaded = await this.upload(probe, 'ok', null);
       await this.download(probe);
       await this.remove(probe, uploaded.rev);

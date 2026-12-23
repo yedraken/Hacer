@@ -559,7 +559,7 @@ export class TaskService {
   async writeMeta(project: string, meta: ProjectMeta): Promise<void> {
     const path = metaPath(project);
     const prev = await this.db.files.get(path);
-    await this.db.files.put({ path, content: serializeProjectMeta(meta), rev: prev?.rev ?? null, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path, content: serializeProjectMeta(meta), rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
     this.onChange();
   }
 
@@ -625,7 +625,8 @@ export class TaskService {
     const folder = `/${TEMPLATES}/${fileStem(template, 40)}`;
     for (const f of templateFromTasks(tasks)) {
       const path = `${folder}/${fileStem(f.name)}.md`;
-      await this.db.files.put({ path, content: f.content, rev: (await this.db.files.get(path))?.rev ?? null, dirty: true, deleted: false, mtime: Date.now() });
+      const prev = await this.db.files.get(path);
+      await this.db.files.put({ path, content: f.content, rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
     }
     const meta = await this.projectMeta(project);
     await this.db.files.put({ path: `${folder}/${PROJECT_META_FILE}`, content: serializeProjectMeta({ ...meta, order: [] }), rev: null, dirty: true, deleted: false, mtime: Date.now() });
@@ -684,7 +685,7 @@ export class TaskService {
     const path = historyPath(id);
     const prev = await this.db.files.get(path);
     const content = appendLine(prev && !prev.deleted ? prev.content : '', { ...e, dev: this.getSettings().deviceId });
-    await this.db.files.put({ path, content, rev: prev?.rev ?? null, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path, content, rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
   }
 
   async log(id: string): Promise<HistoryEvent[]> {
@@ -719,7 +720,7 @@ export class TaskService {
     const last = (await this.db.kv.get<Record<string, PipelineState>>('pipelineWritten')) ?? {};
     last[t.id] = t.pipeline_state!;
     await this.db.kv.set('pipelineWritten', last);
-    await this.db.files.put({ path: t.path, content: serializeTask(t), rev: prev?.rev ?? null, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path: t.path, content: serializeTask(t), rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
     if (history) await this.appendHistory(t.id, { t: Date.now(), ...history });
     this.onChange();
   }
@@ -1144,7 +1145,7 @@ export class TaskService {
   async saveNote(path: string, content: string): Promise<void> {
     const prev = await this.db.files.get(path);
     if (prev && prev.content === content) return;
-    await this.db.files.put({ path, content, rev: prev?.rev ?? null, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path, content, rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
     this.onChange();
   }
 
@@ -1198,7 +1199,7 @@ export class TaskService {
 
   private async writeTrashIndex(entries: TrashEntry[]): Promise<void> {
     const prev = await this.db.files.get(TRASH_INDEX);
-    await this.db.files.put({ path: TRASH_INDEX, content: JSON.stringify({ entries }, null, 1), rev: prev?.rev ?? null, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path: TRASH_INDEX, content: JSON.stringify({ entries }, null, 1), rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
   }
 
   async binEntries(): Promise<(TrashEntry & { task: Task })[]> {
@@ -1312,7 +1313,7 @@ export class TaskService {
   private async writeFile(path: string, content: string): Promise<void> {
     const prev = await this.db.files.get(path);
     if (prev && !prev.deleted && prev.content === content) return;
-    await this.db.files.put({ path, content, rev: prev?.rev ?? null, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path, content, rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
     this.onChange();
   }
 

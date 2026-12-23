@@ -27,6 +27,12 @@ export function createLocalDb(name: string): LocalDb {
       put: async (f) => void (await db.files.put(f)),
       bulkPut: async (fs) => void (await db.transaction('rw', db.files, () => db.files.bulkPut(fs))),
       remove: async (p) => void (await db.files.delete(p)),
+      modify: (p, change) =>
+        db.transaction('rw', db.files, async () => {
+          const next = change(await db.files.get(p));
+          if (next === null) await db.files.delete(p);
+          else if (next) await db.files.put(next);
+        }),
       subscribe: (cb) => live(() => db.files.toArray(), cb),
     },
     captures: {

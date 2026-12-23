@@ -46,6 +46,7 @@ function device() {
   const store: FileStore = {
     all: async () => [...files.values()], get: async (p) => files.get(p), put: async (f) => void files.set(f.path, f),
     bulkPut: async (fs) => fs.forEach((f) => files.set(f.path, f)), remove: async (p) => void files.delete(p), subscribe: () => () => {},
+    modify: async (p, change) => { const r = change(files.get(p)); if (r === null) files.delete(p); else if (r) files.set(p, r); },
   };
   const kvs: KeyValue = { get: async <T,>(k: string) => kv.get(k) as T, set: async (k, v) => void kv.set(k, v), del: async (k) => void kv.delete(k) };
   return { files, store, kvs };
