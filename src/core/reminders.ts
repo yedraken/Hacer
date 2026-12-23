@@ -1,6 +1,6 @@
 // Reminders (A20). `reminder` is an absolute local time or an offset from the task's time.
 import { at, ymd } from './dates';
-import { partReminderAt, partTime, whenLabel } from './dayparts';
+import { partAt, partReminderAt, whenLabel } from './dayparts';
 import type { Task } from './types';
 
 type Remindable = Pick<Task, 'reminder' | 'due_date' | 'due_time' | 'status'> & Partial<Pick<Task, 'id' | 'due_part'>>;
@@ -27,7 +27,7 @@ export function reminderAt(t: Remindable, defaultBefore: number | null = 10): Da
     if (abs) return at(abs[1], `${abs[2]}:${abs[3]}`);
     const off = parseOffset(r);
     if (off === null || !t.due_date) return null;
-    const base = at(t.due_date, t.due_time ?? (t.due_part ? partTime(t.due_part) : '09:00'));
+    const base = !t.due_time && t.due_part ? partAt(t.due_date, t.due_part) : at(t.due_date, t.due_time ?? '09:00');
     return new Date(base.getTime() + off * 60_000);
   }
   if (defaultBefore === null || !t.due_date) return null;

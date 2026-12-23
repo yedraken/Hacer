@@ -20,6 +20,7 @@ export {
   Copy,
   Ear,
   FileText,
+  Flame,
   FolderKanban,
   FolderPlus,
   GripVertical,

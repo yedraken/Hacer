@@ -10,8 +10,10 @@ import { useApp } from './ctx';
 import { ChevronRight, ICON, Search, X } from './icons';
 import { Segmented, Sheet, Toggle, btn, chip, ghost, input, note, section } from './kit';
 import { useMediaQuery, useSettings } from './hooks';
-import { HabitsSettings, ResetSection, Round3Settings } from './round3';
+import { HabitsSettings } from './Habits';
+import { ResetSection, Round3Settings } from './round3';
 import { AssistantSettings } from './Assistant';
+import { CustomiseSection, setLayout } from './Customise';
 import { HelpSection } from './Help';
 import { SpreadsheetSection } from './Spreadsheet';
 import { UndoHistoryList } from './UndoHistory';
@@ -56,7 +58,7 @@ function TodaySection() {
       <div className={section}>
         <h3 className={h3}>Digests</h3>
         <p className={note}>{platform === 'web' ? 'In a browser, digests only arrive while a tab is open.' : platform === 'tauri' ? 'Delivered while Hacer runs in the tray.' : 'Delivered even when Hacer is closed.'}</p>
-        {s.digests.map((d) => (
+        {s.digests.filter((d) => d.id !== 'plan').map((d) => (
           <div key={d.id} className="flex flex-col gap-2 rounded-lg border border-rule bg-card p-3">
             <Toggle on={d.enabled} onChange={(v) => setDigest(d.id, { enabled: v })} label={d.name} />
             {d.enabled && (
@@ -85,8 +87,48 @@ function TodaySection() {
             ))}
           </div>
         </div>
+        <div className="flex flex-col gap-2" data-testid="evening-settings">
+          <h3 className={h3}>Evening plan</h3>
+          <Toggle on={s.eveningPlan.on} onChange={(on) => void settings.update({ eveningPlan: { ...s.eveningPlan, on } })} label="Help me plan the evening" hint="A card on Today: what’s left, what fits before bed, what can wait. Replaces the roll-over card." />
+          {s.eveningPlan.on && (
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2">
+              <label className={note}>
+                From
+                <input type="time" aria-label="Evening plan time" className={`${input} mt-1 w-auto`} value={s.eveningPlan.time} onChange={(e) => e.target.value && (void settings.update({ eveningPlan: { ...s.eveningPlan, time: e.target.value }, digests: s.digests.map((d) => (d.id === 'plan' ? { ...d, time: e.target.value } : d)) }))} />
+              </label>
+              <Toggle
+                on={s.digests.some((d) => d.id === 'plan' && d.enabled)}
+                onChange={(on) => void settings.update({ digests: [...s.digests.filter((d) => d.id !== 'plan'), ...(on ? [{ id: 'plan', name: 'Evening plan', time: s.eveningPlan.time, days: [0, 1, 2, 3, 4, 5, 6], type: 'evening' as const, enabled: true }] : [])] })}
+                label="Notify me too"
+              />
+            </div>
+          )}
+        </div>
+        <div className="flex flex-col gap-2" data-testid="learning-settings">
+          <h3 className={h3}>Learning from you</h3>
+          <Toggle on={s.learnTimes} onChange={(v) => void settings.update({ learnTimes: v })} label="Learn how long tasks really take me" hint="From the focus timer, “doing” to done, and your answers. Worked out on this device, never sent to an AI." />
+          {s.learnTimes && (
+            <label className={note}>
+              Ask “how long did it take?”
+              <select className={`${input} mt-1 w-auto`} value={s.askTook} onChange={(e) => void settings.update({ askTook: e.target.value as typeof s.askTook })}>
+                <option value="sometimes">When it would help (up to 3 a day)</option>
+                <option value="always">Every time</option>
+                <option value="off">Never</option>
+              </select>
+            </label>
+          )}
+          <label className={note}>
+            Speak up when I’ve put something off
+            <select className={`${input} mt-1 w-auto`} value={s.putOffAfter} onChange={(e) => void settings.update({ putOffAfter: Number(e.target.value) as typeof s.putOffAfter })}>
+              <option value={2}>2 times</option>
+              <option value={3}>3 times</option>
+              <option value={5}>5 times</option>
+              <option value={0}>Never</option>
+            </select>
+          </label>
+        </div>
         <label className={note}>
-          Evening roll-over
+          Evening roll-over{s.eveningPlan.on ? ' (used when the evening plan is off)' : ''}
           <input type="time" className={`${input} mt-1 w-auto`} value={s.rolloverTime} onChange={(e) => void settings.update({ rolloverTime: e.target.value })} />
         </label>
         <Toggle on={s.keepMyOrder} onChange={(v) => void settings.update({ keepMyOrder: v })} label="Keep my Today order the next day" />
@@ -410,11 +452,12 @@ function DataSection() {
 
 type Group = { id: string; title: string; words: string; render: (rt: Runtime) => React.ReactNode };
 const GROUPS: Group[] = [
+  { id: 'customise', title: 'Make it yours', words: 'customise customize layout workflow simple hide show screens tabs order fields options buttons more less gtd', render: () => <CustomiseSection /> },
   { id: 'help', title: 'Help & setups', words: 'help how to guide tips setups presets recommended combinations troubleshooting about privacy tour shortcuts gestures', render: () => <HelpSection /> },
   { id: 'appearance', title: 'Appearance', words: 'theme dark night light paper lines dotted plain created ago', render: () => <AppearanceSection /> },
   { id: 'ai', title: 'Sorting & AI', words: 'ai key keys provider groq openai anthropic offline sorting triage', render: () => (<><SortingSection /><KeysSection /></>) },
   { id: 'calendar', title: 'Calendar', words: 'calendar google samsung events ics feed export alert busy', render: (rt) => <CalendarSection rt={rt} /> },
-  { id: 'today', title: 'Today & digest', words: 'your day before bed bedtime sleep end of day lunch tonight today focus limit digest morning evening weekly review rollover someday incubator important done finished completed crossed out strike keep visible clear', render: () => <TodaySection /> },
+  { id: 'today', title: 'Today & digest', words: 'evening plan how long took learn time estimate put off postpone procrastinate your day before bed bedtime sleep end of day lunch tonight today focus limit digest morning evening weekly review rollover someday incubator important done finished completed crossed out strike keep visible clear', render: () => <TodaySection /> },
   { id: 'habits', title: 'Habits', words: 'habit streak journal water workout meditate', render: () => <HabitsSettings /> },
   { id: 'flow', title: 'Rollover, statuses & privacy', words: 'rollover overdue snowball clean slate morning archive status wheel privacy strict images 2-minute sizes xs', render: () => <Round3Settings /> },
   { id: 'assistant', title: 'Assistant & private notes', words: 'assistant chat ai deepseek voice notes transcript sort private notes scratchpad password fingerprint hello', render: () => <AssistantSettings /> },
@@ -433,6 +476,13 @@ export function SettingsPage({ rt, onClose, initialGroup }: { rt: Runtime; onClo
   const [q, setQ] = useState('');
   const shown = GROUPS.filter((g) => !q || `${g.title} ${g.words}`.toLowerCase().includes(q.toLowerCase()));
   const current = GROUPS.find((g) => g.id === group);
+  // Your own short list on top, the rest folded; searching looks through everything.
+  const { settingsFirst } = useSettings().layout;
+  const [rest, setRest] = useState(false);
+  const [picking, setPicking] = useState(false);
+  const folded = !q && settingsFirst.length > 0 && !picking;
+  const first = folded ? settingsFirst.flatMap((id) => GROUPS.filter((g) => g.id === id)) : shown;
+  const others = folded ? GROUPS.filter((g) => !settingsFirst.includes(g.id)) : [];
   const list = (
     <nav aria-label="Settings groups">
       <label className="relative mb-2 block">
@@ -440,8 +490,11 @@ export function SettingsPage({ rt, onClose, initialGroup }: { rt: Runtime; onClo
         <input className={`${input} pl-9`} placeholder="Search settings" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search settings" data-testid="settings-search" />
       </label>
       <ul>
-        {shown.map((g) => (
-          <li key={g.id}>
+        {[...first, ...(rest || others.some((g) => g.id === group && wide) ? others : [])].map((g) => (
+          <li key={g.id} className="flex items-center">
+            {picking && (
+              <input type="checkbox" className="ml-2 size-5 shrink-0 accent-[var(--ink)]" aria-label={`Keep ${g.title} on top`} checked={settingsFirst.includes(g.id)} onChange={(e) => void setLayout({ settingsFirst: e.target.checked ? [...settingsFirst, g.id] : settingsFirst.filter((x) => x !== g.id) })} />
+            )}
             <button type="button" className={`flex min-h-12 w-full items-center justify-between rounded-md px-2 text-left text-[16px] ${group === g.id && wide ? 'bg-paper-2 font-medium' : ''}`} onClick={() => setGroup(g.id)}>
               {g.title}
               {!wide && <ChevronRight {...ICON} size={18} className="text-pencil" />}
@@ -449,6 +502,16 @@ export function SettingsPage({ rt, onClose, initialGroup }: { rt: Runtime; onClo
           </li>
         ))}
       </ul>
+      {others.length > 0 && (
+        <button type="button" className="min-h-12 w-full rounded-md px-2 text-left text-[15px] text-pencil hover:bg-paper-2" aria-expanded={rest} onClick={() => setRest(!rest)} data-testid="more-settings">
+          {rest ? 'Fewer settings' : `More settings (${others.length})`}
+        </button>
+      )}
+      {!q && (
+        <button type="button" className="min-h-11 px-2 text-left text-[13px] text-pencil underline" onClick={() => setPicking(!picking)} data-testid="pick-settings">
+          {picking ? 'Done' : 'Choose what’s on top'}
+        </button>
+      )}
     </nav>
   );
   if (wide)

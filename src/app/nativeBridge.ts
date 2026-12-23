@@ -2,7 +2,7 @@
 import { systemNotify } from '../adapters/notify';
 import { platform } from '../adapters/platform';
 import type { SpeechSession } from '../adapters/speech';
-import { HABITS_PATH, addDaysStr, currentWeek, isDone, journalPath, parseHabits, parseJournal, isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, thisWeekTasks, todayStr, topQuickWins, weekLabel, whenLabel, widgetSnapshot, type Task } from '../core';
+import { habitLetter, habitLine, habitTitle, isForToday, parseHabitRef, type ReminderItem, HABITS_PATH, addDaysStr, currentWeek, isDone, journalPath, parseHabits, parseJournal, isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, thisWeekTasks, todayStr, topQuickWins, weekLabel, whenLabel, widgetSnapshot, type Task } from '../core';
 import { localDb } from '../storage/db';
 import type { Runtime } from './runtime';
 import { settings } from './settings';
@@ -184,7 +184,7 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
         minutesDone: doneToday.reduce((n, t) => n + t.estimated_minutes, 0),
         minutesLeft: plannedOpen.reduce((n, t) => n + t.estimated_minutes, 0),
         streak,
-        habits: habits.slice(0, 6).map((h) => ({ icon: h.icon, name: h.name, done: isDone(h, log?.habits[h.id]) })),
+        habits: habits.filter((h) => isForToday(h)).slice(0, 6).map((h) => ({ icon: h.icon || habitLetter(h), name: h.name, done: isDone(h, log?.habits[h.id]) })),
         inbox: tasks.filter((t) => t.status !== 'done' && t.project === 'Inbox' && !t.due_date && !t.due_week).length,
       };
       const full = { ...snap, items, stats, today: todayStr(), currentWeek: curW, oneThing: ranked.slice(0, 5).map((t) => ({ path: t.path, title: t.title, detail: detailOf(t) })), open: open.slice(0, 300) };
@@ -231,6 +231,20 @@ export async function oneThing(tasks: Task[], files: Awaited<ReturnType<typeof l
 
 /** Notification / toast / widget buttons. */
 export async function handleCommand(rt: Runtime, type: string, path: string, digest: string, minutes?: number): Promise<void> {
+  // A habit's reminder: "Done" ticks it for the day it was for.
+  const ref = parseHabitRef(path);
+  if (ref) {
+    const h = (await rt.service.habits()).find((x) => x.id === ref.id);
+    if (!h) return;
+    if (type === 'done') await rt.service.logHabit(h, { date: ref.date, value: h.kind === 'count' ? h.target : true });
+    else if (type.startsWith('snooze') && platform !== 'capacitor') {
+      // Android rings it again itself.
+      const later: ReminderItem = { id: `habit-${h.id}`, path, title: habitTitle(h), body: habitLine(h) || 'Time for your habit', at: Date.now() + (type === 'snooze60' ? 60 : (minutes ?? 10)) * 60_000 };
+      await localDb.kv.set('habitSnoozed', [...((await localDb.kv.get<ReminderItem[]>('habitSnoozed')) ?? []).filter((r) => r.path !== path), later]);
+      window.dispatchEvent(new Event('hacer-rearm'));
+    } else if (type === 'open') window.dispatchEvent(new CustomEvent('open-view', { detail: 'habits' }));
+    return;
+  }
   switch (type) {
     case 'done':
       if (path) await rt.service.setStatus(path, 'done', false);

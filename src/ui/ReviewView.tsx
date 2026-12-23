@@ -7,7 +7,7 @@ import { incubatorFromFiles, tasksFromFiles } from '../app/taskService';
 import { useApp } from './ctx';
 import { Empty, SectionTitle, Sheet, btn, chip, ghost, input, note } from './kit';
 import { TaskList } from './TaskList';
-import { HabitsOverview } from './round3';
+import { HabitsOverview } from './Habits';
 import { Insights } from './Insights';
 
 export function ReviewView() {

@@ -161,6 +161,7 @@ export function TaskList({ tasks, listKey, testId, sequence, suggestions, onKeep
         else app.openTask(t);
       }}
       sizes={s.tshirtSizes}
+      hide={s.layout.hiddenRow}
       waitsFor={(t.blocked_by ?? []).map((id) => byId.get(id)).find((b) => b && b.status !== 'done')?.title ?? null}
     />
   );

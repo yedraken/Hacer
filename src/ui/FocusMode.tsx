@@ -8,7 +8,8 @@ import { Checkbox } from './Checkbox';
 import { Pause, Play, ICON, X } from './icons';
 import { btn, ghost, h2, note } from './kit';
 import { pushBack } from './backStack';
-import { speak, useHabits } from './round3';
+import { useHabits } from './Habits';
+import { speak } from './round3';
 import { habitNudge } from '../app/digest';
 
 function Overlay({ children, onClose, label, testId, locked }: { children: React.ReactNode; onClose: () => void; label: string; testId: string; locked?: boolean }) {

@@ -281,7 +281,7 @@ describe('ambiguous dates get a quick check', () => {
   });
 });
 
-import { blockedPaths, derivePipeline, habitSummary, horizon, isSnoozed, mergeJournals, parseHabits, parseJournal, parseMilestone, dueSpawns, parsePrep, EVENT_TEMPLATES, serializeHabits, streak, suggestChips, zip } from '../src/core';
+import { blockedPaths, derivePipeline, habitSummary, horizon, isSnoozed, mergeJournals, newHabit, parseHabits, parseJournal, parseMilestone, dueSpawns, parsePrep, EVENT_TEMPLATES, serializeHabits, streak, suggestChips, zip } from '../src/core';
 
 describe('round 3', () => {
   it('chips round-trip in YAML', () => {
@@ -310,7 +310,7 @@ describe('round 3', () => {
     expect(nextOccurrence('yearly:02-15', null, NOW)).toBe('2027-02-15');
   });
   it('habits: streaks, merge, summary', () => {
-    const habits = parseHabits(serializeHabits([{ id: 'workout', name: 'Workout', icon: '💪', kind: 'bool', target: 1, unit: '', step: 1, days: [0, 1, 2, 3, 4, 5, 6] }]));
+    const habits = parseHabits(serializeHabits([newHabit({ id: 'workout', name: 'Workout', icon: '💪' })]));
     expect(habits[0].id).toBe('workout');
     const logs = new Map<string, ReturnType<typeof parseJournal>>();
     for (const d of ['2026-11-30', '2026-12-01', '2026-12-02']) logs.set(d, { date: d, habits: { workout: true }, note: '' });

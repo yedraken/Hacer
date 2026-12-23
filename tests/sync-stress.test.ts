@@ -181,6 +181,62 @@ describe.each(Object.entries(drives))('%s', (_name, make) => {
     for (const d of [A, B]) { expect(d.live()['/Inbox/T.md'], d.name).toContain('still needed'); expect(d.live()['/Inbox/New.md'], d.name).toBeTruthy(); }
   });
 
+  it('a task uploaded while another device saves, then deleted there, goes here too', async () => {
+    const drive = make(); const A = new Device('A', drive()); const mine = drive(); const B = new Device('B', mine);
+    A.add('/Inbox/T.md', fresh('T'));
+    await A.mirror.start(); await B.mirror.start();
+    const upload = mine.upload.bind(mine); let first = true;
+    mine.upload = async (...a) => {
+      if (first) { first = false; A.add('/Inbox/FromA.md', fresh('FromA')); await A.mirror.sync(); }
+      return upload(...a);
+    };
+    B.add('/Inbox/X.md', fresh('X')); await B.mirror.sync(); // A saves in the middle of this
+    await A.mirror.sync(); A.del('/Inbox/X.md'); await A.mirror.sync();
+    await B.mirror.sync();
+    for (const d of [A, B]) expect(Object.keys(d.live()), d.name).toEqual(['/Inbox/FromA.md', '/Inbox/T.md']);
+  });
+
+  it('the same when the upload is cut off half-way', async () => {
+    const drive = make(); const A = new Device('A', drive()); const mine = drive(); const B = new Device('B', mine);
+    A.add('/Inbox/T.md', fresh('T'));
+    await A.mirror.start(); await B.mirror.start();
+    const upload = mine.upload.bind(mine); let n = 0;
+    mine.upload = async (...a) => { if (++n === 2) throw new Error('offline'); return upload(...a); };
+    B.add('/Inbox/X.md', fresh('X')); B.add('/Inbox/Y.md', fresh('Y')); await B.mirror.sync();
+    await A.mirror.sync(); A.del('/Inbox/X.md'); await A.mirror.sync();
+    await B.mirror.sync(); await A.mirror.sync();
+    for (const d of [A, B]) expect(Object.keys(d.live()), d.name).toEqual(['/Inbox/T.md', '/Inbox/Y.md']);
+    B.mirror.stop();
+  });
+
+  it('the same when a download is cut off half-way', async () => {
+    const drive = make(); const A = new Device('A', drive()); const mine = drive(); const B = new Device('B', mine);
+    A.add('/Inbox/T.md', fresh('T'));
+    await A.mirror.start(); await B.mirror.start();
+    A.add('/Inbox/X.md', fresh('X')); A.add('/Inbox/Y.md', fresh('Y')); await A.mirror.sync();
+    const download = mine.download.bind(mine); let n = 0;
+    mine.download = async (p) => { if (++n === 2) throw new Error('offline'); return download(p); };
+    await B.mirror.sync();
+    for (const p of ['/Inbox/X.md', '/Inbox/Y.md']) A.del(p);
+    await A.mirror.sync(); await B.mirror.sync();
+    for (const d of [A, B]) expect(Object.keys(d.live()), d.name).toEqual(['/Inbox/T.md']);
+    B.mirror.stop();
+  });
+
+  it('two devices bring the same deleted task back at once, then it is deleted again', async () => {
+    const drive = make(); const mine = drive(); const [A, B, C] = [new Device('A', drive()), new Device('B', mine), new Device('C', drive())];
+    A.add('/Inbox/T.md', fresh('T')); A.add('/Inbox/U.md', fresh('U'));
+    for (const d of [A, B, C]) await d.mirror.start();
+    A.del('/Inbox/T.md'); await A.mirror.sync();
+    for (const d of [B, C]) d.edit('/Inbox/T.md', (s) => `${s}same edit\n`);
+    const list = mine.list.bind(mine); let first = true;
+    mine.list = async (c) => { const r = await list(c); if (first) { first = false; await C.mirror.sync(); } return r; };
+    await B.mirror.sync(); await A.mirror.sync();
+    A.del('/Inbox/T.md'); await A.mirror.sync();
+    for (const d of [B, C]) await d.mirror.sync();
+    for (const d of [A, B, C]) expect(Object.keys(d.live()), d.name).toEqual(['/Inbox/U.md']);
+  });
+
   it.each(Array.from({ length: Number(process.env.SYNC_SEEDS ?? 6) }, (_, i) => i + 1))('three devices, 60 random changes, seed %i: all end up the same with nothing lost', async (seed) => {
     rand = rng(seed * 7919);
     const drive = make(); const ds = ['A', 'B', 'C'].map((n) => new Device(n, drive()));

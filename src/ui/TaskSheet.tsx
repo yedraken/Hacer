@@ -1,4 +1,5 @@
 // Task details: every field, notes with [[links]], steps, reminders, repeats, history. Saves as you go.
+import { usePace } from './DayPlan';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { platform } from '../adapters/platform';
 import type { TaskPatch } from '../app/taskService';
@@ -9,6 +10,9 @@ import {
   IMPORTANT_TAG,
   MINUTES,
   PART_LABEL,
+  spell,
+  toSize,
+  type TaskField,
   STATUSES,
   addDays,
   addWeeks,
@@ -123,6 +127,11 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
     onClose();
   };
   const steps = (subtasks: SubTask[]) => setNow({ subtasks });
+  // Fields you've hidden (Settings → Make it yours) still show when this task uses them, or on "More options".
+  const [all, setAll] = useState(false);
+  const show = (f: TaskField, used: boolean) => all || used || !s.layout.hiddenFields.includes(f);
+  const pace = usePace().usual(t);
+  const usualSize = pace ? toSize(pace.minutes) : null;
   const starred = t.tags.includes(IMPORTANT_TAG);
   const remind = describeReminder(t, s.reminders.defaultBefore);
   const log = logs.get(t.id) ?? [];
@@ -245,25 +254,27 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
               <input type="time" className={input} value={t.due_time ?? ''} onChange={(e) => setNow({ due_time: e.target.value || null, ...(e.target.value ? { due_part: null } : {}) }, true)} />
             </Field>
           </div>
-          <Field label="Or some time in the day">
-            <div className="flex flex-wrap gap-1" data-testid="day-parts">
-              {DAY_PARTS.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  aria-pressed={t.due_part === p}
-                  className={chip(t.due_part === p)}
-                  onClick={() => {
-                    const day = dayFor(p, new Date());
-                    setNow(t.due_part === p ? { due_part: null } : { due_part: p, due_time: null, due_week: null, due_date: t.due_date && t.due_date >= day ? t.due_date : day }, true);
-                  }}
-                >
-                  {PART_LABEL[p][0].toUpperCase() + PART_LABEL[p].slice(1)}
-                </button>
-              ))}
-            </div>
-            {t.due_part && <p className={note}>No exact time, so it stays out of your calendar. Change when each part is in Settings → Today.</p>}
-          </Field>
+          {show('parts', !!t.due_part) && (
+            <Field label="Or some time in the day">
+              <div className="flex flex-wrap gap-1" data-testid="day-parts">
+                {DAY_PARTS.map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    aria-pressed={t.due_part === p}
+                    className={chip(t.due_part === p)}
+                    onClick={() => {
+                      const day = dayFor(p, new Date());
+                      setNow(t.due_part === p ? { due_part: null } : { due_part: p, due_time: null, due_week: null, due_date: t.due_date && t.due_date >= day ? t.due_date : day }, true);
+                    }}
+                  >
+                    {PART_LABEL[p][0].toUpperCase() + PART_LABEL[p].slice(1)}
+                  </button>
+                ))}
+              </div>
+              {t.due_part && <p className={note}>No exact time, so it stays out of your calendar. Change when each part is in Settings → Today.</p>}
+            </Field>
+          )}
           <div className="flex flex-wrap gap-1">
             <button type="button" className={chip(t.due_date === todayStr())} onClick={() => void service.addToToday(pathRef.current)}>
               Today
@@ -307,361 +318,405 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
             </button>
           </div>
 
-          <Field label={t.start_date ? `Start / defer until · ${t.start_date}` : 'Start / defer until (optional)'}>
-            <div className="flex flex-wrap items-center gap-1.5">
-              <input
-                type="date"
-                aria-label="Start date"
-                data-testid="start-date-input"
-                className={`${input} min-w-0 flex-1`}
-                value={t.start_date ?? ''}
-                onChange={(e) => setNow({ start_date: e.target.value || null }, true)}
-              />
-              <button
-                type="button"
-                className={chip(false)}
-                onClick={() => {
-                  const now = new Date();
-                  const nextMon = addDays(now, ((8 - now.getDay()) % 7) || 7);
-                  setNow({ start_date: ymd(nextMon) }, true);
-                }}
-              >
-                Next Mon
-              </button>
-              {t.start_date && (
-                <button type="button" className={chip(false)} onClick={() => setNow({ start_date: null }, true)}>
-                  Clear
-                </button>
-              )}
-            </div>
-            {t.start_date && t.start_date > todayStr() && <p className={note}>Hidden from Today and Inbox until {t.start_date} (still visible in Planned &amp; Deferred).</p>}
-          </Field>
-
-          <Field label={`Reminder${remind ? ` · ${remind}` : ''}`}>
-            <div className="flex flex-wrap gap-1" data-testid="reminder-picks">
-              {reminderPicks().map((p) => (
-                <button key={p.label} type="button" className={chip(t.reminder === p.value)} onClick={() => void setReminder(p.value)}>
-                  {p.label}
-                </button>
-              ))}
-              <input type="datetime-local" aria-label="Remind at" className="min-h-10 rounded-full border border-rule bg-card px-3 text-[14px]" value={t.reminder && /T/.test(t.reminder) ? t.reminder : ''} onChange={(e) => void setReminder(e.target.value || null)} />
-              {(t.reminder || remind) && (
-                <button type="button" className={chip(false)} onClick={() => void setReminder(t.reminder ? null : 'off')}>
-                  <AlarmClock {...ICON} size={14} className="inline" /> Off
-                </button>
-              )}
-            </div>
-          </Field>
-
-          <Field label="Status">
-            <div className="flex flex-wrap gap-1">
-              {statuses.map((st) => (
-                <button key={st} type="button" className={chip(t.custom_status === st)} onClick={() => setNow({ custom_status: t.custom_status === st ? null : st }, true)}>
-                  {st}
-                </button>
-              ))}
-            </div>
-          </Field>
-
-          <Field label="Links, contacts, files">
-            <ChipEditor task={t} />
-          </Field>
-
-          <Field label={t.snoozed_until ? `Snoozed until ${new Date(t.snoozed_until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : 'Snooze (hide until)'}>
-            <SnoozeMenu task={t} />
-          </Field>
-
-          <Field label="Waits for">
-            <WaitsFor task={t} />
-          </Field>
-
-          <Field label="Where / lists (@)">
-            <ContextToggles task={t} onTags={(tags) => setNow({ tags }, true)} />
-          </Field>
-
-          <div className="flex flex-wrap gap-1">
-            <button type="button" className={chip(nag)} onClick={() => setNow({ tags: nag ? t.tags.filter((x) => x !== 'nag') : [...t.tags, 'nag'] }, true)}>
-              {nag ? '✓ ' : ''}Must not miss (full-screen alarm)
-            </button>
-            <button type="button" className={chip(here)} onClick={() => void (here ? setNow({ tags: t.tags.filter((x) => x !== 'remind-here'), chips: (t.chips ?? []).filter((c) => c.type !== 'place') }, true) : rememberHere())}>
-              {here ? '✓ Reminds you here' : 'Remind me when I’m here'}
-            </button>
-          </div>
-
-          <Field label="Repeat">
-            <div className="flex items-center gap-2">
-              <Repeat {...ICON} size={18} className="shrink-0 text-pencil" />
-              <select
-                aria-label="Repeat"
-                className={input}
-                value={REPEATS.some(([v]) => v === (t.recurrence ?? '')) ? (t.recurrence ?? '') : 'custom'}
-                onChange={(e) => {
-                  const rec = e.target.value || null;
-                  const keepWeek = !t.due_date && !!t.due_week && isWeekBasedRec(rec);
-                  setNow(
-                    keepWeek
-                      ? { recurrence: rec }
-                      : { recurrence: rec, due_date: t.due_date ?? (rec ? todayStr() : t.due_date), ...(rec ? { due_week: null } : {}) },
-                    true,
-                  );
-                }}
-              >
-                {REPEATS.map(([v, l]) => (
-                  <option key={v} value={v}>
-                    {l}
-                  </option>
-                ))}
-                {t.recurrence && !REPEATS.some(([v]) => v === t.recurrence) && <option value="custom">{describeRec(t.recurrence)}</option>}
-              </select>
-            </div>
-            {isRelativeRec(t.recurrence) && (() => {
-              const parsed = parseRec(t.recurrence);
-              if (parsed?.kind !== 'after') return null;
-              return (
-                <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid="relative-repeat-editor">
-                  <span className="text-[13px] text-ink-soft">Next copy</span>
-                  <input
-                    type="number"
-                    min={1}
-                    max={365}
-                    aria-label="Repeat interval"
-                    className={`${input} w-20 text-center`}
-                    value={parsed.n}
-                    onChange={(e) => {
-                      const n = Math.max(1, Math.min(365, Number(e.target.value) || 1));
-                      setNow({ recurrence: `after:${n}${parsed.unit}` }, true);
-                    }}
-                  />
-                  <select
-                    aria-label="Repeat unit"
-                    className={`${input} w-auto`}
-                    value={parsed.unit}
-                    onChange={(e) => setNow({ recurrence: `after:${parsed.n}${e.target.value}` }, true)}
-                  >
-                    <option value="d">days</option>
-                    <option value="w">weeks</option>
-                    <option value="mo">months</option>
-                  </select>
-                  <span className="text-[13px] text-ink-soft">after you tick it off.</span>
-                </div>
-              );
-            })()}
-            {!t.due_date && t.due_week && isWeekBasedRec(t.recurrence) && <p className={note}>Flexible weekly repeat: ticking it off adds the next one for next week, with no fixed day.</p>}
-          </Field>
-
-          <label className="flex min-h-10 cursor-pointer items-center gap-2 text-[14px] text-ink-soft">
-            <input type="file" accept="image/*,application/pdf" className="sr-only" onChange={(e) => e.target.files?.[0] && void attach(e.target.files[0])} />
-            📎 Add an image or PDF to the notes
-          </label>
-
-          <Field label="Steps">
-            <ul className="flex flex-col" data-testid="subtasks">
-              {t.subtasks.map((st, i) => {
-                const linkedTitle = service.linkedStepTitle(st.text);
-                const linkedTask = linkedTitle ? app.allTasks.find((x) => x.path !== t.path && x.title.toLowerCase() === linkedTitle.toLowerCase()) : null;
-                const closeStepMenu = (e: React.MouseEvent<HTMLElement>) => {
-                  const det = e.currentTarget.closest('details');
-                  if (det) det.open = false;
-                };
-                return (
-                  <li key={i} className="flex min-h-12 items-center gap-1">
-                    <Checkbox small checked={st.done} onToggle={() => void flush().then(() => service.toggleSubtask(pathRef.current, i))} label={`Step ${i + 1}`} />
-                    {linkedTask ? (
-                      <button
-                        type="button"
-                        className={`flex min-h-12 min-w-0 flex-1 items-center gap-1.5 text-left text-[16px] underline decoration-rule underline-offset-2 hover:decoration-ink ${st.done ? 'text-pencil line-through' : 'text-ink'}`}
-                        onClick={() => void flush().then(() => app.openTask(linkedTask))}
-                      >
-                        <Link2 {...ICON} size={15} className="shrink-0 text-pencil" />
-                        <span className="truncate">{linkedTask.title}</span>
-                      </button>
-                    ) : (
-                      <input
-                        className={`min-h-12 min-w-0 flex-1 bg-transparent text-[16px] focus:outline-none ${st.done ? 'text-pencil line-through' : 'text-ink'}`}
-                        value={st.text}
-                        aria-label={`Step ${i + 1}`}
-                        onChange={(e) => setText({ subtasks: t.subtasks.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)) })}
-                        onBlur={() => void flush()}
-                      />
-                    )}
-                    <details className="relative">
-                      <summary className="grid size-10 cursor-pointer list-none place-items-center rounded-full text-pencil hover:bg-paper-2" aria-label="Step actions">
-                        ⋯
-                      </summary>
-                      <div className="absolute right-0 z-10 flex w-52 flex-col rounded-md border border-rule bg-card shadow-lg">
-                        {i > 0 && (
-                          <button
-                            type="button"
-                            className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
-                            onClick={(e) => {
-                              closeStepMenu(e);
-                              steps(t.subtasks.map((x, j) => (j === i - 1 ? t.subtasks[i] : j === i ? t.subtasks[i - 1] : x)));
-                            }}
-                          >
-                            <ArrowUp {...ICON} size={14} className="inline" /> Move up
-                          </button>
-                        )}
-                        {i < t.subtasks.length - 1 && (
-                          <button
-                            type="button"
-                            className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
-                            onClick={(e) => {
-                              closeStepMenu(e);
-                              steps(t.subtasks.map((x, j) => (j === i + 1 ? t.subtasks[i] : j === i ? t.subtasks[i + 1] : x)));
-                            }}
-                          >
-                            <ArrowDown {...ICON} size={14} className="inline" /> Move down
-                          </button>
-                        )}
-                        {linkedTask ? (
-                          <>
-                            <button
-                              type="button"
-                              className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
-                              onClick={(e) => {
-                                closeStepMenu(e);
-                                void flush().then(() => app.openTask(linkedTask));
-                              }}
-                            >
-                              Open linked task
-                            </button>
-                            <button
-                              type="button"
-                              className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
-                              onClick={(e) => {
-                                closeStepMenu(e);
-                                steps(t.subtasks.map((x, j) => (j === i ? { ...x, text: linkedTask.title } : x)));
-                              }}
-                            >
-                              Unlink (keep as plain step)
-                            </button>
-                          </>
-                        ) : (
-                          <button
-                            type="button"
-                            className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
-                            onClick={(e) => {
-                              closeStepMenu(e);
-                              void flush().then(() => service.stepToTask(pathRef.current, i));
-                            }}
-                          >
-                            Make step a task
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
-                          onClick={(e) => {
-                            closeStepMenu(e);
-                            void flush();
-                            app.delegate(t, i);
-                          }}
-                        >
-                          Delegate…
-                        </button>
-                        <button
-                          type="button"
-                          className="min-h-11 px-3 text-left text-[14px] text-pen-red hover:bg-paper-2"
-                          onClick={(e) => {
-                            closeStepMenu(e);
-                            steps(t.subtasks.filter((_, j) => j !== i));
-                          }}
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    </details>
-                  </li>
-                );
-              })}
-            </ul>
-            <form
-              className="flex items-center gap-1"
-              onSubmit={(e) => {
-                e.preventDefault();
-                if (!newStep.trim()) return;
-                steps([...t.subtasks, { text: newStep.trim(), done: false }]);
-                setNewStep('');
-              }}
-            >
-              <Plus {...ICON} size={18} className="mx-3 text-pencil" />
-              <input className="min-h-12 flex-1 bg-transparent text-[16px] placeholder:text-pencil focus:outline-none" placeholder="Add a step" value={newStep} onChange={(e) => setNewStep(e.target.value)} aria-label="New step" />
-            </form>
-            <div className="flex flex-wrap gap-1">
-              {workflows.map((w) => (
-                <button key={w} type="button" className={chip(false)} onClick={() => void service.applyWorkflow(pathRef.current, w)}>
-                  + {w}
-                </button>
-              ))}
-              {t.subtasks.length > 0 && (
+          {show('start', !!t.start_date) && (
+            <Field label={t.start_date ? `Start / defer until · ${t.start_date}` : 'Start / defer until (optional)'}>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="date"
+                  aria-label="Start date"
+                  data-testid="start-date-input"
+                  className={`${input} min-w-0 flex-1`}
+                  value={t.start_date ?? ''}
+                  onChange={(e) => setNow({ start_date: e.target.value || null }, true)}
+                />
                 <button
                   type="button"
                   className={chip(false)}
                   onClick={() => {
-                    const n = prompt('Save these steps as a workflow called', t.title);
-                    if (n) void service.saveWorkflow(pathRef.current, n).then(() => service.workflowNames().then(setWorkflows));
+                    const now = new Date();
+                    const nextMon = addDays(now, ((8 - now.getDay()) % 7) || 7);
+                    setNow({ start_date: ymd(nextMon) }, true);
                   }}
                 >
-                  Save as workflow
+                  Next Mon
+                </button>
+                {t.start_date && (
+                  <button type="button" className={chip(false)} onClick={() => setNow({ start_date: null }, true)}>
+                    Clear
+                  </button>
+                )}
+              </div>
+              {t.start_date && t.start_date > todayStr() && <p className={note}>Hidden from Today and Inbox until {t.start_date} (still visible in Planned &amp; Deferred).</p>}
+            </Field>
+          )}
+
+          {show('reminder', !!t.reminder) && (
+            <Field label={`Reminder${remind ? ` · ${remind}` : ''}`}>
+              <div className="flex flex-wrap gap-1" data-testid="reminder-picks">
+                {reminderPicks().map((p) => (
+                  <button key={p.label} type="button" className={chip(t.reminder === p.value)} onClick={() => void setReminder(p.value)}>
+                    {p.label}
+                  </button>
+                ))}
+                <input type="datetime-local" aria-label="Remind at" className="min-h-10 rounded-full border border-rule bg-card px-3 text-[14px]" value={t.reminder && /T/.test(t.reminder) ? t.reminder : ''} onChange={(e) => void setReminder(e.target.value || null)} />
+                {(t.reminder || remind) && (
+                  <button type="button" className={chip(false)} onClick={() => void setReminder(t.reminder ? null : 'off')}>
+                    <AlarmClock {...ICON} size={14} className="inline" /> Off
+                  </button>
+                )}
+              </div>
+            </Field>
+          )}
+
+          {show('status', !!t.custom_status) && (
+            <Field label="Status">
+              <div className="flex flex-wrap gap-1">
+                {statuses.map((st) => (
+                  <button key={st} type="button" className={chip(t.custom_status === st)} onClick={() => setNow({ custom_status: t.custom_status === st ? null : st }, true)}>
+                    {st}
+                  </button>
+                ))}
+              </div>
+            </Field>
+          )}
+
+          {show('links', !!t.chips?.length) && (
+            <Field label="Links, contacts, files">
+              <ChipEditor task={t} />
+            </Field>
+          )}
+
+          {show('snooze', !!t.snoozed_until) && (
+            <Field label={t.snoozed_until ? `Snoozed until ${new Date(t.snoozed_until).toLocaleString(undefined, { weekday: 'short', hour: '2-digit', minute: '2-digit' })}` : 'Snooze (hide until)'}>
+              <SnoozeMenu task={t} />
+            </Field>
+          )}
+
+          {show('waits', !!t.blocked_by?.length) && (
+            <Field label="Waits for">
+              <WaitsFor task={t} />
+            </Field>
+          )}
+
+          {show('lists', t.tags.some((g) => g.startsWith('@'))) && (
+            <Field label="Where / lists (@)">
+              <ContextToggles task={t} onTags={(tags) => setNow({ tags }, true)} />
+            </Field>
+          )}
+
+          {show('alarm', nag || here) && (
+            <div className="flex flex-wrap gap-1">
+              <button type="button" className={chip(nag)} onClick={() => setNow({ tags: nag ? t.tags.filter((x) => x !== 'nag') : [...t.tags, 'nag'] }, true)}>
+                {nag ? '✓ ' : ''}Must not miss (full-screen alarm)
+              </button>
+              <button type="button" className={chip(here)} onClick={() => void (here ? setNow({ tags: t.tags.filter((x) => x !== 'remind-here'), chips: (t.chips ?? []).filter((c) => c.type !== 'place') }, true) : rememberHere())}>
+                {here ? '✓ Reminds you here' : 'Remind me when I’m here'}
+              </button>
+            </div>
+          )}
+
+          {show('repeat', !!t.recurrence) && (
+            <Field label="Repeat">
+              <div className="flex items-center gap-2">
+                <Repeat {...ICON} size={18} className="shrink-0 text-pencil" />
+                <select
+                  aria-label="Repeat"
+                  className={input}
+                  value={REPEATS.some(([v]) => v === (t.recurrence ?? '')) ? (t.recurrence ?? '') : 'custom'}
+                  onChange={(e) => {
+                    const rec = e.target.value || null;
+                    const keepWeek = !t.due_date && !!t.due_week && isWeekBasedRec(rec);
+                    setNow(
+                      keepWeek
+                        ? { recurrence: rec }
+                        : { recurrence: rec, due_date: t.due_date ?? (rec ? todayStr() : t.due_date), ...(rec ? { due_week: null } : {}) },
+                      true,
+                    );
+                  }}
+                >
+                  {REPEATS.map(([v, l]) => (
+                    <option key={v} value={v}>
+                      {l}
+                    </option>
+                  ))}
+                  {t.recurrence && !REPEATS.some(([v]) => v === t.recurrence) && <option value="custom">{describeRec(t.recurrence)}</option>}
+                </select>
+              </div>
+              {isRelativeRec(t.recurrence) && (() => {
+                const parsed = parseRec(t.recurrence);
+                if (parsed?.kind !== 'after') return null;
+                return (
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5" data-testid="relative-repeat-editor">
+                    <span className="text-[13px] text-ink-soft">Next copy</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={365}
+                      aria-label="Repeat interval"
+                      className={`${input} w-20 text-center`}
+                      value={parsed.n}
+                      onChange={(e) => {
+                        const n = Math.max(1, Math.min(365, Number(e.target.value) || 1));
+                        setNow({ recurrence: `after:${n}${parsed.unit}` }, true);
+                      }}
+                    />
+                    <select
+                      aria-label="Repeat unit"
+                      className={`${input} w-auto`}
+                      value={parsed.unit}
+                      onChange={(e) => setNow({ recurrence: `after:${parsed.n}${e.target.value}` }, true)}
+                    >
+                      <option value="d">days</option>
+                      <option value="w">weeks</option>
+                      <option value="mo">months</option>
+                    </select>
+                    <span className="text-[13px] text-ink-soft">after you tick it off.</span>
+                  </div>
+                );
+              })()}
+              {!t.due_date && t.due_week && isWeekBasedRec(t.recurrence) && <p className={note}>Flexible weekly repeat: ticking it off adds the next one for next week, with no fixed day.</p>}
+            </Field>
+          )}
+
+          {show('notes', !!t.notes) && (
+            <label className="flex min-h-10 cursor-pointer items-center gap-2 text-[14px] text-ink-soft">
+              <input type="file" accept="image/*,application/pdf" className="sr-only" onChange={(e) => e.target.files?.[0] && void attach(e.target.files[0])} />
+              📎 Add an image or PDF to the notes
+            </label>
+          )}
+
+          {show('steps', t.subtasks.length > 0) && (
+            <Field label="Steps">
+              <ul className="flex flex-col" data-testid="subtasks">
+                {t.subtasks.map((st, i) => {
+                  const linkedTitle = service.linkedStepTitle(st.text);
+                  const linkedTask = linkedTitle ? app.allTasks.find((x) => x.path !== t.path && x.title.toLowerCase() === linkedTitle.toLowerCase()) : null;
+                  const closeStepMenu = (e: React.MouseEvent<HTMLElement>) => {
+                    const det = e.currentTarget.closest('details');
+                    if (det) det.open = false;
+                  };
+                  return (
+                    <li key={i} className="flex min-h-12 items-center gap-1">
+                      <Checkbox small checked={st.done} onToggle={() => void flush().then(() => service.toggleSubtask(pathRef.current, i))} label={`Step ${i + 1}`} />
+                      {linkedTask ? (
+                        <button
+                          type="button"
+                          className={`flex min-h-12 min-w-0 flex-1 items-center gap-1.5 text-left text-[16px] underline decoration-rule underline-offset-2 hover:decoration-ink ${st.done ? 'text-pencil line-through' : 'text-ink'}`}
+                          onClick={() => void flush().then(() => app.openTask(linkedTask))}
+                        >
+                          <Link2 {...ICON} size={15} className="shrink-0 text-pencil" />
+                          <span className="truncate">{linkedTask.title}</span>
+                        </button>
+                      ) : (
+                        <input
+                          className={`min-h-12 min-w-0 flex-1 bg-transparent text-[16px] focus:outline-none ${st.done ? 'text-pencil line-through' : 'text-ink'}`}
+                          value={st.text}
+                          aria-label={`Step ${i + 1}`}
+                          onChange={(e) => setText({ subtasks: t.subtasks.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)) })}
+                          onBlur={() => void flush()}
+                        />
+                      )}
+                      <details className="relative">
+                        <summary className="grid size-10 cursor-pointer list-none place-items-center rounded-full text-pencil hover:bg-paper-2" aria-label="Step actions">
+                          ⋯
+                        </summary>
+                        <div className="absolute right-0 z-10 flex w-52 flex-col rounded-md border border-rule bg-card shadow-lg">
+                          {i > 0 && (
+                            <button
+                              type="button"
+                              className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                              onClick={(e) => {
+                                closeStepMenu(e);
+                                steps(t.subtasks.map((x, j) => (j === i - 1 ? t.subtasks[i] : j === i ? t.subtasks[i - 1] : x)));
+                              }}
+                            >
+                              <ArrowUp {...ICON} size={14} className="inline" /> Move up
+                            </button>
+                          )}
+                          {i < t.subtasks.length - 1 && (
+                            <button
+                              type="button"
+                              className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                              onClick={(e) => {
+                                closeStepMenu(e);
+                                steps(t.subtasks.map((x, j) => (j === i + 1 ? t.subtasks[i] : j === i ? t.subtasks[i + 1] : x)));
+                              }}
+                            >
+                              <ArrowDown {...ICON} size={14} className="inline" /> Move down
+                            </button>
+                          )}
+                          {linkedTask ? (
+                            <>
+                              <button
+                                type="button"
+                                className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                                onClick={(e) => {
+                                  closeStepMenu(e);
+                                  void flush().then(() => app.openTask(linkedTask));
+                                }}
+                              >
+                                Open linked task
+                              </button>
+                              <button
+                                type="button"
+                                className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                                onClick={(e) => {
+                                  closeStepMenu(e);
+                                  steps(t.subtasks.map((x, j) => (j === i ? { ...x, text: linkedTask.title } : x)));
+                                }}
+                              >
+                                Unlink (keep as plain step)
+                              </button>
+                            </>
+                          ) : (
+                            <button
+                              type="button"
+                              className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                              onClick={(e) => {
+                                closeStepMenu(e);
+                                void flush().then(() => service.stepToTask(pathRef.current, i));
+                              }}
+                            >
+                              Make step a task
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="min-h-11 px-3 text-left text-[14px] hover:bg-paper-2"
+                            onClick={(e) => {
+                              closeStepMenu(e);
+                              void flush();
+                              app.delegate(t, i);
+                            }}
+                          >
+                            Delegate…
+                          </button>
+                          <button
+                            type="button"
+                            className="min-h-11 px-3 text-left text-[14px] text-pen-red hover:bg-paper-2"
+                            onClick={(e) => {
+                              closeStepMenu(e);
+                              steps(t.subtasks.filter((_, j) => j !== i));
+                            }}
+                          >
+                            Remove
+                          </button>
+                        </div>
+                      </details>
+                    </li>
+                  );
+                })}
+              </ul>
+              <form
+                className="flex items-center gap-1"
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (!newStep.trim()) return;
+                  steps([...t.subtasks, { text: newStep.trim(), done: false }]);
+                  setNewStep('');
+                }}
+              >
+                <Plus {...ICON} size={18} className="mx-3 text-pencil" />
+                <input className="min-h-12 flex-1 bg-transparent text-[16px] placeholder:text-pencil focus:outline-none" placeholder="Add a step" value={newStep} onChange={(e) => setNewStep(e.target.value)} aria-label="New step" />
+              </form>
+              <div className="flex flex-wrap gap-1">
+                {workflows.map((w) => (
+                  <button key={w} type="button" className={chip(false)} onClick={() => void service.applyWorkflow(pathRef.current, w)}>
+                    + {w}
+                  </button>
+                ))}
+                {t.subtasks.length > 0 && (
+                  <button
+                    type="button"
+                    className={chip(false)}
+                    onClick={() => {
+                      const n = prompt('Save these steps as a workflow called', t.title);
+                      if (n) void service.saveWorkflow(pathRef.current, n).then(() => service.workflowNames().then(setWorkflows));
+                    }}
+                  >
+                    Save as workflow
+                  </button>
+                )}
+              </div>
+              {hasAi && (
+                <button type="button" disabled={breaking} className="flex min-h-12 items-center gap-2 self-start rounded-lg px-3 text-[15px] text-ink hover:bg-paper-2" onClick={async () => (setBreaking(true), await service.breakdown(pathRef.current), setBreaking(false))}>
+                  {breaking ? <Loader2 {...ICON} size={18} className="animate-spin" /> : <Sparkles {...ICON} size={18} />} Break it down
                 </button>
               )}
-            </div>
-            {hasAi && (
-              <button type="button" disabled={breaking} className="flex min-h-12 items-center gap-2 self-start rounded-lg px-3 text-[15px] text-ink hover:bg-paper-2" onClick={async () => (setBreaking(true), await service.breakdown(pathRef.current), setBreaking(false))}>
-                {breaking ? <Loader2 {...ICON} size={18} className="animate-spin" /> : <Sparkles {...ICON} size={18} />} Break it down
-              </button>
-            )}
-          </Field>
+            </Field>
+          )}
 
-          <Field label="Notes">
-            {editNotes ? (
-              <textarea className={`${input} min-h-28 py-2`} value={t.notes} placeholder="Details, links, [[Note name]]…" onChange={(e) => setText({ notes: e.target.value })} onBlur={() => (flush(), t.notes && setEditNotes(false))} autoFocus={!!initial.notes} />
-            ) : (
-              <div role="button" tabIndex={0} className="min-h-12 cursor-text rounded-lg border border-rule bg-card p-3 text-left" onClick={(e) => !(e.target as HTMLElement).closest('a,button') && setEditNotes(true)} onKeyDown={(e) => e.key === 'Enter' && setEditNotes(true)}>
-                <Markdown text={t.notes} onLink={(x) => void openLink(x)} />
-              </div>
-            )}
-          </Field>
+          {show('notes', !!t.notes) && (
+            <Field label="Notes">
+              {editNotes ? (
+                <textarea className={`${input} min-h-28 py-2`} value={t.notes} placeholder="Details, links, [[Note name]]…" onChange={(e) => setText({ notes: e.target.value })} onBlur={() => (flush(), t.notes && setEditNotes(false))} autoFocus={!!initial.notes} />
+              ) : (
+                <div role="button" tabIndex={0} className="min-h-12 cursor-text rounded-lg border border-rule bg-card p-3 text-left" onClick={(e) => !(e.target as HTMLElement).closest('a,button') && setEditNotes(true)} onKeyDown={(e) => e.key === 'Enter' && setEditNotes(true)}>
+                  <Markdown text={t.notes} onLink={(x) => void openLink(x)} />
+                </div>
+              )}
+            </Field>
+          )}
 
           <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-            <Field label="Minutes">
-              <div className="flex flex-wrap gap-1">
-                {MINUTES.map((m) => (
-                  <button key={m} type="button" className={chip(t.estimated_minutes === m)} onClick={() => setNow({ estimated_minutes: m })}>
-                    {s.tshirtSizes ? `${SIZE_LABEL[m]} · ${m}` : m}
-                  </button>
-                ))}
-              </div>
-            </Field>
-            <Field label="Energy">
-              <div className="flex gap-1">
-                {ENERGY.map((e) => (
-                  <button key={e} type="button" className={chip((t.energy_level ?? 'medium') === e)} onClick={() => setNow({ energy_level: e })}>
-                    {e === 'low' ? '● low' : e === 'medium' ? '●● medium' : '●●● high'}
-                  </button>
-                ))}
-              </div>
-            </Field>
-            <Field label="Urgency">
-              <div className="flex gap-1">
-                {[1, 2, 3, 4, 5].map((u) => (
-                  <button key={u} type="button" className={chip(t.urgency_score === u)} onClick={() => setNow({ urgency_score: u })}>
-                    {u}
-                  </button>
-                ))}
-              </div>
-            </Field>
-            <Field label="Category">
-              <CategoryPicker value={t.category} categories={s.categories?.length ? s.categories : [...CATEGORIES]} onChange={(category) => setNow({ category })} />
-            </Field>
-            <Field label="Project">
-              <select className={input} value={t.project} onChange={(e) => setNow({ project: e.target.value === '__new' ? prompt('New project name') || t.project : e.target.value })}>
-                {projects.map((p) => (
-                  <option key={p}>{p}</option>
-                ))}
-                <option value="__new">New project…</option>
-              </select>
-            </Field>
+            {show('minutes', false) && (
+              <Field label="Minutes">
+                <div className="flex flex-wrap gap-1">
+                  {MINUTES.map((m) => (
+                    <button key={m} type="button" className={chip(t.estimated_minutes === m)} onClick={() => setNow({ estimated_minutes: m })}>
+                      {s.tshirtSizes ? `${SIZE_LABEL[m]} · ${m}` : m}
+                    </button>
+                  ))}
+                </div>
+                {pace && (
+                  <p className={`${note} mt-1`} data-testid="usual-time">
+                    {pace.basis === 'category' ? `Things like this tend to take you about ${spell(pace.minutes)}.` : `Usually takes you about ${spell(pace.minutes)}${pace.n > 1 ? ` (last ${pace.n} times)` : ''}.`}{' '}
+                    {usualSize !== t.estimated_minutes && t.status !== 'done' && (
+                      <button type="button" className="font-medium text-ink underline" onClick={() => setNow({ estimated_minutes: usualSize! })}>
+                        Use {usualSize} min
+                      </button>
+                    )}
+                  </p>
+                )}
+              </Field>
+            )}
+            {show('energy', false) && (
+              <Field label="Energy">
+                <div className="flex gap-1">
+                  {ENERGY.map((e) => (
+                    <button key={e} type="button" className={chip((t.energy_level ?? 'medium') === e)} onClick={() => setNow({ energy_level: e })}>
+                      {e === 'low' ? '● low' : e === 'medium' ? '●● medium' : '●●● high'}
+                    </button>
+                  ))}
+                </div>
+              </Field>
+            )}
+            {show('urgency', false) && (
+              <Field label="Urgency">
+                <div className="flex gap-1">
+                  {[1, 2, 3, 4, 5].map((u) => (
+                    <button key={u} type="button" className={chip(t.urgency_score === u)} onClick={() => setNow({ urgency_score: u })}>
+                      {u}
+                    </button>
+                  ))}
+                </div>
+              </Field>
+            )}
+            {show('category', false) && (
+              <Field label="Category">
+                <CategoryPicker value={t.category} categories={s.categories?.length ? s.categories : [...CATEGORIES]} onChange={(category) => setNow({ category })} />
+              </Field>
+            )}
+            {show('project', t.project !== 'Inbox') && (
+              <Field label="Project">
+                <select className={input} value={t.project} onChange={(e) => setNow({ project: e.target.value === '__new' ? prompt('New project name') || t.project : e.target.value })}>
+                  {projects.map((p) => (
+                    <option key={p}>{p}</option>
+                  ))}
+                  <option value="__new">New project…</option>
+                </select>
+              </Field>
+            )}
             <Field label="Status">
               <select className={input} value={t.status} onChange={(e) => void service.setStatus(pathRef.current, e.target.value as Task['status'])}>
                 {STATUSES.map((st) => (
@@ -672,6 +727,11 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
               </select>
             </Field>
           </div>
+          {!all && s.layout.hiddenFields.length > 0 && (
+            <button type="button" className="min-h-11 self-start rounded-lg px-2 text-[15px] text-ink-soft underline decoration-rule underline-offset-4 hover:text-ink" onClick={() => setAll(true)} data-testid="more-options">
+              More options
+            </button>
+          )}
           {t.assignee !== 'self' && <p className={note}>Delegated to {t.assignee}.</p>}
 
           <SectionTitle>More</SectionTitle>

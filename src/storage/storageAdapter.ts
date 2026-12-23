@@ -32,7 +32,7 @@ export interface StorageAdapter {
   publicLink?(path: string): Promise<string>;
   /** Actively verifies read + write permissions and returns a human-readable diagnostic. */
   testConnection?(): Promise<{ ok: boolean; message: string; detail?: string }>;
-  /** Optional updated remote cursor after our own pushes (avoids re-pulling our own commits). */
+  /** For drives whose cursor shows only net changes: where we are after our own pushes, or null to list everything next time. */
   currentCursor?(): string | null;
 }
 
