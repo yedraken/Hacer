@@ -62,6 +62,8 @@ export class Mirror {
   private remoteMeta = new Map<string, RemoteEntry>(); // lower path → entry
   private status: SyncStatus = 'off';
   private cursor: string | null = null;
+  /** This sync took in something newer than the listing it started from. */
+  private readAhead = false;
 
   constructor(private o: MirrorOptions) {}
 
@@ -185,14 +187,21 @@ export class Mirror {
         syncLog.warn(provider, 'sync', 'Sync paused: encrypted vault is locked (enter passphrase)');
         return;
       }
+      this.readAhead = false;
       const pullStats = await this.pull();
+      // Cut off half-way (offline, app closed), we don't know where we are: list everything next time.
+      const tracks = !!this.o.adapter.currentCursor;
+      if (tracks && (await this.o.files.all()).some((f) => f.dirty || f.deleted)) await this.reset();
       const pushStats = await this.push();
       for (const d of pullStats.drops) await this.claimDrop(d);
       // If the adapter tracks its own cursor after our pushes (e.g. GitHub commit SHA / FileSync), persist it.
-      const nextCursor = this.o.adapter.currentCursor?.();
-      if (nextCursor && nextCursor !== this.cursor) {
-        this.cursor = nextCursor;
-        await this.o.kv.set(CURSOR_KEY, nextCursor);
+      if (tracks) {
+        const next = this.readAhead ? null : this.o.adapter.currentCursor!();
+        if (!next) await this.reset();
+        else if (next !== this.cursor) {
+          this.cursor = next;
+          await this.o.kv.set(CURSOR_KEY, next);
+        }
       }
       this.retryIndex = 0;
       await this.o.kv.set(LAST_SYNC_KEY, Date.now());
@@ -230,6 +239,9 @@ export class Mirror {
 
   private async pull(): Promise<{ drops: RemoteEntry[]; downloaded: number; deleted: number }> {
     const r = await this.o.adapter.list(this.cursor);
+    // These only report the net change since the cursor. Cut off half-way with the old cursor kept, a file we
+    // already took that's deleted before the next try would never be mentioned: list everything then.
+    if (this.o.adapter.currentCursor && r.files.length) await this.reset();
     const local = await this.o.files.all();
     const byLower = new Map(local.map((f) => [f.path.toLowerCase(), f] as const));
     const drops: RemoteEntry[] = [];
@@ -405,6 +417,7 @@ export class Mirror {
   private async fetchRemote(path: string): Promise<{ content: string; rev: string } | null> {
     try {
       const dl = await this.o.adapter.download(path);
+      this.readAhead = true;
       return { content: await this.codec.decode(dl.content), rev: dl.rev };
     } catch (e) {
       if (e instanceof NotFoundError) return null;

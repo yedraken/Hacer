@@ -5,7 +5,9 @@
 export type Scalar = string | number | boolean | null;
 
 function unq(v: string): Scalar {
-  const s = v.trim().replace(/\s+#.*$/, '');
+  // A comment starts at " #", unless that's inside the quotes.
+  const quoted = /^("(?:[^"\\]|\\.)*"|'(?:[^']|'')*')\s*(?:#.*)?$/.exec(v.trim());
+  const s = quoted ? quoted[1] : v.trim().replace(/\s+#.*$/, '');
   if (/^".*"$/.test(s)) {
     try {
       return JSON.parse(s) as string;

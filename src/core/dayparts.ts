@@ -36,6 +36,14 @@ let times = DEFAULT_DAY_TIMES;
 export const setDayTimes = (t: Partial<Record<DayPart, string>> | undefined) => void (times = { ...DEFAULT_DAY_TIMES, ...t });
 export const partTime = (p: DayPart): string => times[p];
 
+/** A bedtime like 00:30 belongs to the evening before it. */
+const afterMidnight = (p: DayPart) => p === 'before_bed' && +times[p].slice(0, 2) < 6;
+/** The moment a part of the day comes round on `date`. */
+export const partAt = (date: string, p: DayPart): Date => {
+  const d = at(date, partTime(p));
+  return afterMidnight(p) ? new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, d.getHours(), d.getMinutes()) : d;
+};
+
 /** Something to get done by then, rather than something that happens then. */
 export const isDeadlinePart = (p: DayPart | null | undefined) => p === 'end_of_work' || p === 'end_of_day' || p === 'before_bed';
 
@@ -56,7 +64,11 @@ export function dayAndWhen(day: string, t: When): string {
   return `${day} ${whenLabel(t)}`.trim();
 }
 /** For sorting within a day: the time, or roughly when the part is. */
-export const clockOf = (t: When): string | null => t.due_time ?? (t.due_part ? partTime(t.due_part) : null);
+export const clockOf = (t: When): string | null => {
+  if (t.due_time || !t.due_part) return t.due_time ?? null;
+  const c = partTime(t.due_part);
+  return afterMidnight(t.due_part) ? `${24 + +c.slice(0, 2)}${c.slice(2)}` : c; // sorts last
+};
 
 /** "Before bed" isn't over at midnight if you're still up. */
 export const NIGHT_ENDS = 4;
@@ -76,7 +88,7 @@ export const isLooseToday = (t: When, now = new Date()): boolean => !!t.due_part
  */
 export function partReminderAt(t: When & { id?: string }, minutesBefore: number): Date | null {
   if (!t.due_date || !t.due_part) return null;
-  const fire = new Date(at(t.due_date, partTime(t.due_part)).getTime() - minutesBefore * 60_000);
+  const fire = new Date(partAt(t.due_date, t.due_part).getTime() - minutesBefore * 60_000);
   const made = t.id ? createdAt(t.id) : null;
   if (!made || made < fire || dayFor(t.due_part, made) !== t.due_date) return fire;
   const later = new Date(made.getTime() + 3_600_000);

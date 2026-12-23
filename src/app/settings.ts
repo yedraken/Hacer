@@ -1,6 +1,6 @@
 // Non-secret, per-device settings (never contain keys; taxonomy synced separately via /_config/taxonomy.json).
 import { DEFAULT_AI_SETTINGS, type AiSettings } from '../ai/providers';
-import { CATEGORIES, DEFAULT_DAY_TIMES, DEFAULT_ENERGY_HOURS, setDayTimes, type Context, type DayPart, type EnergyHours, type SavedView } from '../core';
+import { CATEGORIES, cleanLayout, DEFAULT_DAY_TIMES, DEFAULT_LAYOUT, DEFAULT_ENERGY_HOURS, setDayTimes, type Context, type DayPart, type EnergyHours, type Layout, type SavedView } from '../core';
 import { localDb } from '../storage/db';
 
 export type Theme = 'auto' | 'light' | 'night';
@@ -130,6 +130,18 @@ export interface AppSettings {
   assistantAutoApply: boolean;
   /** Voice: long dictation is sorted by AI into actions (long), every recording is (always), or never (off). */
   voiceSort: 'long' | 'always' | 'off';
+  /** Settings → Make it yours: which screens, parts and fields show here. Per device: a phone and a PC differ. */
+  layout: Layout;
+  /** Use how long tasks really took you for new estimates and for what fits. */
+  learnTimes: boolean;
+  /** Ask "how long did it take?" when you tick something off: when it would teach something, always, or never. */
+  askTook: 'sometimes' | 'always' | 'off';
+  /** Speak up about a task put off this many times (0 = never). */
+  putOffAfter: 0 | 2 | 3 | 5;
+  /** Habit streaks let one missed day go; two in a row end them. Off = every day counts. */
+  forgivingStreaks: boolean;
+  /** In the evening: what's left, what fits before bed, what can wait. Takes the place of the roll-over card. */
+  eveningPlan: { on: boolean; time: string };
 }
 
 export const DEFAULT_SETTINGS: AppSettings = {
@@ -190,6 +202,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   tshirtSizes: true,
   assistantAutoApply: true,
   voiceSort: 'long',
+  layout: DEFAULT_LAYOUT,
+  learnTimes: true,
+  askTook: 'sometimes',
+  putOffAfter: 3,
+  forgivingStreaks: true,
+  eveningPlan: { on: true, time: '20:00' },
 };
 
 let current: AppSettings = DEFAULT_SETTINGS;
@@ -212,6 +230,8 @@ export const settings = {
       zen: { ...DEFAULT_SETTINGS.zen, ...saved?.zen },
       energyHours: { ...DEFAULT_SETTINGS.energyHours, ...saved?.energyHours },
       dayTimes: { ...DEFAULT_DAY_TIMES, ...saved?.dayTimes },
+      layout: cleanLayout(saved?.layout),
+      eveningPlan: { ...DEFAULT_SETTINGS.eveningPlan, ...saved?.eveningPlan },
     };
     if (!current.deviceId) {
       current.deviceId = Math.random().toString(36).slice(2, 10);

@@ -1,7 +1,7 @@
 // One ruled line: checkbox · title + details · minutes. Swipe right = done; swipe left reveals
 // Today / Tomorrow / Someday / Delete; a long swipe left = Delegate (A16). Dragging uses the grip only (A23).
 import { useRef, useState, type HTMLAttributes } from 'react';
-import { SIZE_LABEL, agoLabel, createdAt, dayAndWhen, dayFor, describeReminder, isDeepWork, isDeferred, isEvent, isQuickWin, isStarred, optimalTime, subtaskProgress, weekLabel, type DayPart, type DecayStage, type Task } from '../core';
+import { SIZE_LABEL, agoLabel, createdAt, dayAndWhen, dayFor, describeReminder, isDeepWork, isDeferred, isEvent, isQuickWin, isStarred, optimalTime, subtaskProgress, weekLabel, type DayPart, type DecayStage, type RowBit, type Task } from '../core';
 import { ChipRow, StatusBadge } from './round3';
 import { Checkbox } from './Checkbox';
 import { AlarmClock, ArrowDown, ArrowUp, Bell, CalendarDays, ChevronDown, ChevronRight, GripVertical, ICON, Link2, Lock, Plus, Repeat, Star } from './icons';
@@ -61,6 +61,8 @@ interface Props extends RowActions {
   /** From @hello-pangea/dnd: the grip is the only drag handle. */
   dragHandle?: HTMLAttributes<HTMLElement> | null;
   sizes?: boolean;
+  /** Details you've chosen not to see in lists (Settings → Make it yours). */
+  hide?: RowBit[];
   waitsFor?: string | null;
   /** Multi-select mode: tapping row or checkbox toggles selection instead of opening. */
   selectMode?: boolean;
@@ -78,12 +80,14 @@ export function TaskRow(p: Props) {
   const [newStep, setNewStep] = useState('');
   const drag = useRef<{ x: number; y: number; active: boolean } | null>(null);
   const holdT = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const tod = optimalTime(task);
+  const shows = (b: RowBit) => !p.hide?.includes(b);
+  const tod = shows('best') ? optimalTime(task) : null;
+  const project = shows('project') && task.project !== 'Inbox' ? task.project : null;
   const due = dueLabel(task.due_date, task.due_time ? null : task.due_part) ?? weekLabel(task.due_week);
   const created = showCreated ? createdAt(task.id) : null;
   const prog = subtaskProgress(task);
   const remainingSteps = prog.total - prog.done;
-  const remind = describeReminder(task, p.reminderDefault ?? null);
+  const remind = shows('reminder') ? describeReminder(task, p.reminderDefault ?? null) : null;
   const width = typeof window !== 'undefined' ? window.innerWidth : 400;
   const longSwipe = Math.min(LONG_SWIPE_PX, width * 0.55);
 
@@ -238,7 +242,7 @@ export function TaskRow(p: Props) {
               <StatusBadge status={task.custom_status} />
             </span>
             <span className="flex min-w-0 items-center gap-1.5 truncate text-[13px] leading-tight text-pencil">
-              {task.project !== 'Inbox' && <span className="truncate">{task.project}</span>}
+              {project && <span className="truncate">{project}</span>}
               {isDeferred(task) && task.start_date && (
                 <span className="rounded bg-paper-2 px-1 text-[11px] font-medium text-ink-soft">
                   starts {dueLabel(task.start_date)?.text ?? task.start_date}
@@ -246,7 +250,7 @@ export function TaskRow(p: Props) {
               )}
               {due && (
                 <span className={due.overdue ? 'font-medium text-pen-red' : ''}>
-                  {task.project !== 'Inbox' ? '· ' : ''}
+                  {project ? '· ' : ''}
                   {dayAndWhen(due.text, task)}
                 </span>
               )}
@@ -259,7 +263,7 @@ export function TaskRow(p: Props) {
               )}
               {locked && p.waitsFor && <span>· waits for {p.waitsFor}</span>}
               {due?.overdue && task.status !== 'done' && <span className="rounded bg-pen-red px-1 text-[11px] font-bold text-paper">Overdue</span>}
-              {task.chips?.length ? <ChipRow chips={task.chips} small /> : null}
+              {shows('links') && task.chips?.length ? <ChipRow chips={task.chips} small /> : null}
               {remind && (
                 <span className="flex items-center gap-0.5">
                   {task.reminder ? <AlarmClock {...ICON} size={13} aria-hidden /> : <Bell {...ICON} size={13} aria-hidden />}
@@ -314,7 +318,7 @@ export function TaskRow(p: Props) {
               </button>
             </span>
           )}
-          {!suggestion && (
+          {!suggestion && shows('minutes') && (
             <span data-testid="pill" className={`shrink-0 px-1.5 py-0.5 text-[14px] font-medium tabular-nums ${quick ? 'hl font-bold' : deep ? 'text-pencil' : 'text-ink-soft'}`}>
               {p.sizes && SIZE_LABEL[task.estimated_minutes] ? <span className="mr-1 text-[11px] text-pencil">{SIZE_LABEL[task.estimated_minutes]}</span> : null}
               {task.estimated_minutes}m

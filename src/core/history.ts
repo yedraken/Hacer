@@ -3,7 +3,7 @@
 import { addDays, daysBetween, ymd } from './dates';
 import { HISTORY, type Task } from './types';
 
-export type HistoryType = 'created' | 'triaged' | 'edited' | 'status' | 'today' | 'calendar' | 'moved' | 'deleted' | 'restored' | 'completed' | 'reopened' | 'delegated' | 'merged' | 'snoozed' | 'focus';
+export type HistoryType = 'created' | 'triaged' | 'edited' | 'status' | 'today' | 'calendar' | 'moved' | 'deleted' | 'restored' | 'completed' | 'reopened' | 'delegated' | 'merged' | 'snoozed' | 'focus' | 'took' | 'kept';
 
 export interface HistoryEvent {
   t: number; // epoch ms
@@ -15,7 +15,7 @@ export interface HistoryEvent {
   from?: string;
   to?: string;
   note?: string;
-  /** Focus timer: minutes actually spent. */
+  /** Focus timer, or your answer to "how long did it take?": minutes actually spent. */
   minutes?: number;
   dev?: string;
 }
@@ -98,12 +98,16 @@ export function describeEvent(e: HistoryEvent): string {
       return `Snoozed${e.to ? ` to ${e.to}` : ''}`;
     case 'focus':
       return `Focused ${e.minutes ?? 0} min`;
+    case 'took':
+      return `Took ${e.minutes ?? 0} min`;
+    case 'kept':
+      return e.note ?? 'Decided to keep it';
   }
 }
 
 /** Last time you touched the task (edit, reschedule, step, status), for decay. */
 export function lastTouched(events: HistoryEvent[]): Date | null {
-  const e = [...events].reverse().find((x) => x.type !== 'focus');
+  const e = [...events].reverse().find((x) => x.type !== 'focus' && x.type !== 'took');
   return e ? new Date(e.t) : null;
 }
 
@@ -114,6 +118,21 @@ export function completionTime(t: Task, events: HistoryEvent[] = []): Date | nul
   }
   const e = [...events].reverse().find((x) => x.type === 'completed' || (x.type === 'status' && x.to === 'done'));
   return e ? new Date(e.t) : null;
+}
+
+/** Minutes a finished task really took: what you said, else the focus timer, else "doing" → done. */
+export function timeSpent(events: HistoryEvent[]): number | null {
+  const said = [...events].reverse().find((e) => e.type === 'took' && e.minutes);
+  if (said) return said.minutes!;
+  const focus = events.filter((e) => e.type === 'focus').reduce((s, e) => s + (e.minutes ?? 0), 0);
+  if (focus > 0) return focus;
+  let end = -1;
+  events.forEach((e, i) => e.type === 'completed' && (end = i));
+  const start = [...events.slice(0, Math.max(0, end))].reverse().find((e) => e.type === 'status');
+  if (end < 0 || start?.to !== 'doing') return null;
+  const mins = Math.round((events[end].t - start.t) / 60_000);
+  // Seconds is a tidy-up, and half a day means it was left on "doing".
+  return mins >= 2 && mins <= 240 ? mins : null;
 }
 
 // ---------- Review: this week (§8.1) ----------
@@ -145,10 +164,10 @@ export function weekStats(tasks: Task[], logs: Map<string, HistoryEvent[]>, now 
       if (t.estimated_minutes <= 5) slot.quick++;
       minutes += t.estimated_minutes;
     }
-    const focus = ev.filter((e) => e.type === 'focus').reduce((s, e) => s + (e.minutes ?? 0), 0);
-    if (focus > 0 && t.status === 'done') {
+    const spent = t.status === 'done' ? timeSpent(ev) : null;
+    if (spent) {
       est.push(t.estimated_minutes);
-      act.push(focus);
+      act.push(spent);
     }
   }
   let streak = 0;

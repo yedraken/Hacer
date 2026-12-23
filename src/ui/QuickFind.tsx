@@ -1,7 +1,7 @@
 // Quick Find: start typing anywhere (desktop), or press Ctrl+K / the search button. Results update on
 // every keystroke from an in-memory index. Type # or @ for an app-wide tag filter.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { areaOf, buildIndex, fold, isNoteFile, matchSavedView, quickFind, toNote, weekLabel, type SavedView, type Task } from '../core';
+import { type Screen, areaOf, buildIndex, fold, isNoteFile, matchSavedView, quickFind, toNote, weekLabel, type SavedView, type Task } from '../core';
 import { showSnackbar } from '../app/events';
 import { settings } from '../app/settings';
 import { tasksFromFiles } from '../app/taskService';
@@ -18,7 +18,7 @@ const STARTER_FILTERS: { label: string; query: string }[] = [
   { label: 'Overdue', query: 'in:overdue' },
 ];
 
-type Tab = 'today' | 'inbox' | 'calendar' | 'projects' | 'review';
+type Tab = Screen;
 interface Item {
   key: string;
   render: (active: boolean) => ReactNode;
@@ -33,10 +33,12 @@ const PLACES: { label: string; tab?: Tab; settings?: string; words: string }[] =
   { label: 'Review', tab: 'review', words: 'review insights stats charts graphs habits weekly' },
   { label: 'Settings › Sync & encryption', settings: 'sync', words: 'settings sync dropbox google drive encryption' },
   { label: 'Settings › Sorting & AI', settings: 'ai', words: 'settings ai keys api deepseek openai sorting' },
+  { label: 'Habits', tab: 'habits', words: 'habits streak routine good habits track' },
   { label: 'Settings › Habits', settings: 'habits', words: 'settings habits' },
   { label: 'Settings › Reminders', settings: 'reminders', words: 'settings reminders alarm notifications' },
   { label: 'Undo history', settings: 'history', words: 'undo history recent changes revert mistake' },
   { label: 'Settings › Help & setups', settings: 'help', words: 'settings help guide setups presets' },
+  { label: 'Settings › Make it yours', settings: 'customise', words: 'settings customise customize layout workflow hide show simple screens fields order' },
   { label: 'Settings › Import, export & reset', settings: 'data', words: 'settings import export csv spreadsheet excel todoist backup reset' },
 ];
 

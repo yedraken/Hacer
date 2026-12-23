@@ -9,9 +9,10 @@ const modes = [['list', 'List'], ['board', 'Kanban'], ['timeline', 'Timeline']] 
 type Mode = typeof modes[number][0];
 const lastMode = new Map<string, Mode>();
 
-export function TaskViews({ scope, tasks, children }: { scope: string; tasks: Task[]; children: ReactNode }) {
+export function TaskViews({ scope, tasks, children, plain }: { scope: string; tasks: Task[]; children: ReactNode; /** Just the list, no switch. */ plain?: boolean }) {
   const { rt, openTask } = useApp();
   const [mode, setMode] = useState<Mode>(() => lastMode.get(scope) ?? 'list');
+  if (plain) return <>{children}</>;
   return (
     <>
       <div className="mb-3">

@@ -2,13 +2,14 @@
 // suggestions (dashed until kept). Context muting, calendar whitespace (A12.1) and energy routing (A13)
 // hide things only with a visible bar saying so.
 import { TaskViews } from './TaskViews';
-import { useEffect, useMemo, useState } from 'react';
+import { Fragment, useEffect, useMemo, useState } from 'react';
 import { externalBusy, readBusy } from '../app/calendarSync';
 import { composeDigest } from '../app/digest';
 import { showSnackbar } from '../app/events';
 import { settings } from '../app/settings';
-import { clockOf, contextKey, contextsInUse, dayAndWhen, fitsWindow, freeWindow, isMuted, isPlaceContext, matchSavedView, planToday, routeByEnergy, thisWeekTasks, todayStr, type CalendarBusy, type SavedView, type Task } from '../core';
-import { Cards } from './Cards';
+import { clockOf, contextKey, contextsInUse, dayAndWhen, fitsWindow, freeWindow, isMuted, isPlaceContext, matchSavedView, planToday, routeByEnergy, thisWeekTasks, todayStr, type CalendarBusy, type SavedView, type Task, type TodayList, type TodayPart, TODAY_LIST_LABELS } from '../core';
+import { Cards, useCards } from './Cards';
+import { EveningCard, LoadCard, PutOffCard } from './DayPlan';
 import { useApp } from './ctx';
 import { FocusTimer } from './FocusMode';
 import { Target, ICON, Sun, X } from './icons';
@@ -16,7 +17,8 @@ import { Empty, SectionTitle, Sheet, chip, input } from './kit';
 import { TaskList } from './TaskList';
 import { useMediaQuery, useSettings } from './hooks';
 import { dueLabel } from './TaskRow';
-import { DoneToday, HabitRow, HorizonBar, Round3Cards } from './round3';
+import { HabitRow } from './Habits';
+import { DoneToday, HorizonBar, Round3Cards } from './round3';
 import { DoneTail } from './DoneTail';
 
 export function useBusy(day = new Date()): CalendarBusy[] {
@@ -192,7 +194,8 @@ export function TodayView() {
   const plan = useMemo(() => planToday({ tasks, locked, limit: s.focusLimit, now, busy, skipped }), [tasks, locked, s.focusLimit, now, busy, skipped]);
   const ctx = activeContext();
   const win = freeWindow(busy, now);
-  const pool = [...plan.due, ...plan.suggested];
+  const off = (x: TodayPart) => s.layout.hiddenToday.includes(x);
+  const pool = off('suggestions') ? plan.due : [...plan.due, ...plan.suggested];
   const looseShown = showMuted ? plan.loose : plan.loose.filter((t) => !outOfContext(t, ctx));
   const weekAll = useMemo(() => thisWeekTasks(tasks, now, locked), [tasks, now, locked]);
   const muted = [...pool, ...plan.loose, ...weekAll].filter((t) => outOfContext(t, ctx));
@@ -202,9 +205,11 @@ export function TodayView() {
   const { shown, saved } = routeByEnergy(fits, now, s.energyHours);
   const list = showSaved ? [...shown, ...saved] : shown;
   const suggestions = new Set(now.getHours() < 11 ? plan.suggested.map((t) => t.path) : []);
-  const digest = now.getHours() < 12 ? composeDigest('morning', tasks, logs, busy, now, locked) : null;
+  const digest = now.getHours() < 12 && !off('briefing') ? composeDigest('morning', tasks, logs, busy, now, locked) : null;
   const top = shown.find((t) => t.estimated_minutes <= 5) ?? shown[0];
-  const xl = useMediaQuery('(min-width: 1280px)');
+  const xl = useMediaQuery('(min-width: 1280px)') && !off('side');
+  const evening = useCards().some((c) => c.kind === 'evening' && c.date === todayStr(now));
+  const [peek, setPeek] = useState<TodayList[]>([]);
   const desk = useMediaQuery('(min-width: 900px)');
   const pinnedViews = useMemo(() => (s.savedViews ?? []).filter((v) => v.pinned !== false), [s.savedViews]);
   const activeViewTasks = useMemo(() => (activeView ? matchSavedView(tasks, activeView, now) : []), [activeView, tasks, now]);
@@ -214,11 +219,95 @@ export function TodayView() {
     .slice(0, 6);
   const total = list.reduce((sum, t) => sum + t.estimated_minutes, 0);
 
+  // Each list in the order you chose. A hidden one with tasks in it leaves a line, so nothing goes missing.
+  const quiet = (id: TodayList, n: number) =>
+    off(id as TodayPart) && !peek.includes(id) ? (
+      n > 0 && (
+        <button type="button" className="mt-2 min-h-11 w-full rounded-md text-left text-[14px] text-pencil hover:bg-paper-2" onClick={() => setPeek([...peek, id])} data-testid={`hidden-${id}`}>
+          ▸ {TODAY_LIST_LABELS[id]} ({n})
+        </button>
+      )
+    ) : null;
+  const lists: Record<TodayList, React.ReactNode> = {
+    fixed: quiet('fixed', xl ? 0 : plan.fixed.length) ?? (plan.fixed.length > 0 && !xl && (
+          <>
+            <SectionTitle>Fixed</SectionTitle>
+            <TaskList tasks={plan.fixed} listKey={null} testId="today-fixed" />
+          </>
+        )),
+    loose: quiet('loose', looseShown.length) ?? (looseShown.length > 0 && (
+          <>
+            <SectionTitle>Through the day</SectionTitle>
+            <TaskList tasks={looseShown} listKey={null} testId="today-loose" />
+          </>
+        )),
+    list: (
+      <>
+        <SectionTitle
+          right={
+            <span className="flex items-center gap-1.5">
+              {list.length > 0 && (
+                <button
+                  type="button"
+                  data-testid="today-select-toggle"
+                  className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
+                  onClick={() => setSelectToday((v) => !v)}
+                >
+                  {selectToday ? 'Done' : 'Select'}
+                </button>
+              )}
+              {top && !selectToday && (
+                <button type="button" className="flex min-h-10 items-center gap-1 rounded-full bg-ink px-3 text-[14px] font-medium text-paper" onClick={() => setFocus(top)} data-testid="focus-start">
+                  <Target {...ICON} size={16} /> Focus
+                </button>
+              )}
+            </span>
+          }
+        >
+          Today · {list.length}/{s.focusLimit} · {Math.round(total / 6) / 10} h
+        </SectionTitle>
+        {list.length ? (
+          <TaskList
+            tasks={list}
+            listKey={s.keepMyOrder ? 'today' : `today-${todayStr()}`}
+            testId="today-list"
+            selectMode={selectToday}
+            onSelectModeChange={setSelectToday}
+            suggestions={suggestions}
+            onKeep={(t) => void rt.service.addToToday(t.path)}
+            onSkip={(t) => void rt.service.skipToday(t.path).then(() => rt.service.skippedToday().then(setSkipped))}
+          />
+        ) : looseShown.length ? null : (
+          <Empty action={{ label: 'Add a task', onClick: () => window.dispatchEvent(new CustomEvent('new-task')) }}>Nothing planned for today. Add something, or pull one in from the Inbox.</Empty>
+        )}
+      </>
+    ),
+    week: quiet('week', weekList.length) ?? (weekList.length > 0 && (
+          <section data-testid="this-week-section">
+            <SectionTitle
+              right={
+                <button
+                  type="button"
+                  data-testid="week-select-toggle"
+                  className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
+                  onClick={() => setSelectWeek((v) => !v)}
+                >
+                  {selectWeek ? 'Done' : 'Select'}
+                </button>
+              }
+            >
+              This week · {weekList.length}
+            </SectionTitle>
+            <TaskList tasks={weekList} listKey="this-week" testId="this-week-list" selectMode={selectWeek} onSelectModeChange={setSelectWeek} />
+          </section>
+        )),
+  };
+
   return (
     <div data-testid="today">
-      <HorizonBar />
-      <ContextChips />
-      {pinnedViews.length > 0 && (
+      {!off('countdowns') && <HorizonBar />}
+      {!off('contexts') && <ContextChips />}
+      {pinnedViews.length > 0 && !off('views') && (
         <div className="mb-2 flex flex-wrap items-center gap-1" data-testid="saved-views-bar" role="toolbar" aria-label="Saved views">
           {pinnedViews.map((v) => {
             const cnt = matchSavedView(tasks, v, now).length;
@@ -261,81 +350,16 @@ export function TodayView() {
       )}
       <div className={xl ? 'grid grid-cols-[minmax(0,1fr)_20rem] items-start gap-10' : ''}>
       <div className="min-w-0">
-      {desk && <HabitRow />}
+      {desk && !off('habits') && <HabitRow />}
       <Round3Cards />
+      {evening ? <EveningCard now={now} busy={busy} /> : !off('load') && <LoadCard now={now} busy={busy} />}
+      {!off('stuck') && <PutOffCard now={now} />}
       <Cards />
-      <TaskViews scope="today" tasks={[...new Set([...plan.fixed, ...looseShown, ...list, ...weekList])]}>
-        {plan.fixed.length > 0 && !xl && (
-          <>
-            <SectionTitle>Fixed</SectionTitle>
-            <TaskList tasks={plan.fixed} listKey={null} testId="today-fixed" />
-          </>
-        )}
-        {looseShown.length > 0 && (
-          <>
-            <SectionTitle>Through the day</SectionTitle>
-            <TaskList tasks={looseShown} listKey={null} testId="today-loose" />
-          </>
-        )}
-        <SectionTitle
-          right={
-            <span className="flex items-center gap-1.5">
-              {list.length > 0 && (
-                <button
-                  type="button"
-                  data-testid="today-select-toggle"
-                  className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
-                  onClick={() => setSelectToday((v) => !v)}
-                >
-                  {selectToday ? 'Done' : 'Select'}
-                </button>
-              )}
-              {top && !selectToday && (
-                <button type="button" className="flex min-h-10 items-center gap-1 rounded-full bg-ink px-3 text-[14px] font-medium text-paper" onClick={() => setFocus(top)} data-testid="focus-start">
-                  <Target {...ICON} size={16} /> Focus
-                </button>
-              )}
-            </span>
-          }
-        >
-          Today · {list.length}/{s.focusLimit} · {Math.round(total / 6) / 10} h
-        </SectionTitle>
-        {list.length ? (
-          <TaskList
-            tasks={list}
-            listKey={s.keepMyOrder ? 'today' : `today-${todayStr()}`}
-            testId="today-list"
-            selectMode={selectToday}
-            onSelectModeChange={setSelectToday}
-            suggestions={suggestions}
-            onKeep={(t) => void rt.service.addToToday(t.path)}
-            onSkip={(t) => void rt.service.skipToday(t.path).then(() => rt.service.skippedToday().then(setSkipped))}
-          />
-        ) : looseShown.length ? null : (
-          <Empty action={{ label: 'Add a task', onClick: () => window.dispatchEvent(new CustomEvent('new-task')) }}>Nothing planned for today. Add something, or pull one in from the Inbox.</Empty>
-        )}
-        {weekList.length > 0 && (
-          <section data-testid="this-week-section">
-            <SectionTitle
-              right={
-                <button
-                  type="button"
-                  data-testid="week-select-toggle"
-                  className="min-h-10 rounded-full px-2.5 text-[13px] font-medium text-pencil hover:bg-paper-2 hover:text-ink"
-                  onClick={() => setSelectWeek((v) => !v)}
-                >
-                  {selectWeek ? 'Done' : 'Select'}
-                </button>
-              }
-            >
-              This week · {weekList.length}
-            </SectionTitle>
-            <TaskList tasks={weekList} listKey="this-week" testId="this-week-list" selectMode={selectWeek} onSelectModeChange={setSelectWeek} />
-          </section>
-        )}
+      <TaskViews scope="today" plain={off('modes')} tasks={[...new Set([...plan.fixed, ...looseShown, ...list, ...weekList])]}>
+        {s.layout.todayOrder.map((id) => <Fragment key={id}>{lists[id]}</Fragment>)}
       </TaskViews>
       <DoneTail belongs={(t) => (!!t.due_date && t.due_date <= todayStr(now)) || t.completed_at?.slice(0, 10) === todayStr(now)} />
-      <DoneToday />
+      {!off('done') && <DoneToday />}
       {saved.length > 0 && (
         <button type="button" className="mt-2 min-h-12 w-full rounded-md text-left text-[14px] text-ink-soft hover:bg-paper-2" onClick={() => setShowSaved(!showSaved)} data-testid="saved-for-morning">
           {showSaved ? '▾' : '▸'} Saved for tomorrow morning ({saved.length})

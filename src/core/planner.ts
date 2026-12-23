@@ -2,7 +2,7 @@
 // "The One Thing" (A12.3), decay (A15), Zen mode (A17) and Incubator resurrection (A18).
 import { inContext } from './contexts';
 import { addDays, at, currentWeek, daysBetween, parseYmd, ymd } from './dates';
-import { clockOf, isLooseToday, isPastDue, partTime } from './dayparts';
+import { clockOf, isLooseToday, isPastDue, partAt } from './dayparts';
 import { createdAt } from './files';
 import { compareRank } from './rank';
 import { isDeepWork, isQuickWin, compareTasks } from './views';
@@ -234,7 +234,7 @@ export function nextOneThing(p: OneThingInput): Task | null {
   if (fixedNow && !p.skippedOne?.has(fixedNow.path)) return fixedNow;
   const win = freeWindow(p.busy ?? [], now);
   // "Before bed" comes up once it's nearly that time (or past it).
-  const ripe = plan.loose.find((t) => at(t.due_date!, partTime(t.due_part!)).getTime() - now.getTime() <= 60 * 60_000 && !isMuted(t, p.context ?? null) && !p.skippedOne?.has(t.path) && fitsWindow(t, win?.minutes ?? null));
+  const ripe = plan.loose.find((t) => partAt(t.due_date!, t.due_part!).getTime() - now.getTime() <= 60 * 60_000 && !isMuted(t, p.context ?? null) && !p.skippedOne?.has(t.path) && fitsWindow(t, win?.minutes ?? null));
   if (ripe) return ripe;
   const candidates = [...plan.due, ...plan.suggested].filter((t) => !isMuted(t, p.context ?? null) && !p.skippedOne?.has(t.path) && fitsWindow(t, win?.minutes ?? null));
   const { shown } = routeByEnergy(candidates, now, p.energyHours);

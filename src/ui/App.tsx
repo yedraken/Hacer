@@ -5,8 +5,9 @@ import { keyVault } from '../ai/keyVault';
 import { initAndroid, initTauriMain, oneThing, type CaptureRequest } from '../app/nativeBridge';
 import { settings } from '../app/settings';
 import { logsFromFiles, metasFromFiles, tasksFromFiles } from '../app/taskService';
-import { blockedPaths, isSnoozed, lockedTasks, overdueCount, zenShouldBeOn, type Task } from '../core';
-import { HabitRow, RolloverSheet } from './round3';
+import { blockedPaths, isSnoozed, lockedTasks, overdueCount, parseHabitRef, zenShouldBeOn, type Screen, type Task, type Tool } from '../core';
+import { HabitRow, HabitsView } from './Habits';
+import { RolloverSheet } from './round3';
 import { localDb } from '../storage/db';
 import type { LocalFile } from '../storage/repo';
 import { initBackButton, pushBack } from './backStack';
@@ -16,11 +17,12 @@ import { CaptureSheet } from './CaptureSheet';
 import { Ctx, type AppCtx } from './ctx';
 import { FocusOverlay, ZenOverlay } from './FocusMode';
 import { useCaptures, useConfiguredProviders, useMediaQuery, useRuntime, useSettings, useSyncLog, useSyncStatus, useTheme } from './hooks';
-import { BarChart3, CalendarDays, Cloud, CloudOff, Ear, FolderKanban, ICON, Inbox, Loader2, Lock, PenLine, Plus, Search, Settings, Sparkles, Sun, Undo2 } from './icons';
+import { BarChart3, CalendarDays, Cloud, CloudOff, Ear, Flame, FolderKanban, ICON, Inbox, Loader2, Lock, MoreHorizontal, PenLine, Plus, Search, Settings, Sparkles, Sun, Undo2 } from './icons';
 import { InboxView } from './InboxView';
 import { NoteEditor } from './NoteEditor';
 import { ProjectPage, ProjectsView } from './ProjectsView';
 import { ReviewView } from './ReviewView';
+import { SCREEN_LABEL } from './Customise';
 import { SettingsPage } from './SettingsPage';
 import { DelegateDialog, ShareDialog } from './share';
 import { Snackbar } from './Snackbar';
@@ -38,14 +40,8 @@ import { privateNotes } from '../app/privateNotes';
 import { useWake } from './useWake';
 
 const PAPER = { ruled: 'paper', dotted: 'paper-dotted', plain: 'paper-plain' } as const;
-type Tab = 'today' | 'inbox' | 'calendar' | 'projects' | 'review';
-const TABS: [Tab, string, typeof Sun][] = [
-  ['today', 'Today', Sun],
-  ['inbox', 'Inbox', Inbox],
-  ['calendar', 'Calendar', CalendarDays],
-  ['projects', 'Projects', FolderKanban],
-  ['review', 'Review', BarChart3],
-];
+type Tab = Screen;
+const TAB_ICON: Record<Tab, typeof Sun> = { today: Sun, inbox: Inbox, calendar: CalendarDays, habits: Flame, projects: FolderKanban, review: BarChart3 };
 
 function useFiles(): LocalFile[] | null {
   const [files, setFiles] = useState<LocalFile[] | null>(null);
@@ -78,6 +74,7 @@ export function App() {
   const [tour, setTour] = useState(false);
   useTheme(s.theme);
   const hearing = useWake(rt, s.wake);
+  const [more, setMore] = useState(false);
   const tabRef = useRef(tab);
   tabRef.current = tab;
 
@@ -109,11 +106,13 @@ export function App() {
 
   useEffect(() => {
     if (!rt) return;
+    setTab(settings.get().layout.start); // Settings → Make it yours
     void initTauriMain(rt);
     void initAndroid(rt, setCapture);
     void initBackButton(() => {
-      if (tabRef.current !== 'today') {
-        setTab('today');
+      const home = settings.get().layout.start;
+      if (tabRef.current !== home) {
+        setTab(home);
         return true;
       }
       return false;
@@ -132,9 +131,16 @@ export function App() {
         }
         setShowSettings(true);
       }),
-      on('open-focus', () => setFocus(true)),
+      on('open-focus', () => {
+        // In the evening a notification leads to the plan waiting on Today, not the morning briefing.
+        const { on: planOn, time } = settings.get().eveningPlan;
+        const d = new Date();
+        if (planOn && `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}` >= time) setTab('today');
+        else setFocus(true);
+      }),
       on('open-task', (e) => {
         const p = (e as CustomEvent<string>).detail;
+        if (typeof p === 'string' && parseHabitRef(p)) return setTab('habits');
         void rt.service.get(p).then((t) => t && setTask(t));
       }),
       on('start-tour', () => setTour(true)),
@@ -145,7 +151,7 @@ export function App() {
       on('open-find', (e) => setFind((e as CustomEvent<string>).detail ?? '')),
       on('open-view', (e) => {
         const v = (e as CustomEvent<string>).detail;
-        if (v === 'today' || v === 'inbox' || v === 'calendar' || v === 'projects' || v === 'review') setTab(v);
+        if (v === 'today' || v === 'inbox' || v === 'calendar' || v === 'habits' || v === 'projects' || v === 'review') setTab(v);
       }),
       on('import-rows', (e) => setImporting((e as CustomEvent<{ name: string; rows: string[][] }>).detail)),
       on('voice-transcript', (e) => void assistant.addVoice((e as CustomEvent<string>).detail)),
@@ -287,25 +293,59 @@ export function App() {
     (sync === 'error' || sync === 'offline') && syncErr
       ? `Sync problem: ${syncErr.message}`
       : { off: 'Not syncing', syncing: 'Syncing', idle: 'Synced', offline: 'Offline', error: 'Sync problem', locked: 'Sync paused: enter your passphrase', waiting: 'Waiting for Wi-Fi' }[sync];
-  const title = TABS.find((x) => x[0] === tab)![1];
+  const title = SCREEN_LABEL[tab];
+  const { layout } = s;
+  const habitsOn = !layout.hiddenToday.includes('habits');
+  const tool = (x: Tool) => !layout.hiddenTools.includes(x);
+  const screens = layout.screens.filter((x) => !layout.hiddenScreens.includes(x));
+  const tucked = layout.screens.filter((x) => layout.hiddenScreens.includes(x));
 
   const nav = (
-    <nav aria-label="Main" className={wide ? 'flex flex-col gap-1' : 'grid grid-cols-5'}>
-      {TABS.map(([id, label, Icon]) => (
+    <nav aria-label="Main" className={wide ? 'flex flex-col gap-1' : 'flex'}>
+      {screens.map((id) => { const Icon = TAB_ICON[id]; const label = SCREEN_LABEL[id]; return (
         <button
           key={id}
           type="button"
           aria-current={tab === id ? 'page' : undefined}
           data-testid={`tab-${id}`}
           onClick={() => setTab(id)}
-          className={wide ? `flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] ${tab === id ? 'bg-card font-semibold text-ink shadow-sm ring-1 ring-rule' : 'text-ink-soft hover:bg-card/70'}` : `flex min-h-14 flex-col items-center justify-center gap-0.5 text-[11px] ${tab === id ? 'font-semibold text-ink' : 'text-pencil'}`}
+          className={wide ? `flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] ${tab === id ? 'bg-card font-semibold text-ink shadow-sm ring-1 ring-rule' : 'text-ink-soft hover:bg-card/70'}` : `flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] ${tab === id ? 'font-semibold text-ink' : 'text-pencil'}`}
         >
           <Icon {...ICON} size={wide ? 19 : 22} />
           {label}
           {wide && !!counts[id] && <span className="ml-auto text-[13px] tabular-nums text-pencil">{counts[id]}</span>}
         </button>
-      ))}
+      ); })}
+      {tucked.length > 0 && (
+        <button
+          type="button"
+          data-testid="tab-more"
+          aria-expanded={more}
+          onClick={() => setMore(!more)}
+          className={wide ? `flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] ${tucked.includes(tab) ? 'font-semibold text-ink' : 'text-pencil'} hover:bg-card/70` : `flex min-h-14 flex-1 flex-col items-center justify-center gap-0.5 text-[11px] ${tucked.includes(tab) ? 'font-semibold text-ink' : 'text-pencil'}`}
+        >
+          <MoreHorizontal {...ICON} size={wide ? 19 : 22} />
+          More
+        </button>
+      )}
     </nav>
+  );
+
+  const moreList = more && (
+    <div className={wide ? 'flex flex-col' : 'fixed inset-x-3 z-40 rounded-xl border border-rule bg-card p-2 shadow-2xl'} style={wide ? undefined : { bottom: 'calc(4.5rem + env(safe-area-inset-bottom))' }} data-testid="more-screens">
+      {tucked.map((id) => {
+        const Icon = TAB_ICON[id];
+        return (
+          <button key={id} type="button" data-testid={`tab-${id}`} className={`flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-[15px] hover:bg-paper-2 ${tab === id ? 'font-semibold text-ink' : 'text-ink-soft'}`} onClick={() => (setTab(id), !wide && setMore(false))}>
+            <Icon {...ICON} size={19} /> {SCREEN_LABEL[id]}
+            {!!counts[id] && <span className="ml-auto text-[13px] tabular-nums text-pencil">{counts[id]}</span>}
+          </button>
+        );
+      })}
+      <button type="button" className="flex min-h-12 w-full items-center gap-3 rounded-lg px-3 text-left text-[14px] text-pencil hover:bg-paper-2" onClick={() => (setMore(false), setSettingsGroup('customise'), setShowSettings(true))}>
+        Choose what shows
+      </button>
+    </div>
   );
 
   return (
@@ -337,25 +377,36 @@ export function App() {
               <button type="button" className="flex min-h-11 items-center gap-2 rounded-lg bg-ink px-3 text-[15px] font-medium text-paper shadow-sm" onClick={() => setAdding({})} data-testid="add-task">
                 <Plus {...ICON} size={18} /> New task <kbd className="ml-auto rounded border border-paper/30 px-1.5 text-[11px] opacity-80">N</kbd>
               </button>
-              <button type="button" className="flex min-h-11 items-center gap-2 rounded-lg border border-rule bg-card px-3 text-[15px] text-pencil hover:border-ink" onClick={() => setFind('')} data-testid="open-find">
-                <Search {...ICON} size={18} /> Search <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px]">Ctrl K</kbd>
-              </button>
+              {tool('search') && (
+                <button type="button" className="flex min-h-11 items-center gap-2 rounded-lg border border-rule bg-card px-3 text-[15px] text-pencil hover:border-ink" onClick={() => setFind('')} data-testid="open-find">
+                  <Search {...ICON} size={18} /> Search <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px]">Ctrl K</kbd>
+                </button>
+              )}
               {nav}
+              {moreList}
               <div className="flex flex-col">
-                <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setAssistantOpen('chat')} data-testid="open-assistant">
-                  <Sparkles {...ICON} size={18} /> Assistant <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px] text-pencil">Ctrl /</kbd>
-                </button>
-                <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setQuickNote({ path: null })} data-testid="open-quick-note">
-                  <PenLine {...ICON} size={18} /> Quick note <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px] text-pencil">Alt N</kbd>
-                </button>
-                <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setPrivateOpen(true)} data-testid="open-private-notes">
-                  <Lock {...ICON} size={18} /> Private notes
-                </button>
-                <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setHistoryOpen(true)} data-testid="open-history">
-                  <Undo2 {...ICON} size={18} /> Undo history <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px] text-pencil">Ctrl Z</kbd>
-                </button>
+                {tool('assistant') && (
+                  <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setAssistantOpen('chat')} data-testid="open-assistant">
+                    <Sparkles {...ICON} size={18} /> Assistant <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px] text-pencil">Ctrl /</kbd>
+                  </button>
+                )}
+                {tool('notes') && (
+                  <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setQuickNote({ path: null })} data-testid="open-quick-note">
+                    <PenLine {...ICON} size={18} /> Quick note <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px] text-pencil">Alt N</kbd>
+                  </button>
+                )}
+                {tool('notes') && (
+                  <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setPrivateOpen(true)} data-testid="open-private-notes">
+                    <Lock {...ICON} size={18} /> Private notes
+                  </button>
+                )}
+                {tool('history') && (
+                  <button type="button" className="flex min-h-11 items-center gap-3 rounded-lg px-3 text-[15px] text-ink-soft hover:bg-card/70" onClick={() => setHistoryOpen(true)} data-testid="open-history">
+                    <Undo2 {...ICON} size={18} /> Undo history <kbd className="ml-auto rounded border border-rule px-1.5 text-[11px] text-pencil">Ctrl Z</kbd>
+                  </button>
+                )}
               </div>
-              {projectNames.length > 0 && (
+              {projectNames.length > 0 && tool('projects') && (
                 <div className="mt-2 min-h-0 flex-1 overflow-y-auto">
                   <p className="px-3 pb-1 text-[12px] font-semibold uppercase tracking-wide text-pencil">Projects</p>
                   {projectNames.map((p) => (
@@ -389,7 +440,7 @@ export function App() {
                 </div>
               </header>
               <main className="mx-auto max-w-6xl px-10 pb-16 pt-6">
-                {tab === 'today' ? <TodayView /> : tab === 'inbox' ? <InboxView /> : tab === 'calendar' ? <CalendarView /> : tab === 'projects' ? <ProjectsView /> : <ReviewView />}
+                {tab === 'today' ? <TodayView /> : tab === 'inbox' ? <InboxView /> : tab === 'calendar' ? <CalendarView /> : tab === 'habits' ? <HabitsView /> : tab === 'projects' ? <ProjectsView /> : <ReviewView />}
               </main>
             </div>
           </div>
@@ -407,40 +458,46 @@ export function App() {
                   {sync === 'syncing' ? <Loader2 {...ICON} className="animate-spin" /> : sync === 'idle' ? <Cloud {...ICON} /> : sync === 'locked' ? <Lock {...ICON} /> : <CloudOff {...ICON} />}
                 </button>
               )}
-              <button type="button" aria-label="Search" data-testid="open-find" className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2" onClick={() => setFind('')}>
-                <Search {...ICON} />
-              </button>
-              <button type="button" aria-label="Assistant" data-testid="open-assistant" className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2" onClick={() => setAssistantOpen('chat')}>
-                <Sparkles {...ICON} />
-              </button>
+              {tool('search') && (
+                <button type="button" aria-label="Search" data-testid="open-find" className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2" onClick={() => setFind('')}>
+                  <Search {...ICON} />
+                </button>
+              )}
+              {tool('assistant') && (
+                <button type="button" aria-label="Assistant" data-testid="open-assistant" className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2" onClick={() => setAssistantOpen('chat')}>
+                  <Sparkles {...ICON} />
+                </button>
+              )}
               <button type="button" aria-label="Settings" data-testid="open-settings" className="grid size-12 place-items-center rounded-full text-ink hover:bg-paper-2" onClick={() => setShowSettings(true)}>
                 <Settings {...ICON} />
               </button>
             </header>
             <main className={`px-3 pt-3 ${tab === 'today' ? 'pb-60' : 'pb-36'}`}>
-              {tab === 'today' ? <TodayView /> : tab === 'inbox' ? <InboxView /> : tab === 'calendar' ? <CalendarView /> : tab === 'projects' ? <ProjectsView /> : <ReviewView />}
+              {tab === 'today' ? <TodayView /> : tab === 'inbox' ? <InboxView /> : tab === 'calendar' ? <CalendarView /> : tab === 'habits' ? <HabitsView /> : tab === 'projects' ? <ProjectsView /> : <ReviewView />}
             </main>
           </div>
         )}
         {!wide && (
           <>
-            <button
-              type="button"
-              aria-label="Quick private note"
-              data-testid="quick-note-fab"
-              className="fixed right-6 z-30 grid size-12 place-items-center rounded-full border border-rule bg-card text-ink shadow-md transition-opacity active:scale-95 [[data-batch-active]_&]:pointer-events-none [[data-batch-active]_&]:opacity-0"
-              style={{ bottom: `calc(${tab === 'today' ? '15rem' : '9.5rem'} + env(safe-area-inset-bottom))` }}
-              onClick={() => setQuickNote({ path: null })}
-              onContextMenu={(e) => (e.preventDefault(), setPrivateOpen(true))}
-            >
-              <PenLine {...ICON} />
-            </button>
+            {tool('notes') && (
+              <button
+                type="button"
+                aria-label="Quick private note"
+                data-testid="quick-note-fab"
+                className="fixed right-6 z-30 grid size-12 place-items-center rounded-full border border-rule bg-card text-ink shadow-md transition-opacity active:scale-95 [[data-batch-active]_&]:pointer-events-none [[data-batch-active]_&]:opacity-0"
+                style={{ bottom: `calc(${tab === 'today' && habitsOn ? '15rem' : '9.5rem'} + env(safe-area-inset-bottom))` }}
+                onClick={() => setQuickNote({ path: null })}
+                onContextMenu={(e) => (e.preventDefault(), setPrivateOpen(true))}
+              >
+                <PenLine {...ICON} />
+              </button>
+            )}
             <button
               type="button"
               aria-label="New task (hold to talk)"
               data-testid="add-task"
               className="fixed right-4 z-30 grid size-16 place-items-center rounded-full bg-ink text-paper shadow-lg transition-opacity active:scale-95 [[data-batch-active]_&]:pointer-events-none [[data-batch-active]_&]:opacity-0"
-              style={{ bottom: `calc(${tab === 'today' ? '10rem' : '4.5rem'} + env(safe-area-inset-bottom))` }}
+              style={{ bottom: `calc(${tab === 'today' && habitsOn ? '10rem' : '4.5rem'} + env(safe-area-inset-bottom))` }}
               onClick={() => setAdding({})}
               onContextMenu={(e) => e.preventDefault()}
               onPointerDown={(e) => {
@@ -452,8 +509,10 @@ export function App() {
             >
               <Plus {...ICON} size={28} />
             </button>
+            {more && <div className="fixed inset-0 z-30" onClick={() => setMore(false)} />}
+            {moreList}
             <div className="fixed inset-x-0 bottom-0 z-30 border-t border-rule bg-paper/95 backdrop-blur" style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}>
-              {tab === 'today' && <HabitRow pinned />}
+              {tab === 'today' && habitsOn && <HabitRow pinned />}
               {nav}
             </div>
           </>

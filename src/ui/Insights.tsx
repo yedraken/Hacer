@@ -1,9 +1,9 @@
 // Review → Insights: charts of what got done, when, where the time went, what's open, and habits.
 // Plain SVG/CSS (no chart library) in the notebook palette; every chart has a text summary for screen readers.
 import { useMemo, useState } from 'react';
-import { addedVsDone, type Task, byProject, doneByDay, habitRates, openBreakdown, rangeTotals, rhythm, sizeMix } from '../core';
+import { addedVsDone, type Task, byProject, doneByDay, habitRates, habitTitle, openBreakdown, rangeTotals, rhythm, sizeMix } from '../core';
 import { useApp } from './ctx';
-import { useHabits } from './round3';
+import { useHabits } from './Habits';
 import { SectionTitle, note } from './kit';
 
 const card = 'min-w-0 rounded-xl border border-rule bg-card p-3';
@@ -244,7 +244,7 @@ export function Insights({ all, today }: { all: Task[]; today: string }) {
         {rates.length > 0 && (
           <section className={`${card} md:col-span-2`}>
             <p className={title}>Habits, last {days} days</p>
-            <Bars label="Habit completion rate" rows={rates.map((r) => ({ label: `${r.habit.icon} ${r.habit.name}`, value: r.rate, text: `${Math.round(r.rate * 100)}% · ${r.hit}/${r.scheduled}`, color: r.rate >= 0.8 ? 'var(--hl)' : undefined }))} />
+            <Bars label="Habit completion rate" rows={rates.map((r) => ({ label: habitTitle(r.habit), value: r.rate, text: `${Math.round(r.rate * 100)}% · ${r.hit}/${r.scheduled}`, color: r.rate >= 0.8 ? 'var(--hl)' : undefined }))} />
           </section>
         )}
       </div>

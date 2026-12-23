@@ -3,6 +3,8 @@ export interface SnackbarEvent {
   id: number;
   message: string;
   action?: { label: string; run: () => void };
+  /** A quick question underneath ("How long did it take?"). Stays up a little longer. */
+  ask?: { question: string; options: { label: string; run: () => void }[] };
   /** Same key replaces the visible snackbar in place (e.g. "triaging…" → "5 min"). */
   key?: string;
 }

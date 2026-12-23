@@ -33,7 +33,13 @@ import {
   isTaskContent,
   keyAbove,
   learn,
+  MINUTES,
+  UNDONE,
   dayAndWhen,
+  paceSamples,
+  timeSpent,
+  toSize,
+  usualTime,
   dayFor,
   isArranging,
   isDeadlinePart,
@@ -73,6 +79,8 @@ import {
 import {
   EVENT_TEMPLATES,
   HABITS_PATH,
+  isJournalPath,
+  rememberGoal,
   applyPipeline,
   CONTEXT_WORDS,
   contextTag,
@@ -102,6 +110,8 @@ import {
   serializeJournal,
   type Chip,
   type DayLog,
+  REST,
+  SMALL,
   type Habit,
   type Milestone,
   type PipelineState,
@@ -165,6 +175,18 @@ export function metasFromFiles(files: LocalFile[]): Record<string, ProjectMeta> 
 }
 
 /** History logs by task id. */
+/** Habits and their day logs. */
+export function habitsFromFiles(files: LocalFile[]): { habits: Habit[]; logs: Map<string, DayLog> } {
+  const f = files.find((x) => !x.deleted && x.path.toLowerCase() === HABITS_PATH.toLowerCase());
+  const logs = new Map<string, DayLog>();
+  for (const x of files)
+    if (!x.deleted && isJournalPath(x.path)) {
+      const l = parseJournal(x.path, x.content);
+      logs.set(l.date, l);
+    }
+  return { habits: f ? parseHabits(f.content) : [], logs };
+}
+
 export function logsFromFiles(files: LocalFile[]): Map<string, HistoryEvent[]> {
   const out = new Map<string, HistoryEvent[]>();
   for (const f of files) if (!f.deleted && areaOf(f.path) === 'history') out.set(f.path.split('/').pop()!.replace(/\.jsonl$/i, ''), parseLog(f.content));
@@ -291,6 +313,70 @@ export class TaskService {
     return (await this.db.kv.get<Learned>('learned')) ?? {};
   }
 
+  // ---------- learning from what happens (core/pace.ts) ----------
+
+  /** The size this kind of task usually turns out to be, from the times you've recorded. */
+  private async usualSize(title: string, category: string, estimate: number): Promise<Minutes | null> {
+    if (!this.getSettings().learnTimes) return null;
+    const files = await this.db.files.all();
+    const pace = usualTime({ title, category, estimated_minutes: estimate as Minutes }, paceSamples([...tasksFromFiles(files), ...archivedFromFiles(files)], logsFromFiles(files)));
+    // Only from the same or similar tasks: "you run over on admin" isn't a reason to change this one's size.
+    return pace && pace.basis !== 'category' ? toSize(pace.minutes) : null;
+  }
+
+  /** Your answer to "how long did it take?". */
+  async tookMinutes(id: string, minutes: number): Promise<void> {
+    await this.appendHistory(id, { t: Date.now(), type: 'took', minutes });
+    this.onChange();
+  }
+
+  /** Worth asking? Only when the time isn't known already and the answer would teach something. */
+  private async askTook(t: Task): Promise<boolean> {
+    const { askTook, learnTimes } = this.getSettings();
+    if (!learnTimes || askTook === 'off' || t.tags.includes('event') || timeSpent(await this.log(t.id))) return false;
+    if (askTook === 'always') return true;
+    if (t.estimated_minutes < 15) return false;
+    const key = `tookAsked-${todayStr()}`;
+    const asked = (await this.db.kv.get<number>(key)) ?? 0;
+    if (asked >= 3) return false;
+    const files = await this.db.files.all();
+    const pace = usualTime(t, paceSamples([...tasksFromFiles(files), ...archivedFromFiles(files)], logsFromFiles(files)));
+    if (pace?.basis === 'same' && pace.n >= 3) return false;
+    await this.db.kv.set(key, asked + 1);
+    return true;
+  }
+
+  /** You've made up your mind about a task you kept putting off: start counting again. */
+  async decided(id: string, note: string): Promise<void> {
+    await this.appendHistory(id, { t: Date.now(), type: 'kept', note });
+    this.onChange();
+  }
+
+  /** "Make it smaller": a first five-minute step, today. */
+  async makeSmaller(path: string, firstStep: string): Promise<void> {
+    const t = await this.get(path);
+    if (!t || !firstStep.trim()) return;
+    await this.update(path, { subtasks: [{ text: firstStep.trim(), done: false }, ...t.subtasks], due_date: todayStr() }, { skipTodayCheck: true });
+    await this.decided(t.id, 'Made it smaller');
+  }
+
+  /** Accept a plan for the rest of today: move what can wait. One Undo for all of it. */
+  async applyDayPlan(moves: { path: string; to: string }[], evening = false): Promise<void> {
+    const before: { path: string; content: string; id: string }[] = [];
+    for (const m of moves) {
+      const raw = await this.readRaw(m.path);
+      if (raw === null) continue;
+      before.push({ path: m.path, content: raw, id: parseTaskFile(m.path, raw, newId).id });
+      await this.update(m.path, { due_date: m.to }, { skipTodayCheck: true });
+    }
+    if (evening) await this.db.kv.set(`eveningDone-${todayStr()}`, true);
+    showSnackbar({
+      key: 'day-plan',
+      message: before.length ? `Plan set · ${before.length} moved` : 'Plan set',
+      ...(before.length ? { action: { label: 'Undo', run: () => void Promise.all(before.map((b) => this.writeRaw(b.path, b.content).then(() => this.appendHistory(b.id, { t: Date.now(), type: 'edited', note: UNDONE })))).then(() => (evening ? this.db.kv.del(`eveningDone-${todayStr()}`) : undefined)) } } : {}),
+    });
+  }
+
   /** Stage 1 → (AI first: Stage 2) → offline classifier. Only "AI first" mode leaves captures waiting. */
   private async runTriage(c: Capture): Promise<Task | null> {
     const parsed = parseQuickAdd(c.raw);
@@ -310,7 +396,7 @@ export class TaskService {
     const guess = classifyOffline(parsed.title, await this.learned());
     const r = result ?? guess;
     const task = await this.createFromCapture(c, {
-      estimated_minutes: parsed.minutes ?? r.estimated_minutes,
+      estimated_minutes: parsed.minutes ?? (await this.usualSize(parsed.title, r.category, r.estimated_minutes)) ?? r.estimated_minutes,
       category: r.category,
       urgency_score: parsed.urgency ?? r.urgency_score,
       tags: [...new Set([...parsed.tags, ...r.tags])],
@@ -336,7 +422,7 @@ export class TaskService {
     if (!r) return;
     const parsed = parseQuickAdd(t.title);
     await this.update(t.path, {
-      estimated_minutes: parsed.minutes ?? r.estimated_minutes,
+      estimated_minutes: parsed.minutes ?? (await this.usualSize(t.title, r.category, r.estimated_minutes)) ?? r.estimated_minutes,
       category: r.category,
       urgency_score: r.urgency_score,
       tags: [...new Set([...t.tags, ...r.tags])],
@@ -913,9 +999,11 @@ export class TaskService {
     }
     if (done) await this.checkHistoryPattern(t);
     if (undo && done) {
+      const ask = await this.askTook(t);
       showSnackbar({
         key: `done-${t.id}`,
         message: `Done: ${t.title}${copyPath ? ' · next one added' : ''}`,
+        ...(ask ? { ask: { question: 'How long did it take?', options: MINUTES.map((m) => ({ label: m < 60 ? `${m} min` : m === 60 ? '1 h' : '2 h+', run: () => void this.tookMinutes(t.id, m) })) } } : {}),
         action: {
           label: 'Undo',
           run: async () => {
@@ -1603,7 +1691,8 @@ export class TaskService {
   }
 
   async saveHabits(list: Habit[]): Promise<void> {
-    await this.writeFile(HABITS_PATH, serializeHabits(list));
+    const old = new Map((await this.habits()).map((h) => [h.id, h]));
+    await this.writeFile(HABITS_PATH, serializeHabits(list.map((h) => rememberGoal(old.get(h.id), h))));
   }
 
   async journal(date = todayStr()): Promise<DayLog> {
@@ -1612,11 +1701,11 @@ export class TaskService {
   }
 
   /** Tap: yes/no flips; counts add one step. `value` sets it exactly. Creates the day's file on first log (D29). */
-  async logHabit(h: Habit, opts: { value?: number | boolean; date?: string } = {}): Promise<void> {
+  async logHabit(h: Habit, opts: { value?: number | boolean | typeof SMALL | typeof REST; date?: string } = {}): Promise<void> {
     const date = opts.date ?? todayStr();
     const log = await this.journal(date);
     const cur = log.habits[h.id];
-    const next = opts.value !== undefined ? opts.value : h.kind === 'bool' ? cur !== true : Number(cur ?? 0) + h.step;
+    const next = opts.value !== undefined ? opts.value : h.kind === 'bool' ? cur !== true : (typeof cur === 'number' ? cur : 0) + h.step;
     log.habits = { ...log.habits, [h.id]: next };
     await this.writeFile(journalPath(date), serializeJournal(log));
   }

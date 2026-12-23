@@ -242,6 +242,8 @@ export class GitHubAdapter implements StorageAdapter {
   readonly name = 'GitHub';
   private repoEmpty = false;
   private lastHeadSha: string | null = null;
+  /** False once another device's commit has landed between ours: we haven't seen everything up to our last one. */
+  private seenAll = true;
 
   private repo(): GitHubRepo {
     const r = githubRepo();
@@ -259,7 +261,9 @@ export class GitHubAdapter implements StorageAdapter {
   }
 
   currentCursor(): string | null {
-    return this.lastHeadSha;
+    // Comparing from an older commit only shows the net change: a file we've uploaded since and someone else
+    // has deleted wouldn't be mentioned at all. No cursor = look at everything once.
+    return this.seenAll ? this.lastHeadSha : null;
   }
 
   private advanceHeadFromCommit(commit?: { sha?: string; parents?: { sha?: string }[] }) {
@@ -267,7 +271,7 @@ export class GitHubAdapter implements StorageAdapter {
     const parentSha = commit.parents?.[0]?.sha;
     if (this.lastHeadSha === 'empty' || !parentSha || parentSha === this.lastHeadSha) {
       this.lastHeadSha = commit.sha;
-    }
+    } else this.seenAll = false;
   }
 
   private async head(): Promise<{ sha: string; time: number } | null> {
@@ -289,6 +293,7 @@ export class GitHubAdapter implements StorageAdapter {
 
   async list(cursor: string | null): Promise<ListResult> {
     const head = await this.head();
+    this.seenAll = true;
     if (!head) {
       this.lastHeadSha = 'empty';
       return { files: [], deleted: [], folders: [], cursor: 'empty', reset: true };

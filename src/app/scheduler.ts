@@ -3,14 +3,14 @@
 // re-registers them after a reboot. Windows: the app lives in the tray (autostart), so timers run here and
 // fire toasts with buttons through Rust. Web: only while a tab is open.
 import { platform } from '../adapters/platform';
-import { lockedTasks, pickResurrection, rolloverCandidates, todayStr, upcomingReminders, type Task } from '../core';
+import { habitReminders, isDone, lockedTasks, openToday, parseHabitRef, pickResurrection, rolloverCandidates, todayStr, upcomingReminders, type ReminderItem, type Task } from '../core';
 import { localDb } from '../storage/db';
 import { cardStore } from './cards';
 import { composeDigest } from './digest';
 import { readBusy, externalBusy } from './calendarSync';
 import type { Runtime } from './runtime';
 import { settings, type Digest } from './settings';
-import { incubatorFromFiles, logsFromFiles, metasFromFiles, tasksFromFiles } from './taskService';
+import { habitsFromFiles, incubatorFromFiles, logsFromFiles, metasFromFiles, tasksFromFiles } from './taskService';
 
 const HOUR = 3_600_000;
 
@@ -74,7 +74,10 @@ export function startScheduler(rt: Runtime): void {
     const files = await localDb.files.all();
     const tasks = tasksFromFiles(files);
     const s = settings.get();
-    const reminders = upcomingReminders(await reminderTasks(), now, { defaultBefore: s.reminders.defaultBefore, horizonMs: 8 * 24 * HOUR });
+    const snoozed = ((await localDb.kv.get<ReminderItem[]>('habitSnoozed')) ?? []).filter((r) => r.at > now.getTime());
+    const { habits, logs: journals } = habitsFromFiles(files);
+    const habitItems = s.reminders.scope === 'off' ? [] : [...habitReminders(habits, journals, now), ...snoozed.filter((r) => { const ref = parseHabitRef(r.path); const h = ref && habits.find((x) => x.id === ref.id); return h && !isDone(h, journals.get(ref.date)?.habits[h.id]); })];
+    const reminders = [...upcomingReminders(await reminderTasks(), now, { defaultBefore: s.reminders.defaultBefore, horizonMs: 8 * 24 * HOUR }), ...habitItems].sort((a, b) => a.at - b.at);
 
     const nagPaths = new Set(tasks.filter((t) => t.tags.includes('nag')).map((t) => t.path));
     if (platform === 'capacitor') {
@@ -120,7 +123,20 @@ export function startScheduler(rt: Runtime): void {
     // Evening roll-over card and Sunday Incubator pick (in-app, every platform).
     const [rh, rm] = s.rolloverTime.split(':').map(Number);
     const rollAt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), rh, rm);
+    // The evening plan asks the same question better, so there's only ever one of the two cards.
+    const planned = async () => s.eveningPlan.on && ((await cardStore.all()).some((c) => c.id === `evening-${todayStr()}`) || !!(await localDb.kv.get<boolean>(`eveningDone-${todayStr()}`)));
+    const evening = async () => {
+      for (const c of await cardStore.all()) if (c.kind === 'evening' && c.date !== todayStr()) await cardStore.remove(c.id);
+      if (!s.eveningPlan.on || (await planned())) return;
+      const all = tasksFromFiles(await localDb.files.all());
+      if (openToday(all, lockedTasks(all, metasFromFiles(files)), new Date()).length) await cardStore.add({ kind: 'evening', id: `evening-${todayStr()}`, date: todayStr() });
+    };
+    const [eh, em] = s.eveningPlan.time.split(':').map(Number);
+    const planAt = new Date(now.getFullYear(), now.getMonth(), now.getDate(), eh, em);
+    if (now >= planAt) await evening();
+    else timers.push(setTimeout(() => void evening(), planAt.getTime() - now.getTime()));
     const roll = async () => {
+      if (await planned()) return;
       const left = rolloverCandidates(tasksFromFiles(await localDb.files.all()));
       if (left.length) await cardStore.add({ kind: 'rollover', id: `roll-${todayStr()}`, date: todayStr(), paths: left.map((t) => t.path) });
     };
@@ -149,6 +165,7 @@ export function startScheduler(rt: Runtime): void {
   };
   localDb.files.subscribe(schedule);
   settings.subscribe(schedule);
+  window.addEventListener('hacer-rearm', schedule);
   void rt;
   if (platform === 'web' && typeof Notification !== 'undefined' && Notification.permission === 'default') {
     // Asked on the first reminder the user sets (see TaskSheet), not on load.

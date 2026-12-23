@@ -1,7 +1,7 @@
 // Review → Insights: numbers behind the charts. Pure functions over tasks, history and journals.
 import { addDays, daysBetween, ymd } from './dates';
 import { completionTime, type HistoryEvent } from './history';
-import { isDone, type DayLog, type Habit } from './habits';
+import { dayState, SMALL, startOf, type DayLog, type Habit } from './habits';
 import { derivePipeline, isSnoozed, SIZE_LABEL } from './round3';
 import type { Task } from './types';
 
@@ -122,12 +122,20 @@ export function habitRates(habits: Habit[], logs: Map<string, DayLog>, days: num
   return habits.map((h) => {
     let hit = 0;
     let scheduled = 0;
+    let running = 0;
+    const from = startOf(h, logs);
     for (let i = 0; i < days; i++) {
-      const d = addDays(now, -i);
-      if (!h.days.includes(d.getDay())) continue;
-      scheduled++;
-      if (isDone(h, logs.get(ymd(d))?.habits[h.id])) hit++;
+      const date = ymd(addDays(now, -i));
+      if (from && date < from) break;
+      const v = logs.get(date)?.habits[h.id];
+      const state = dayState(h, date, v);
+      if (state === 'rest' || (state === 'missed' && i === 0)) continue; // rested on purpose; or today isn't over
+      running++;
+      if (state === 'done' || v === SMALL) hit++;
+      if (state !== 'off') scheduled++;
     }
+    // "3 times a week": out of that many, not out of every day.
+    if (h.perWeek) scheduled = Math.max(hit, Math.round((running / 7) * h.perWeek));
     return { habit: h, rate: scheduled ? hit / scheduled : 0, hit, scheduled };
   });
 }
