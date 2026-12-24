@@ -12,6 +12,7 @@ import { SortMenu, TaskList } from './TaskList';
 import { useCaptures } from './hooks';
 import { incubatorFromFiles } from '../app/taskService';
 import { MatrixView, SnoozeMenu } from './round3';
+import { TemplatesSheet } from './Templates';
 
 type Smart = 'planned' | 'important' | 'waiting' | 'someday' | 'blocked' | 'later' | 'snoozed' | 'deferred' | null;
 
@@ -19,6 +20,7 @@ export function InboxView() {
   const app = useApp();
   const { tasks, s, files, allTasks, locked } = app;
   const [matrix, setMatrix] = useState(false);
+  const [templates, setTemplates] = useState(false);
   const openIds = useMemo(() => new Set(allTasks.filter((t) => t.status !== 'done').map((t) => t.id)), [allTasks]);
   const blocked = tasks.filter((t) => t.status !== 'done' && (locked.has(t.path) || derivePipeline(t, openIds) === 'blocked'));
   const later = tasks.filter((t) => t.status !== 'done' && derivePipeline(t, openIds) === 'later');
@@ -70,6 +72,9 @@ export function InboxView() {
         <button type="button" className={chip(false)} data-testid="chip-matrix" onClick={() => setMatrix(true)}>
           Matrix
         </button>
+        <button type="button" className={chip(false)} data-testid="chip-templates" onClick={() => setTemplates(true)}>
+          Templates
+        </button>
       </div>
       <Cards />
       {captures.length > 0 && <Waiting captures={captures} />}
@@ -102,6 +107,7 @@ export function InboxView() {
       </TaskViews>
       {smart && <SmartList kind={smart} planned={planned} important={important} waiting={smart === 'blocked' ? blocked : smart === 'later' ? later : smart === 'snoozed' ? snoozed : smart === 'deferred' ? deferred : waiting} someday={someday} onClose={() => setSmart(null)} />}
       {matrix && <MatrixView onClose={() => setMatrix(false)} />}
+      {templates && <TemplatesSheet onClose={() => setTemplates(false)} />}
     </div>
   );
 }

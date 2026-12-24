@@ -60,6 +60,10 @@ import {
   stage1,
   suggestRec,
   templateFromTasks,
+  parseTaskTemplate,
+  serializeTaskTemplate,
+  taskTemplatePath,
+  type TaskTemplate,
   todayHasRoom,
   todayStr,
   uniquePath,
@@ -1624,40 +1628,71 @@ export class TaskService {
     return dest;
   }
 
-  // ---- S21 workflows and attachments ----
+  // ---- S21 task templates and attachments ----
 
-  async workflowNames(): Promise<string[]> {
-    return (await this.db.files.all())
-      .filter((f) => !f.deleted && /^\/templates\/workflows\/[^/]+\.md$/i.test(f.path))
-      .map((f) => f.path.split('/').pop()!.replace(/\.md$/i, ''))
-      .sort();
-  }
-
-  async applyWorkflow(path: string, name: string): Promise<void> {
-    const t = await this.get(path);
-    const f = (await this.db.files.all()).find((x) => !x.deleted && x.path.toLowerCase() === `/templates/workflows/${name.toLowerCase()}.md`);
-    if (!t || !f) return;
-    const fill = (s: string) =>
+  /** A template's steps, with {{title}} and {{due}} / {{due-2d}} filled in from the task. */
+  private templateSteps(items: string[], t: Task): string[] {
+    return items.map((s) =>
       s.replace(/\{\{title\}\}/g, t.title).replace(/\{\{due(?:([+-]\d+)d)?\}\}/g, (_, off?: string) => {
         if (!t.due_date) return 'the due date';
         const [y, m, d] = t.due_date.split('-').map(Number);
         const x = new Date(y, m - 1, d + (off ? +off : 0));
         return x.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
-      });
-    const have = new Set(t.subtasks.map((s) => s.text.toLowerCase()));
-    const steps = f.content
-      .split('\n')
-      .map((l) => /^\s*[-*] \[[ xX]\] (.+)$/.exec(l)?.[1])
-      .filter((x): x is string => !!x)
-      .map(fill)
-      .filter((x) => !have.has(x.toLowerCase()));
-    await this.update(path, { subtasks: [...t.subtasks, ...steps.map((text) => ({ text, done: false }))] }, { skipTodayCheck: true, history: { type: 'edited', note: `Workflow: ${name}` } });
+      }),
+    );
   }
 
-  async saveWorkflow(path: string, name: string): Promise<void> {
+  private async taskTemplate(path: string): Promise<TaskTemplate | null> {
+    const content = await this.readRaw(path);
+    return content === null ? null : parseTaskTemplate(path, content);
+  }
+
+  /** Add a template's steps to a task that's already there (steps it has are skipped). */
+  async applyTaskTemplate(path: string, templatePath: string): Promise<void> {
     const t = await this.get(path);
-    if (!t?.subtasks.length) return;
-    await this.writeFile(`/Templates/Workflows/${fileStem(name, 40)}.md`, `# ${name}\n\n${t.subtasks.map((s) => `- [ ] ${s.text}`).join('\n')}\n`);
+    const tpl = await this.taskTemplate(templatePath);
+    if (!t || !tpl) return;
+    const have = new Set(t.subtasks.map((s) => s.text.toLowerCase()));
+    const steps = this.templateSteps(tpl.items, t).filter((x) => !have.has(x.toLowerCase()));
+    await this.update(path, { subtasks: [...t.subtasks, ...steps.map((text) => ({ text, done: false }))] }, { skipTodayCheck: true, history: { type: 'edited', note: `Template: ${tpl.name}` } });
+  }
+
+  /** A fresh task in the Inbox with all of a template's steps unticked. The template itself never changes. */
+  async addFromTaskTemplate(templatePath: string): Promise<Task | null> {
+    const tpl = await this.taskTemplate(templatePath);
+    if (!tpl) return null;
+    const guess = classifyOffline(tpl.name, await this.learned());
+    const opts = { project: INBOX, taken: await this.taken(), source: 'template' as const, nameById: this.nameById() };
+    // A name that's only a lead-in ("To do:") leaves no title once tidied.
+    const built = buildTask(tpl.name, guess, opts) ?? buildTask('List', guess, opts);
+    if (!built) return null;
+    const t: Task = { ...built.task, subtasks: this.templateSteps(tpl.items, built.task).map((text) => ({ text, done: false })) };
+    await this.writeTask(t, { type: 'created', via: `template ${tpl.name}` });
+    showSnackbar({ key: `tpl-${t.id}`, message: `Added to Inbox: ${t.title}`, action: { label: 'Undo', run: () => void this.remove(t.path, false) } });
+    return t;
+  }
+
+  /**
+   * Create a template, or change the one at `from` (a new name moves the file). Returns its path, or null
+   * when another template already has that name, so one never silently replaces another.
+   */
+  async saveTaskTemplate(name: string, items: string[], from: string | null = null): Promise<string | null> {
+    name = name.replace(/\s+/g, ' ').trim();
+    if (!name || !items.length) return null;
+    const want = taskTemplatePath(name);
+    const same = from !== null && [taskTemplatePath(name), `/${TEMPLATES}/Workflows/${fileStem(name, 40)}.md`].some((p) => p.toLowerCase() === from.toLowerCase());
+    if (!same && (await this.taken()).has(want.toLowerCase())) return null;
+    const path = same ? from! : want;
+    await this.writeFile(path, serializeTaskTemplate(name, items, (from && (await this.readRaw(from))) || ''));
+    if (from && !same) await this.markDeleted(from);
+    return path;
+  }
+
+  async removeTaskTemplate(path: string): Promise<void> {
+    const content = await this.readRaw(path);
+    if (content === null) return;
+    await this.markDeleted(path);
+    showSnackbar({ key: `del-${path}`, message: `Template deleted: ${parseTaskTemplate(path, content)?.name ?? ''}`, action: { label: 'Undo', run: () => void this.writeRaw(path, content) } });
   }
 
   /** Optional on-demand fetcher wired by runtime (Mirror.fetchFileNow) for lazy-synced attachments. */

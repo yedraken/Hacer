@@ -114,6 +114,9 @@ export function HelpSection() {
             <b className="text-ink">3. Inbox</b> is everything else. Glance at it daily: give things a date, a project, or send them to Someday.
           </p>
           <p>
+            <b className="text-ink">Templates</b> (in Inbox) are lists you reuse, like packing for a trip. Add one to your Inbox and you get a fresh task with every step unticked; the template stays as it is.
+          </p>
+          <p>
             <b className="text-ink">4. Review</b> once a week: what got done, what’s stuck, your habits.
           </p>
           <p>

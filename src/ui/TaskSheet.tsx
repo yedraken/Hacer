@@ -42,7 +42,7 @@ import { AlarmClock, ArrowDown, ArrowUp, CalendarPlus, ICON, Link2, Loader2, Mai
 import { SectionTitle, Segmented, Sheet, chip, input, note } from './kit';
 import { Backlinks, useLinkables } from './NoteEditor';
 import { ChipEditor, Markdown, SnoozeMenu, StatusBadge, WaitsFor, useStatuses } from './round3';
-import { SIZE_LABEL, contextKey, contextTag, contextsInUse, resolveLink } from '../core';
+import { SIZE_LABEL, taskTemplatePath, taskTemplates, contextKey, contextTag, contextsInUse, resolveLink } from '../core';
 import { settings } from '../app/settings';
 
 const STATUS_LABEL = { todo: 'To do', doing: 'Doing', done: 'Done' } as const;
@@ -137,8 +137,7 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
   const log = logs.get(t.id) ?? [];
   const statuses = useStatuses();
   const linkables = useLinkables();
-  const [workflows, setWorkflows] = useState<string[]>([]);
-  useEffect(() => void service.workflowNames().then(setWorkflows), [service]);
+  const templates = useMemo(() => taskTemplates(app.files), [app.files]);
   const openLink = async (target: string) => {
     const hits = resolveLink(target, linkables, t.project);
     const hit = hits[0];
@@ -620,9 +619,9 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
                 <input className="min-h-12 flex-1 bg-transparent text-[16px] placeholder:text-pencil focus:outline-none" placeholder="Add a step" value={newStep} onChange={(e) => setNewStep(e.target.value)} aria-label="New step" />
               </form>
               <div className="flex flex-wrap gap-1">
-                {workflows.map((w) => (
-                  <button key={w} type="button" className={chip(false)} onClick={() => void service.applyWorkflow(pathRef.current, w)}>
-                    + {w}
+                {templates.map((w) => (
+                  <button key={w.path} type="button" className={chip(false)} onClick={() => void service.applyTaskTemplate(pathRef.current, w.path)}>
+                    + {w.name}
                   </button>
                 ))}
                 {t.subtasks.length > 0 && (
@@ -630,11 +629,14 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
                     type="button"
                     className={chip(false)}
                     onClick={() => {
-                      const n = prompt('Save these steps as a workflow called', t.title);
-                      if (n) void service.saveWorkflow(pathRef.current, n).then(() => service.workflowNames().then(setWorkflows));
+                      const n = prompt('Save these steps as a template called', t.title)?.trim();
+                      if (!n) return;
+                      const there = templates.find((x) => x.path.toLowerCase() === taskTemplatePath(n).toLowerCase());
+                      if (there && !confirm(`Replace the steps in your “${there.name}” template with these ${t.subtasks.length}?`)) return;
+                      void service.saveTaskTemplate(n, t.subtasks.map((x) => x.text), there?.path ?? null);
                     }}
                   >
-                    Save as workflow
+                    Save as template
                   </button>
                 )}
               </div>
