@@ -32,7 +32,7 @@ import {
 import { getRuntime, remoteFolders, switchCloud } from './runtime';
 import { cleanPhrase, phraseProblem, settings, type AppSettings } from './settings';
 import { showSnackbar } from './events';
-import { tasksFromFiles, type TaskService } from './taskService';
+import { metasFromFiles, tasksFromFiles, type TaskService } from './taskService';
 
 export interface Undo {
   restore: { path: string; content: string | null }[];
@@ -117,8 +117,9 @@ const saveChat = () => localDb.kv.set(CHAT_KEY, chat.slice(-MAX_TURNS));
 const saveVoice = () => localDb.kv.set(VOICE_KEY, voice.slice(0, 30));
 
 async function context(): Promise<{ tasks: Task[]; byId: Map<string, Task>; projects: string[] }> {
-  const tasks = tasksFromFiles(await localDb.files.all());
-  return { tasks, byId: new Map(tasks.map((t) => [t.id, t])), projects: projectsOf(tasks, remoteFolders.get()) };
+  const files = await localDb.files.all();
+  const tasks = tasksFromFiles(files);
+  return { tasks, byId: new Map(tasks.map((t) => [t.id, t])), projects: projectsOf(tasks, [...remoteFolders.get(), ...Object.keys(metasFromFiles(files))]) };
 }
 
 /** Place chips already on tasks ("Home", "Office"), by lower-case name. */

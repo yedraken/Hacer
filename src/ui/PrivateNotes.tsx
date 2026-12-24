@@ -86,7 +86,7 @@ export function QuickNote({ path: initialPath, onClose, onAll }: { path?: string
   closeRef.current = close;
   useEffect(() => pushBack(() => void closeRef.current()), []);
   useEffect(() => {
-    const esc = (e: KeyboardEvent) => e.key === 'Escape' && void closeRef.current();
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && !e.isComposing && (e.preventDefault(), void closeRef.current()); // preventDefault: a sheet underneath stays
     window.addEventListener('keydown', esc);
     return () => window.removeEventListener('keydown', esc);
   }, []);

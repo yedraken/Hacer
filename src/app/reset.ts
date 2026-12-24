@@ -43,7 +43,7 @@ export async function resetDevice(rt: Runtime | null): Promise<void> {
 export async function exportAll(): Promise<{ name: string; bytes: Uint8Array; count: number }> {
   const files = (await localDb.files.all()).filter((f) => !f.deleted);
   const date = new Date().toISOString().slice(0, 10);
-  return { name: `Hacer export ${date}.zip`, bytes: zip(files.map((f) => ({ name: f.path, content: f.content }))), count: files.length };
+  return { name: `Hacer export ${date}.zip`, bytes: zip(files.map((f) => ({ name: f.path, content: f.content, mtime: f.mtime }))), count: files.length };
 }
 
 export async function downloadExport(): Promise<number> {
