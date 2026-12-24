@@ -1,7 +1,7 @@
 // Notes (A14): Markdown with [[links]], an autocomplete after "[[", backlinks, "Make task" on
 // checkbox lines, and "Make this a task" for the whole note. Autosaves.
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { backlinkIndex, bodyOf, isNoteFile, linkSuggestions, noteTitle, parseLinks, resolveLink, toNote, type Linkable } from '../core';
+import { backlinkIndex, bodyOf, isGoalPath, isNoteFile, linkSuggestions, noteTitle, parseLinks, resolveLink, toNote, type Linkable } from '../core';
 import { useApp } from './ctx';
 import { Markdown } from './round3';
 import { Sheet, ghost, input, note } from './kit';
@@ -61,7 +61,7 @@ export function LinkedText({ text, project }: { text: string; project: string })
 
 export function Backlinks({ title }: { title: string }) {
   const app = useApp();
-  const idx = useMemo(() => backlinkIndex(app.files.filter((f) => !f.deleted && f.path.endsWith('.md')).map((f) => ({ path: f.path, text: f.content }))), [app.files]);
+  const idx = useMemo(() => backlinkIndex(app.files.filter((f) => !f.deleted && f.path.endsWith('.md') && !isGoalPath(f.path)).map((f) => ({ path: f.path, text: f.content }))), [app.files]);
   const from = idx.get(title.toLowerCase()) ?? [];
   if (!from.length) return null;
   return (

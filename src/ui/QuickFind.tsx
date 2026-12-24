@@ -29,7 +29,7 @@ const PLACES: { label: string; tab?: Tab; settings?: string; words: string }[] =
   { label: 'Today', tab: 'today', words: 'today focus' },
   { label: 'Inbox', tab: 'inbox', words: 'inbox unsorted planned important waiting someday later blocked matrix' },
   { label: 'Calendar', tab: 'calendar', words: 'calendar week month schedule' },
-  { label: 'Projects', tab: 'projects', words: 'projects folders notes' },
+  { label: 'Projects', tab: 'projects', words: 'projects folders notes goals hobby tracker progress' },
   { label: 'Review', tab: 'review', words: 'review insights stats charts graphs habits weekly' },
   { label: 'Settings › Sync & encryption', settings: 'sync', words: 'settings sync dropbox google drive encryption' },
   { label: 'Settings › Sorting & AI', settings: 'ai', words: 'settings ai keys api deepseek openai sorting' },

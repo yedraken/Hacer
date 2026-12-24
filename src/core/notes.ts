@@ -1,4 +1,5 @@
 // Notes and [[wiki links]] (A14). A Markdown file without a `status` key is a note.
+import { isGoalPath } from './goals';
 import { bodyOf, isTaskContent } from './frontmatter';
 import { areaOf, projectOf } from './paths';
 
@@ -18,7 +19,7 @@ export function noteTitle(path: string, content: string): string {
 
 export function isNoteFile(path: string, content: string): boolean {
   const a = areaOf(path);
-  return path.toLowerCase().endsWith('.md') && (a === 'inbox' || a === 'project' || a === 'legacy') && !isTaskContent(content);
+  return path.toLowerCase().endsWith('.md') && (a === 'inbox' || a === 'project' || a === 'legacy') && !isTaskContent(content) && !isGoalPath(path);
 }
 
 export function toNote(path: string, content: string): Note {

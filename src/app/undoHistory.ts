@@ -124,7 +124,7 @@ export const undoHistory = {
 };
 
 const titleOf = (content: string | null) => (content ? /^title:\s*["']?(.+?)["']?\s*$/m.exec(content)?.[1] ?? null : null);
-const nameOf = (path: string) => path.split('/').pop()!.replace(/\.md$/i, '');
+const nameOf = (path: string) => (/\/_goal\.md$/i.test(path) ? `${path.split('/').at(-2)} (goal)` : path.split('/').pop()!.replace(/\.md$/i, ''));
 const doneOf = (content: string | null) => !!content && /^status:\s*["']?done["']?\s*$/m.test(content);
 
 /** "Completed “Call Ana”", "Deleted “Report”", "Changed 3 tasks". */

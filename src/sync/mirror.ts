@@ -3,7 +3,7 @@
 // silently. When both sides changed a task, the two are merged field by field.
 // You can edit while a sync is running: after every network call the file is looked at again
 // (FileStore.modify), and anything you changed meanwhile stays, to be sent next time.
-import { DROPS, isHistoryPath, isJournalPath, isTaxonomyPath, merge3, mergeJournals, mergeLogs, mergeTaxonomy, originalOfConflict } from '../core';
+import { DROPS, isGoalPath, isHistoryPath, isJournalPath, isTaxonomyPath, merge3, mergeJournals, mergeLogs, mergeTaxonomy, originalOfConflict } from '../core';
 import { LAZY_STUB_PREFIX, isAttachmentPath, isLazyStub } from '../app/attachments';
 import type { FileStore, KeyValue, LocalFile } from '../storage/repo';
 import { ConflictError, NotFoundError, StorageAuthError, type RemoteEntry, type StorageAdapter } from '../storage/storageAdapter';
@@ -484,7 +484,10 @@ export class Mirror {
       }
       if (!mine || mine !== idOf(theirs.content)) return this.keepBoth(path, theirs);
     }
-    const base = f.base ?? (f.rev ? null : f.content);
+    let base = f.base ?? (f.rev ? null : f.content);
+    // A goal started on two devices has no version in common: keep what both wrote. (If the cloud has exactly
+    // what we last tried to send, it's our own upload whose answer got lost, and that is the common one.)
+    if (!f.rev && isGoalPath(path) && theirs.content !== base) base = null;
     let merged = this.combine(path, base, f.content, theirs.content);
     if (merged === null) {
       // Other files: newer edit wins.

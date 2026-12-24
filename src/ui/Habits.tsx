@@ -207,6 +207,29 @@ const streakText = (h: Habit, logs: Map<string, DayLog>, forgiving: boolean) => 
   return s.current > 1 ? `${s.current} ${s.unit}s 🔥` : '';
 };
 
+/** One habit on another page (a goal it belongs to): how it's going, and today's buttons. */
+export function LinkedHabit({ id }: { id: string }) {
+  const { habits, logs } = useHabits();
+  const { forgivingStreaks } = useSettings();
+  const h = habits.find((x) => x.id === id);
+  if (!h) return null;
+  return (
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-y border-rule/70 py-3" data-testid="linked-habit">
+      <span className="min-w-0 flex-1 basis-48">
+        <span className="block text-[16px] font-medium text-ink">
+          <HabitIcon habit={h} /> {h.name}
+        </span>
+        <span className="block text-[13px] text-pencil">{[howOften(h), h.perWeek ? `${weekCount(h, logs)}/${h.perWeek} this week` : '', streakText(h, logs, forgivingStreaks)].filter(Boolean).join(' · ')}</span>
+        <span className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1">
+          <WeekDots habit={h} logs={logs} />
+          <Strength habit={h} logs={logs} />
+        </span>
+      </span>
+      {isForToday(h) && <TodayButtons habit={h} logs={logs} />}
+    </div>
+  );
+}
+
 // ---------- the screen ----------
 
 export function HabitsView() {
