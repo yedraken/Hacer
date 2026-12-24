@@ -46,7 +46,17 @@ export function Sheet({ title, onClose, onBack, children, testId, actions, wide,
   close.current = onBack ?? onClose;
   useEffect(() => {
     ref.current?.showModal();
-    return pushBack(() => close.current());
+    // Back uses up its place in the stack. If the sheet stays open (you chose to keep editing, or it only
+    // went back a step), take the place again, so the next back doesn't skip it.
+    let off = () => {};
+    const listen = () => {
+      off = pushBack(() => {
+        close.current();
+        listen();
+      });
+    };
+    listen();
+    return () => off();
   }, []);
   return (
     <dialog
