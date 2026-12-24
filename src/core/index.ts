@@ -11,6 +11,7 @@ export * from './dayparts';
 export * from './pace';
 export * from './layout';
 export * from './gtd';
+export * from './goals';
 export * from './calendar';
 export * from './offline';
 export * from './recurrence';

@@ -1,13 +1,14 @@
 // Review (§8.1): this week at a glance, a guided weekly review, Someday picks (A18), the activity feed
 // and Recently deleted (§7.1).
 import { useEffect, useMemo, useState } from 'react';
-import { addDays, areaOf, isDeferred, addWeeks, currentWeek, describeEvent, decayStage, lastTouched, todayStr, tomorrowStr, weekStats, type Task } from '../core';
+import { addDays, areaOf, isDeferred, addWeeks, currentWeek, describeEvent, decayStage, goalSummary, goalsFromFiles, loggedThisWeek, lastTouched, todayStr, tomorrowStr, weekStats, type Task } from '../core';
 import { localDb } from '../storage/db';
 import { incubatorFromFiles, tasksFromFiles } from '../app/taskService';
 import { useApp } from './ctx';
 import { Empty, SectionTitle, Sheet, btn, chip, ghost, input, note } from './kit';
 import { TaskList } from './TaskList';
 import { HabitsOverview } from './Habits';
+import { LogForm } from './Goals';
 import { Insights } from './Insights';
 
 export function ReviewView() {
@@ -144,7 +145,8 @@ function Activity() {
 }
 
 function Guided({ onClose }: { onClose: () => void }) {
-  const { rt, tasks, logs, metas, locked } = useApp();
+  const { rt, tasks, logs, metas, locked, files } = useApp();
+  const goals = Object.entries(goalsFromFiles(files));
   const [step, setStep] = useState(0);
   const today = todayStr();
   const curW = currentWeek();
@@ -203,6 +205,27 @@ function Guided({ onClose }: { onClose: () => void }) {
         </ul>
       ),
     },
+    ...(goals.length
+      ? [
+          {
+            title: 'Goals: anything to log?',
+            body: (
+              <ul data-testid="review-goals">
+                {goals.map(([p, g]) => (
+                  <li key={p} className="border-b border-rule py-3">
+                    <p className="flex justify-between gap-3 text-[16px] text-ink">
+                      <span className="min-w-0 truncate">{p}</span>
+                      <span className="shrink-0 text-[13px] text-pencil">{goalSummary(g)}</span>
+                    </p>
+                    <p className="mb-2 text-[13px] text-pencil">{loggedThisWeek(g) ? `${loggedThisWeek(g)} logged in the last 7 days` : 'Nothing logged in the last 7 days'}</p>
+                    <LogForm project={p} goal={g} />
+                  </li>
+                ))}
+              </ul>
+            ),
+          },
+        ]
+      : []),
     { title: `Waiting for: any replies? (${waiting.length})`, body: waiting.length ? <TaskList tasks={waiting} listKey={null} /> : <Empty>Nothing delegated.</Empty> },
     { title: 'Next week: what needs prep?', body: nextWeek.length ? <TaskList tasks={nextWeek as Task[]} listKey={null} /> : <Empty>A quiet week ahead.</Empty> },
   ];

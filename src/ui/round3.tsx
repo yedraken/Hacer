@@ -7,7 +7,7 @@ import { cardStore } from '../app/cards';
 import { showSnackbar } from '../app/events';
 import { downloadExport, eraseEverything, resetDevice, resetSettings } from '../app/reset';
 import { settings } from '../app/settings';
-import {
+import { isGoalPath,
   timeSpent, completionTime,
   horizon,
   isSafeChip,
@@ -780,7 +780,7 @@ export function Round3Settings() {
             ) : (
               <ul className="flex flex-col divide-y divide-rule">
                 {filteredArchive.slice(0, archiveShown).map((f) => {
-                  const title = /^title:\s*"?([^"\n]+)"?/m.exec(f.content)?.[1] ?? f.path.split('/').pop()!.replace(/\.md$/i, '');
+                  const title = /^title:\s*"?([^"\n]+)"?/m.exec(f.content)?.[1] ?? (isGoalPath(f.path) ? 'Goal' : f.path.split('/').pop()!.replace(/\.md$/i, ''));
                   const rel = f.path.replace(/^\/_Archive\//i, '').replace(/\/[^/]+$/, '');
                   return (
                     <li key={f.path} className="flex min-h-12 items-center justify-between gap-2 py-1.5">

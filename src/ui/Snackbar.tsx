@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { SNACKBAR_MS } from '../config';
 import { onSnackbar, type SnackbarEvent } from '../app/events';
 
@@ -14,8 +15,18 @@ export function Snackbar() {
       }),
     [],
   );
+  // An open page (a modal dialog) covers everything outside it and takes its taps, so the message moves
+  // into the top one, and back out when that closes.
+  const [host, setHost] = useState<Element | null>(null);
+  useEffect(() => {
+    if (!ev) return;
+    const find = () => setHost([...document.querySelectorAll('dialog[open]')].at(-1) ?? null);
+    find();
+    const i = setInterval(find, 120);
+    return () => clearInterval(i);
+  }, [ev]);
   if (!ev) return null;
-  return (
+  const bar = (
     <div className="pointer-events-none fixed inset-x-0 top-[calc(3.75rem+env(safe-area-inset-top))] z-50 flex justify-center px-3 md:bottom-6 md:top-auto md:px-4">
       <div role="status" aria-live="polite" data-testid="snackbar" className="pointer-events-auto w-fit max-w-full rounded-lg bg-ink px-4 text-[15px] text-paper shadow-lg md:max-w-md">
         <div className="flex min-h-12 items-center gap-3">
@@ -56,4 +67,5 @@ export function Snackbar() {
       </div>
     </div>
   );
+  return host?.isConnected ? createPortal(bar, host) : bar;
 }

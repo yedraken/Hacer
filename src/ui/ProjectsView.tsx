@@ -1,28 +1,34 @@
 // Projects (§8.2, A12.4, A14): each project with a progress ring; a project page with Tasks (list or board),
 // Notes, and Metrics; new projects from templates.
 import { useMemo, useState } from 'react';
-import { DEFAULT_META, isNoteFile, listMarkdown, listText, projectMetrics, projectsOf, sequenceOf, toNote, todayStr, type Task } from '../core';
+import { DEFAULT_META, goalProgress, goalSummary, goalsFromFiles, isNoteFile, listMarkdown, listText, projectMetrics, projectsOf, sequenceOf, toNote, todayStr, type Task } from '../core';
 import { TaskViews } from './TaskViews';
 import { useApp } from './ctx';
 import { ExportCsvButton, ImportButton } from './Spreadsheet';
 import { DoneTail } from './DoneTail';
-import { FileText, ICON, Plus } from './icons';
+import { GoalTab, NewGoal } from './Goals';
+import { FileText, ICON, Plus, Target } from './icons';
 import { Empty, Ring, SectionTitle, Segmented, Sheet, Toggle, btn, ghost, input, note } from './kit';
 import { SortMenu, TaskList } from './TaskList';
 import { useRemoteFolders } from './hooks';
 
 export function ProjectsView() {
   const app = useApp();
-  const { tasks, metas } = app;
+  const { tasks, metas, files } = app;
+  const goals = useMemo(() => goalsFromFiles(files), [files]);
+  const [newGoal, setNewGoal] = useState(false);
   const remote = useRemoteFolders();
   const [adding, setAdding] = useState(false);
-  const projects = useMemo(() => projectsOf(tasks, [...remote, ...Object.keys(metas)]).filter((p) => p !== 'Inbox'), [tasks, remote, metas]);
+  const projects = useMemo(() => projectsOf(tasks, [...remote, ...Object.keys(metas), ...Object.keys(goals)]).filter((p) => p !== 'Inbox'), [tasks, remote, metas, goals]);
   return (
     <div data-testid="projects">
       <div className="mb-2 flex flex-wrap justify-end gap-1">
         <ImportButton className={`${ghost} text-ink-soft`} />
         <button type="button" className={`${ghost} flex items-center gap-1`} onClick={() => setAdding(true)} data-testid="new-project">
           <Plus {...ICON} size={18} /> New project
+        </button>
+        <button type="button" className={`${ghost} flex items-center gap-1`} onClick={() => setNewGoal(true)} data-testid="new-goal">
+          <Target {...ICON} size={18} /> New goal
         </button>
       </div>
       {projects.length ? (
@@ -31,15 +37,19 @@ export function ProjectsView() {
             const mine = tasks.filter((t) => t.project === p);
             const open = mine.filter((t) => t.status !== 'done');
             const progress = mine.length ? (mine.length - open.length) / mine.length : 0;
+            const goal = goals[p];
             const mins = open.reduce((s, t) => s + t.estimated_minutes, 0);
             return (
               <li key={p}>
                 <button type="button" className="flex min-h-16 w-full items-center gap-3 border-b border-rule text-left md:min-h-24 md:rounded-xl md:border md:bg-card md:p-4 md:shadow-sm md:hover:border-ink/40" onClick={() => app.openProject(p)} data-testid="project-row">
-                  <Ring value={progress} />
+                  <Ring value={(goal && goalProgress(goal)) ?? progress} />
                   <span className="min-w-0 flex-1">
                     <span className="block truncate text-[16px] font-medium text-ink">{p}</span>
                     <span className="block text-[13px] text-pencil">
-                      {open.length} left{mins ? ` · ~${mins >= 60 ? `${Math.round(mins / 6) / 10} h` : `${mins} min`}` : ''}
+                      {goal ? goalSummary(goal) : ''}
+                      {goal && open.length ? ' · ' : ''}
+                      {goal && !open.length ? '' : `${open.length} left`}
+                      {mins ? ` · ~${mins >= 60 ? `${Math.round(mins / 6) / 10} h` : `${mins} min`}` : ''}
                       {metas[p]?.flow === 'sequential' ? ' · in order' : ''}
                     </span>
                   </span>
@@ -52,6 +62,7 @@ export function ProjectsView() {
         <Empty action={{ label: 'New project', onClick: () => setAdding(true) }}>No projects yet. Make one here, or add +ProjectName when you capture a task.</Empty>
       )}
       {adding && <NewProject onClose={() => setAdding(false)} />}
+      {newGoal && <NewGoal onClose={() => setNewGoal(false)} />}
     </div>
   );
 }
@@ -109,7 +120,8 @@ function NewProject({ onClose }: { onClose: () => void }) {
 export function ProjectPage({ project, onClose }: { project: string; onClose: () => void }) {
   const app = useApp();
   const { tasks, metas, files, logs, rt } = app;
-  const [tab, setTab] = useState<'tasks' | 'notes' | 'metrics'>('tasks');
+  const goal = useMemo(() => goalsFromFiles(files)[project] ?? null, [files, project]);
+  const [tab, setTab] = useState<'goal' | 'tasks' | 'notes' | 'metrics'>(goal ? 'goal' : 'tasks');
   const [showDone, setShowDone] = useState(false);
   const [selectOpen, setSelectOpen] = useState(false);
   const meta = metas[project] ?? DEFAULT_META;
@@ -127,12 +139,16 @@ export function ProjectPage({ project, onClose }: { project: string; onClose: ()
           value={tab}
           onChange={setTab}
           options={[
+            ...(goal ? ([['goal', 'Goal']] as const) : []),
             ['tasks', `Tasks ${open.length}`],
             ['notes', `Notes ${notes.length}`],
             ['metrics', 'Metrics'],
+            ...(goal ? [] : ([['goal', 'Goal']] as const)),
           ]}
         />
       </div>
+
+      {tab === 'goal' && <GoalTab project={project} goal={goal} by={meta.goal_date ?? null} />}
 
       {tab === 'tasks' && (
         <TaskViews key={project} scope={`project:${project}`} tasks={mine}>
@@ -175,7 +191,7 @@ export function ProjectPage({ project, onClose }: { project: string; onClose: ()
             <ShareListButton name={project} tasks={open} />
             <ExportCsvButton name={project} tasks={mine} />
             <SaveTemplate project={project} />
-            {open.length === 0 && mine.length > 0 && (
+            {open.length === 0 && (mine.length > 0 || goal) && (
               <button type="button" className={ghost} onClick={() => void rt.service.archiveProject(project).then(onClose)}>
                 Archive project
               </button>
@@ -206,12 +222,12 @@ export function ProjectPage({ project, onClose }: { project: string; onClose: ()
         </>
       )}
 
-      {tab === 'metrics' && <Metrics m={m} project={project} goal={meta.goal_date ?? ''} />}
+      {tab === 'metrics' && <Metrics m={m} project={project} goal={meta.goal_date ?? ''} hasGoal={!!goal} />}
     </Sheet>
   );
 }
 
-function Metrics({ m, project, goal }: { m: ReturnType<typeof projectMetrics>; project: string; goal: string }) {
+function Metrics({ m, project, goal, hasGoal }: { m: ReturnType<typeof projectMetrics>; project: string; goal: string; hasGoal: boolean }) {
   const { rt, metas } = useApp();
   const max = Math.max(1, ...m.burndown.map((b) => b.open));
   const stuckColor = m.stuckDays === null ? '' : m.stuckDays >= 14 ? 'text-pen-red' : m.stuckDays >= 7 ? 'text-[#a15c00] dark:text-[#ffb454]' : '';
@@ -237,7 +253,7 @@ function Metrics({ m, project, goal }: { m: ReturnType<typeof projectMetrics>; p
             <dd className="text-ink">{v}</dd>
           </div>
         ))}
-        {m.goal && (
+        {m.goal && !hasGoal && (
           <div className="contents">
             <dt className="text-ink-soft">Goal</dt>
             <dd className={m.goal.onTrack ? 'text-ink' : 'text-pen-red'}>{m.goal.onTrack ? 'on track' : `${m.goal.weeksBehind} week${m.goal.weeksBehind === 1 ? '' : 's'} behind`}</dd>

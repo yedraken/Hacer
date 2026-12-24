@@ -63,6 +63,8 @@ export function Sheet({ title, onClose, onBack, children, testId, actions, wide,
       ref={ref}
       data-testid={testId}
       onCancel={(e) => {
+        // React passes this up from a sheet opened on this one (or a cancelled file picker); that isn't ours to close.
+        if (e.target !== e.currentTarget) return;
         e.preventDefault();
         close.current();
       }}

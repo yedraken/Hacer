@@ -61,6 +61,13 @@ import {
   suggestRec,
   templateFromTasks,
   parseTaskTemplate,
+  type Goal,
+  goalPath,
+  isProjectFolderName,
+  newGoal,
+  parseGoal,
+  projectOf,
+  serializeGoal,
   serializeTaskTemplate,
   taskTemplatePath,
   type TaskTemplate,
@@ -684,6 +691,45 @@ export class TaskService {
       if (f.deleted || !f.path.toLowerCase().startsWith(folder.toLowerCase() + '/')) continue;
       await this.moveFile(f.path, `/_Archive/${project}${f.path.slice(folder.length)}`);
     }
+  }
+
+  // ---------- long-term goals ----------
+
+  /** Read, change and save a project's goal in one go, so quick taps never undo each other. */
+  async changeGoal(project: string, change: (g: Goal) => Goal): Promise<Goal | null> {
+    const path = goalPath(project);
+    return withLock(`hacer-goal-${path.toLowerCase()}`, async () => {
+      const raw = await this.readRaw(path);
+      if (raw !== null && isTaskContent(raw)) return null; // a task that happens to have this file name
+      const old = raw === null ? null : parseGoal(raw);
+      const next = change(old ?? newGoal({ started: todayStr() }));
+      if (next !== old) await this.writeFile(path, serializeGoal(next));
+      return next;
+    });
+  }
+
+  /** A project with a goal. Uses a project you already have (any capitals); null if that one has a goal, or the name can't be used. */
+  async createGoal(name: string, goal: Goal, by: string | null): Promise<string | null> {
+    if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(name)) return null;
+    const files = (await this.db.files.all()).filter((f) => !f.deleted && ['project', 'legacy'].includes(areaOf(f.path)));
+    // "Work/Launch" can be a project you have; a new goal called "Gym/swim" is one name, not a folder in a folder.
+    const wanted = cleanProject(name).toLowerCase();
+    const project = files.map((f) => projectOf(f.path)).find((p) => p.toLowerCase() === wanted) ?? fileStem(name, 40);
+    if (!isProjectFolderName(project.split('/')[0])) return null;
+    if (files.some((f) => f.path.toLowerCase() === goalPath(project).toLowerCase())) return null;
+    await this.createProject(project);
+    if (by) await this.writeMeta(project, { ...(await this.projectMeta(project)), goal_date: by });
+    await this.changeGoal(project, () => ({ ...goal, started: goal.started ?? todayStr() }));
+    return project;
+  }
+
+  /** The goal goes; the project, its tasks and its notes stay. */
+  async removeGoal(project: string): Promise<void> {
+    const path = goalPath(project);
+    const raw = await this.readRaw(path);
+    if (raw === null) return;
+    await this.markDeleted(path);
+    showSnackbar({ key: `goal-${path}`, message: `Goal removed: ${project}`, action: { label: 'Undo', run: () => void this.writeRaw(path, raw) } });
   }
 
   // ---------- templates (A12.4) ----------

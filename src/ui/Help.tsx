@@ -128,6 +128,10 @@ export function HelpSection() {
           <p>The bar shows how settled a habit is. It climbs each time and barely dips when you miss a day. One missed day doesn’t end a streak, two in a row do. Ill or away? Rest a day or pause it, and nothing counts against you.</p>
           <p>If a habit isn’t working, Hacer suggests a change: smaller, fewer days, or a day off. If it’s going well, a little more.</p>
         </Fold>
+        <Fold title="Long-term goals">
+          <p>Projects → New goal is for things that take months: a hobby, 20 books, £1,000 saved. Say why, add a few milestones, and log a line when something happens. Give it a number and each entry adds to the total.</p>
+          <p>Link a habit to see it on the same page. The weekly review asks if there’s anything to log, so you don’t have to remember.</p>
+        </Fold>
         <Fold title="Make it yours">
           <p>Settings → Make it yours picks a way of working (simple list, plan by time, Getting Things Done, one thing at a time) and lets you hide or reorder screens, the lists on Today, task fields and buttons. Hidden screens stay under “More”, and nothing you’ve hidden stops working.</p>
           <p>Hacer also learns how long things take you, says when today is too full, and asks what would help with a task you keep putting off. Tune or turn off each one in Settings → Today &amp; digest.</p>
