@@ -1,7 +1,7 @@
 // Projects (§8.2, A12.4, A14): each project with a progress ring; a project page with Tasks (list or board),
 // Notes, and Metrics; new projects from templates.
 import { useMemo, useState } from 'react';
-import { DEFAULT_META, goalProgress, goalSummary, goalsFromFiles, isNoteFile, listMarkdown, listText, projectMetrics, projectsOf, sequenceOf, toNote, todayStr, type Task } from '../core';
+import { DEFAULT_META, goalProgress, goalSummary, goalsFromFiles, cleanProject, isNoteFile, isProjectFolderName, listMarkdown, listText, projectMetrics, projectsOf, sequenceOf, toNote, todayStr, type Task } from '../core';
 import { TaskViews } from './TaskViews';
 import { useApp } from './ctx';
 import { ExportCsvButton, ImportButton } from './Spreadsheet';
@@ -71,6 +71,7 @@ function NewProject({ onClose }: { onClose: () => void }) {
   const app = useApp();
   const [name, setName] = useState('');
   const [template, setTemplate] = useState('');
+  const [error, setError] = useState('');
   const [start, setStart] = useState(todayStr());
   const [templates, setTemplates] = useState<string[]>([]);
   useState(() => void app.rt.service.templateNames().then(setTemplates));
@@ -81,6 +82,7 @@ function NewProject({ onClose }: { onClose: () => void }) {
         onSubmit={async (e) => {
           e.preventDefault();
           if (!name.trim()) return;
+          if (!isProjectFolderName(cleanProject(name).split('/')[0])) return setError('Hacer uses that name itself. Try another.');
           const p = template ? await app.rt.service.newProjectFromTemplate(template, name, start) : await app.rt.service.createProject(name);
           onClose();
           app.openProject(p);
@@ -88,8 +90,13 @@ function NewProject({ onClose }: { onClose: () => void }) {
       >
         <label className={note}>
           Name
-          <input className={`${input} mt-1`} value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+          <input className={`${input} mt-1`} value={name} onChange={(e) => (setName(e.target.value), setError(''))} autoFocus />
         </label>
+        {error && (
+          <p role="alert" className="text-[14px] text-pen-red">
+            {error}
+          </p>
+        )}
         {templates.length > 0 && (
           <>
             <label className={note}>

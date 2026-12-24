@@ -20,6 +20,7 @@ import { useCaptures, useConfiguredProviders, useMediaQuery, useRuntime, useSett
 import { BarChart3, CalendarDays, Cloud, CloudOff, Ear, Flame, FolderKanban, ICON, Inbox, Loader2, Lock, MoreHorizontal, PenLine, Plus, Search, Settings, Sparkles, Sun, Undo2 } from './icons';
 import { InboxView } from './InboxView';
 import { NoteEditor } from './NoteEditor';
+import { OnTop } from './kit';
 import { ProjectPage, ProjectsView } from './ProjectsView';
 import { ReviewView } from './ReviewView';
 import { SCREEN_LABEL } from './Customise';
@@ -143,7 +144,7 @@ export function App() {
         if (typeof p === 'string' && parseHabitRef(p)) return setTab('habits');
         void rt.service.get(p).then((t) => t && setTask(t));
       }),
-      on('start-tour', () => setTour(true)),
+      on('start-tour', () => (setShowSettings(false), setSettingsGroup(undefined), setTour(true))), // started from Settings, which would cover it
       on('new-task', () => setAdding({})),
       on('open-assistant', () => setAssistantOpen('chat')),
       on('quick-note', () => setQuickNote({ path: null })),
@@ -521,8 +522,16 @@ export function App() {
         {assistantOpen && <AssistantPanel tab={assistantOpen} onClose={() => setAssistantOpen(null)} onVoice={(id) => setVoiceNote(id)} />}
         {voiceNote && <VoiceNoteSheet key={voiceNote} id={voiceNote} onClose={() => setVoiceNote(null)} />}
         {privateOpen && <PrivateNotesPage onClose={() => setPrivateOpen(false)} onOpen={(path) => (setPrivateOpen(false), setQuickNote({ path }))} />}
-        {quickNote && <QuickNote key={quickNote.path ?? 'new'} path={quickNote.path} onClose={() => setQuickNote(null)} onAll={() => (setQuickNote(null), setPrivateOpen(true))} />}
-        {adding && <CaptureSheet onClose={() => setAdding(null)} today={tab === 'today'} startVoice={adding.voice} project={project ?? undefined} />}
+        {quickNote && (
+          <OnTop key={quickNote.path ?? 'new'}>
+            <QuickNote path={quickNote.path} onClose={() => setQuickNote(null)} onAll={() => (setQuickNote(null), setPrivateOpen(true))} />
+          </OnTop>
+        )}
+        {adding && (
+          <OnTop>
+            <CaptureSheet onClose={() => setAdding(null)} today={tab === 'today'} startVoice={adding.voice} project={project ?? undefined} />
+          </OnTop>
+        )}
         {project && <ProjectPage project={project} onClose={() => setProject(null)} />}
         {note && <NoteEditor key={note} path={note} onClose={() => setNote(null)} />}
         {task && <TaskSheet key={task.id} initial={task} onClose={() => setTask(null)} />}

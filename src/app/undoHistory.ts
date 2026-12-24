@@ -2,6 +2,7 @@
 // is recorded as before/after file snapshots, grouped into actions. Any action in the list can be
 // undone later, not just the last one. Kept on this device only (local kv), newest 100 actions.
 // Changes arriving from other devices through sync aren't recorded (they don't pass through here).
+import { isGoalPath, merge3 } from '../core';
 import type { FileStore, KeyValue, LocalFile } from '../storage/repo';
 
 export interface UndoItem {
@@ -103,7 +104,13 @@ export const undoHistory = {
     marking = e.id;
     try {
       for (const i of [...e.items].reverse()) {
-        if ((await read(i.path)) !== i.after) changedSince++;
+        const now = await read(i.path);
+        // A goal's log keeps growing: take back just this change, not everything written after it.
+        if (now !== null && now !== i.after && i.before !== null && i.after !== null && isGoalPath(i.path)) {
+          await restore(i.path, merge3(i.after, now, i.before));
+          continue;
+        }
+        if (now !== i.after) changedSince++;
         await restore(i.path, i.before);
       }
     } finally {

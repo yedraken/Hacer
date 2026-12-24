@@ -59,6 +59,12 @@ function mergeLines(base: string, ours: string, theirs: string): string {
   for (let i = 0; i < t.length; i++) {
     const l = t[i];
     if (inBase.has(l) || result.includes(l)) continue;
+    // The same step, ticked in one of them only: one step, ticked.
+    const twin = flipped(l);
+    if (twin && !inBase.has(twin) && !inTheirs.has(twin) && result.includes(twin)) {
+      if (/^\s*- \[x\]/i.test(l)) result[result.indexOf(twin)] = l;
+      continue;
+    }
     const next = t.slice(i + 1).find((x) => x.trim() && result.includes(x));
     let at = next !== undefined ? result.indexOf(next) : result.length;
     for (let j = i - 1; j >= 0; j--) {

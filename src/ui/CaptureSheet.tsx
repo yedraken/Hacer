@@ -12,11 +12,12 @@ import { useVoice } from './useVoice';
 import { pushBack } from './backStack';
 import { showSnackbar } from '../app/events';
 import { assistant, shouldSortVoice } from '../app/assistant';
-import { contextKey, contextsInUse, isLongDictation, parseCsv, projectsOf } from '../core';
+import { contextKey, contextsInUse, isLongDictation, parseCsv, matchProject, projectToken, projectsOf } from '../core';
 import { settings } from '../app/settings';
 import { looksTabular, openImport } from './Spreadsheet';
 
 export function Preview({ text, pick, onPick }: { text: string; pick?: string | null; onPick?: (due: string) => void }) {
+  const { tasks, metas } = useApp();
   const p = useMemo(() => (text.trim() ? parseQuickAdd(text) : null), [text]);
   if (!p) return null;
   const when = p.ambiguous && onPick ? (
@@ -38,7 +39,7 @@ export function Preview({ text, pick, onPick }: { text: string; pick?: string | 
   else if (p.minutes) bits.push(`${p.minutes}m`);
   if (p.recurrence) bits.push(describeRec(p.recurrence).toLowerCase());
   if (p.reminder) bits.push(p.reminder === '0' ? 'remind at the time' : `remind ${p.reminder.slice(1)} before`);
-  if (p.project) bits.push(`in ${p.project}`);
+  if (p.project) bits.push(`in ${matchProject(p.project, projectsOf(tasks, Object.keys(metas)))}`);
   if (p.someday) bits.push('someday');
   if (p.starred) bits.push('★ important');
   if (p.energy) bits.push(`${p.energy} energy`);
@@ -74,6 +75,12 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
     onClose();
   });
   useEffect(() => pushBack(onClose), [onClose]);
+  useEffect(() => {
+    // preventDefault, or a sheet underneath would close as well.
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && !e.isComposing && (e.preventDefault(), onClose());
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [onClose]);
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
@@ -239,7 +246,7 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
 
 /** Typing "@ga" or "#wo" at the end: suggest lists, tags and projects already in use. */
 function TokenSuggest({ text, onPick }: { text: string; onPick: (text: string) => void }) {
-  const { tasks } = useApp();
+  const { tasks, metas } = useApp();
   const m = /(^|\s)([@#+])([\p{L}\p{N}_.-]*)$/u.exec(text);
   const options = useMemo(() => {
     if (!m) return [];
@@ -251,7 +258,7 @@ function TokenSuggest({ text, onPick }: { text: string; onPick: (text: string) =
       const n = new Map<string, number>();
       for (const t of tasks) if (t.status !== 'done') for (const g of t.tags) if (!g.startsWith('@')) n.set(g, (n.get(g) ?? 0) + 1);
       pool = [...n.entries()].sort((a, b) => b[1] - a[1]).map(([g]) => g);
-    } else pool = projectsOf(tasks).map((p) => p.replace(/\s+/g, '-'));
+    } else pool = projectsOf(tasks, Object.keys(metas)).map(projectToken).filter((x): x is string => !!x);
     return pool.filter((x) => x.toLowerCase().startsWith(q) && x.toLowerCase() !== q).slice(0, 6);
   }, [m?.[0], tasks]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!m || !options.length) return null;

@@ -57,11 +57,38 @@ export function isActiveTaskPath(path: string): boolean {
 /** Someday/maybe vault (A18). */
 export const isIncubatorPath = (path: string) => areaOf(path) === 'incubator' && path.toLowerCase().endsWith('.md');
 export const isTemplatePath = (path: string) => areaOf(path) === 'templates';
-export const isProjectFolderName = (name: string) => !!name && !['inbox', 'projects', 'incubator', 'templates', 'inbox_drops', 'private_notes'].includes(name.toLowerCase()) && !name.startsWith('_') && !name.startsWith('.');
+export const isProjectFolderName = (name: string) => !!name && !['inbox', 'projects', 'incubator', 'templates', 'inbox_drops', 'drop_folder', 'private_notes', 'journals', 'events'].includes(name.toLowerCase()) && !name.startsWith('_') && !name.startsWith('.');
 
 /** Where a legacy root project file moves to under /Projects. Null if it's not a legacy path. */
 export function migratedPath(path: string): string | null {
   return areaOf(path) === 'legacy' ? `/${PROJECTS}${path.startsWith('/') ? '' : '/'}${path}` : null;
+}
+
+const plainName = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/**
+ * The project you mean: "+work" is your "Work", and "+Learn-guitar" is "Learn guitar" (a + name can't have
+ * spaces). Level by level, so "+work/new" goes in "Work". A name you don't have yet comes back as it is.
+ */
+export function matchProject(name: string, projects: string[]): string {
+  if (projects.includes(name)) return name;
+  const known = new Set<string>();
+  for (const p of projects) p.split('/').forEach((_, i, all) => known.add(all.slice(0, i + 1).join('/')));
+  const list = [...known];
+  let at = '';
+  for (const part of name.split('/')) {
+    const here = list.filter((p) => (at ? p.startsWith(`${at}/`) && !p.slice(at.length + 1).includes('/') : !p.includes('/')));
+    const last = (p: string) => p.slice(at ? at.length + 1 : 0);
+    const hit = here.find((p) => last(p) === part) ?? here.find((p) => last(p).toLowerCase() === part.toLowerCase()) ?? here.find((p) => plainName(part) && plainName(last(p)) === plainName(part));
+    at = hit ?? (at ? `${at}/${part}` : part);
+  }
+  return at;
+}
+
+/** How to type a project after "+": "Learn guitar" → "Learn-guitar". Null if it can't be (starts with a digit or emoji). */
+export function projectToken(name: string): string | null {
+  const t = name.replace(/[^\p{L}\p{N}_/-]+/gu, '-').replace(/-*\/-*/g, '/').replace(/^-+|-+$/g, '');
+  return /^\p{L}/u.test(t) ? t : null;
 }
 
 export { lowerFirst };

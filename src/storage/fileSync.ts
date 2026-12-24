@@ -653,11 +653,13 @@ export interface BackupMergeStats {
   merged: number;
   unchanged: number;
   removed: number;
+  /** Older in the backup than here, so left alone. */
+  kept: number;
 }
 
 /**
  * Reads an uploaded `.hacer.json` or `.zip` backup and syncs it into the local store.
- * - `mode: 'merge'` merges tasks field-by-field so nothing is lost on either device.
+ * - `mode: 'merge'` merges tasks field-by-field so nothing is lost on either device; copies older than yours are skipped.
  * - `mode: 'replace'` restores the device to match the backup exactly.
  */
 export async function syncUploadedBackup(
@@ -671,7 +673,7 @@ export async function syncUploadedBackup(
   if (isZip) {
     const bytes = input.bytes ?? new TextEncoder().encode(input.text ?? '');
     const entries = await unzip(bytes);
-    incoming = entries.map((e) => ({ path: normalizeSyncPath(e.name), content: e.content, serverModified: Date.now() }));
+    incoming = entries.map((e) => ({ path: normalizeSyncPath(e.name), content: e.content, serverModified: e.mtime ?? 0 }));
   } else {
     const text = input.text ?? new TextDecoder().decode(input.bytes ?? new Uint8Array());
     const parsed = parseBackup(text);
@@ -681,14 +683,14 @@ export async function syncUploadedBackup(
   const local = await filesStore.all();
   const byLower = new Map<string, LocalFile>(local.filter((f) => !f.deleted).map((f) => [f.path.toLowerCase(), f]));
   const seen = new Set<string>();
-  const stats: BackupMergeStats = { added: 0, updated: 0, merged: 0, unchanged: 0, removed: 0 };
+  const stats: BackupMergeStats = { added: 0, updated: 0, merged: 0, unchanged: 0, removed: 0, kept: 0 };
 
   for (const inc of incoming) {
     const key = inc.path.toLowerCase();
     seen.add(key);
     const cur = byLower.get(key);
     if (!cur) {
-      await filesStore.put({ path: inc.path, content: inc.content, rev: null, dirty: true, deleted: false, mtime: inc.serverModified, base: inc.content });
+      await filesStore.put({ path: inc.path, content: inc.content, rev: null, dirty: true, deleted: false, mtime: inc.serverModified || Date.now(), base: inc.content });
       stats.added++;
       continue;
     }
@@ -710,6 +712,10 @@ export async function syncUploadedBackup(
       const merged = mergeLogs(cur.content, inc.content);
       await filesStore.put({ ...cur, content: merged, dirty: true, deleted: false, mtime: Date.now() });
       stats.merged++;
+    } else if (inc.path.toLowerCase().endsWith('.md') && !cur.dirty && inc.serverModified + 2000 < cur.mtime) {
+      // The backup's copy is from before the version already synced here, so what differs is what you've
+      // changed since. Merging would read that as the backup's edits and roll them back.
+      stats.kept++;
     } else if (inc.path.toLowerCase().endsWith('.md')) {
       const merged = merge3(cur.base ?? null, cur.content, inc.content);
       await filesStore.put({ ...cur, content: merged, dirty: true, deleted: false, mtime: Date.now() });

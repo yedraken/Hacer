@@ -13,7 +13,7 @@ interface Props {
 }
 
 export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
-  const { rt, s, tasks: allTasks } = useApp();
+  const { rt, s, tasks: allTasks, metas } = useApp();
   const [busy, setBusy] = useState(false);
   const picked = tasks.filter((t) => selected.has(t.path));
   useEffect(() => {
@@ -26,7 +26,7 @@ export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
   if (!picked.length) return null;
 
   const categories = s.categories?.length ? s.categories : [...CATEGORIES];
-  const projects = ['Inbox', ...projectsOf(allTasks).filter((p) => p !== 'Inbox')];
+  const projects = ['Inbox', ...projectsOf(allTasks, Object.keys(metas)).filter((p) => p !== 'Inbox')];
   const contexts = [...new Set([...s.contexts.map((c) => c.name), ...contextsInUse(allTasks).map((u) => u.name)])];
 
   const runBatch = async (label: string, fn: (t: Task) => Promise<void>) => {

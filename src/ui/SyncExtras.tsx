@@ -176,6 +176,7 @@ export function BackupFilePanel({ rt, connected, onConnected }: { rt: Runtime; c
         stats.merged ? `${stats.merged} merged` : null,
         stats.updated ? `${stats.updated} updated` : null,
         stats.removed ? `${stats.removed} removed` : null,
+        stats.kept ? `${stats.kept} newer here, so kept` : null,
         `${stats.unchanged} unchanged`,
       ].filter(Boolean);
       return `Synced "${file.name}": ${parts.join(', ')}.`;

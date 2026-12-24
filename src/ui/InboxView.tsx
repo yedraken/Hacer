@@ -4,6 +4,7 @@ import { TaskViews } from './TaskViews';
 import { useMemo, useState } from 'react';
 import { CATEGORIES, MINUTES, deferredTasks, derivePipeline, importantTasks, isDeferred, isQuickWin, isSnoozed, listText, parseQuickAdd, plannedGroups, type Task } from '../core';
 import type { Capture } from '../storage/repo';
+import { showSnackbar } from '../app/events';
 import { Cards } from './Cards';
 import { useApp } from './ctx';
 import { DoneTail } from './DoneTail';
@@ -15,6 +16,11 @@ import { MatrixView, SnoozeMenu } from './round3';
 import { TemplatesSheet } from './Templates';
 
 type Smart = 'planned' | 'important' | 'waiting' | 'someday' | 'blocked' | 'later' | 'snoozed' | 'deferred' | null;
+
+const copyList = async (text: string) => {
+  const ok = await navigator.clipboard?.writeText(text).then(() => true, () => false);
+  showSnackbar({ key: 'copy-list', message: ok ? 'Copied' : 'Couldn’t copy on this device' });
+};
 
 export function InboxView() {
   const app = useApp();
@@ -122,7 +128,7 @@ function SmartList({ kind, planned, important, waiting, someday, onClose }: { ki
       onClose={onClose}
       testId={`smart-${kind}`}
       actions={
-        <button type="button" className="min-h-12 px-2 text-[14px] text-ink" onClick={() => void navigator.clipboard?.writeText(listText(title, all))}>
+        <button type="button" className="min-h-12 px-2 text-[14px] text-ink" onClick={() => void copyList(listText(title, all))}>
           Copy
         </button>
       }

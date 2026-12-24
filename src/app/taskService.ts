@@ -61,6 +61,7 @@ import {
   suggestRec,
   templateFromTasks,
   parseTaskTemplate,
+  matchProject,
   type Goal,
   goalPath,
   isProjectFolderName,
@@ -484,7 +485,7 @@ export class TaskService {
     // Discarded while the AI was thinking: make nothing.
     if (!(await this.waiting(c.id))) return null;
     const parsed = parseQuickAdd(c.raw);
-    const project = parsed.someday ? INCUBATOR : (parsed.project ?? c.project);
+    const project = parsed.someday ? INCUBATOR : await this.resolveProject(parsed.project ?? c.project);
     const built = buildTask(parsed.title, triage, { project, taken: await this.taken(), source: c.source, nameById: this.nameById() });
     if (!built) {
       await this.db.captures.remove(c.id);
@@ -660,8 +661,16 @@ export class TaskService {
     this.onChange();
   }
 
+  /** The project a typed name means, if you have it (see matchProject). */
+  private async resolveProject(name: string): Promise<string> {
+    const clean = cleanProject(name);
+    if (clean.toLowerCase() === INBOX.toLowerCase()) return INBOX;
+    const files = await this.db.files.all();
+    return matchProject(clean, [...new Set(files.filter((f) => !f.deleted && ['project', 'legacy'].includes(areaOf(f.path))).map((f) => projectOf(f.path)))]);
+  }
+
   async createProject(name: string): Promise<string> {
-    const p = cleanProject(name);
+    const p = await this.resolveProject(name);
     if (!(await this.db.files.get(metaPath(p)))) await this.writeMeta(p, { ...DEFAULT_META });
     return p;
   }
@@ -687,9 +696,14 @@ export class TaskService {
   /** §8.2: completed project folder → /_Archive/. */
   async archiveProject(project: string): Promise<void> {
     const folder = folderFor(project);
-    for (const f of await this.db.files.all()) {
+    const files = await this.db.files.all();
+    // Archived one with this name before: a folder of its own, so the two don't mix.
+    const used = new Set(files.filter((f) => !f.deleted).map((f) => f.path.toLowerCase()));
+    let to = `/_Archive/${project}`;
+    for (let n = 2; used.has(`${to}/${PROJECT_META_FILE}`.toLowerCase()); n++) to = `/_Archive/${project} (${n})`;
+    for (const f of files) {
       if (f.deleted || !f.path.toLowerCase().startsWith(folder.toLowerCase() + '/')) continue;
-      await this.moveFile(f.path, `/_Archive/${project}${f.path.slice(folder.length)}`);
+      await this.moveFile(f.path, `${to}${f.path.slice(folder.length)}`);
     }
   }
 
@@ -713,8 +727,8 @@ export class TaskService {
     if (!/[\p{L}\p{N}\p{Extended_Pictographic}]/u.test(name)) return null;
     const files = (await this.db.files.all()).filter((f) => !f.deleted && ['project', 'legacy'].includes(areaOf(f.path)));
     // "Work/Launch" can be a project you have; a new goal called "Gym/swim" is one name, not a folder in a folder.
-    const wanted = cleanProject(name).toLowerCase();
-    const project = files.map((f) => projectOf(f.path)).find((p) => p.toLowerCase() === wanted) ?? fileStem(name, 40);
+    const have = await this.resolveProject(name);
+    const project = files.some((f) => projectOf(f.path) === have) ? have : await this.resolveProject(fileStem(name, 40));
     if (!isProjectFolderName(project.split('/')[0])) return null;
     if (files.some((f) => f.path.toLowerCase() === goalPath(project).toLowerCase())) return null;
     await this.createProject(project);
@@ -887,7 +901,7 @@ export class TaskService {
     const part = patch.due_part !== undefined ? patch.due_part : t.due_part;
     if (!opts.skipTodayCheck && !part && patch.due_date !== undefined && patch.due_date !== t.due_date) patch = { ...patch, due_date: await this.fitToday(patch.due_date, t.title, path) };
     const next: Task = { ...t, ...patch, tags: patch.tags ?? t.tags, subtasks: patch.subtasks ?? t.subtasks };
-    const project = patch.project !== undefined ? cleanProject(patch.project) : t.project;
+    const project = patch.project !== undefined ? await this.resolveProject(patch.project) : t.project;
     if (project !== t.project) {
       const taken = await this.taken();
       next.path = uniquePath(project, this.nameById() ? next.id : next.title, taken);
@@ -1474,7 +1488,7 @@ export class TaskService {
 
   /** S33: a task made from structured fields (assistant, sorted voice note). */
   async createStructured(f: TaskFields & { title: string; subtasks?: string[] }, via: string, source: Source = 'assistant'): Promise<Task | null> {
-    const project = f.pipeline_state === 'someday' ? INCUBATOR : f.pipeline_state === 'inbox' ? INBOX : (f.project ?? INBOX);
+    const project = f.pipeline_state === 'someday' ? INCUBATOR : f.pipeline_state === 'inbox' ? INBOX : f.project ? await this.resolveProject(f.project) : INBOX;
     const guess = classifyOffline(f.title, await this.learned());
     const built = buildTask(f.title, { ...guess, ...(f.estimated_minutes ? { estimated_minutes: f.estimated_minutes } : {}), ...(f.urgency_score ? { urgency_score: f.urgency_score } : {}), ...(f.energy_level ? { energy_level: f.energy_level } : {}), ...(f.category ? { category: f.category } : {}) }, { project, taken: await this.taken(), source, nameById: this.nameById() });
     if (!built) return null;
@@ -1846,7 +1860,7 @@ export class TaskService {
   /** Rename every task file to id-based (encryption on) or title-based (off) names. */
   async renameAll(byId: boolean): Promise<void> {
     const files = (await this.db.files.all()).filter((f) => !f.deleted && f.path.toLowerCase().endsWith('.md') && isTaskContent(f.content));
-    const taken = new Set(files.map((f) => f.path.toLowerCase()));
+    const taken = await this.taken(); // notes and goals too, not only tasks: a task never takes their file
     for (const f of files) {
       const t = parseTaskFile(f.path, f.content, newId);
       const stem = f.path.split('/').pop()!.replace(/\.md$/i, '');

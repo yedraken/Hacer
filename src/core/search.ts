@@ -23,13 +23,14 @@ export interface SearchIndex {
   tasks: Entry[];
   notes: { note: NoteDoc; title: string; body: string }[];
   tags: { tag: string; count: number }[];
-  projects: { name: string; low: string; count: number }[];
+  projects: { name: string; low: string; text: string; count: number }[];
 }
 
 /** Lowercase, no accents: "Café" finds "cafe". */
 export const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
 
-export function buildIndex(tasks: Task[], notes: NoteDoc[] = []): SearchIndex {
+/** `projects`: ones to find even with no tasks, with other words to find them by (a goal's log). */
+export function buildIndex(tasks: Task[], notes: NoteDoc[] = [], projects: { name: string; text?: string }[] = []): SearchIndex {
   const tagCount = new Map<string, number>();
   const projCount = new Map<string, number>();
   const entries = tasks.map((t) => {
@@ -44,11 +45,16 @@ export function buildIndex(tasks: Task[], notes: NoteDoc[] = []): SearchIndex {
       rest: fold([t.project, t.category, t.tags.map((g) => (g.startsWith('@') ? g : `#${g}`)).join(' '), t.custom_status ?? '', t.subtasks.map((s) => s.text).join(' '), t.notes].join(' \n ')),
     };
   });
+  const extra = new Map<string, string>();
+  for (const p of projects) {
+    if (!projCount.has(p.name)) projCount.set(p.name, 0);
+    if (p.text) extra.set(p.name, fold(p.text));
+  }
   return {
     tasks: entries,
     notes: notes.map((n) => ({ note: n, title: fold(n.title), body: fold(n.body) })),
     tags: [...tagCount.entries()].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag)),
-    projects: [...projCount.entries()].map(([name, count]) => ({ name, low: fold(name), count })).sort((a, b) => b.count - a.count),
+    projects: [...projCount.entries()].map(([name, count]) => ({ name, low: fold(name), text: extra.get(name) ?? '', count })).sort((a, b) => b.count - a.count),
   };
 }
 
@@ -182,7 +188,10 @@ export function quickFind(ix: SearchIndex, query: string, opts: { tag?: string |
   const tags = ix.tags
     .filter((t) => (tagQuery !== null ? fold(t.tag).startsWith(tagQuery) : tokens.length === 1 && tokens[0].length >= 2 && fold(t.tag.replace(/^@/, '')).startsWith(tokens[0])))
     .slice(0, 6);
-  const projects = tokens.length && !structured ? ix.projects.filter((p) => tokens.every((k) => p.low.includes(k))).slice(0, 5) : [];
+  const projects = tokens.length && !structured ? ix.projects
+        .filter((p) => tokens.every((k) => p.low.includes(k) || p.text.includes(k)))
+        .sort((a, b) => Number(tokens.every((k) => b.low.includes(k))) - Number(tokens.every((k) => a.low.includes(k))))
+        .slice(0, 5) : [];
 
   const hits: TaskHit[] = [];
   if (tokens.length || opts.tag || structured) {

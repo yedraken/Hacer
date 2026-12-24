@@ -1,7 +1,7 @@
 // Quick Find: start typing anywhere (desktop), or press Ctrl+K / the search button. Results update on
 // every keystroke from an in-memory index. Type # or @ for an app-wide tag filter.
 import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { type Screen, areaOf, buildIndex, fold, isNoteFile, matchSavedView, quickFind, toNote, weekLabel, type SavedView, type Task } from '../core';
+import { type Screen, areaOf, buildIndex, fold, goalSummary, goalsFromFiles, projectsOf, isNoteFile, matchSavedView, quickFind, toNote, weekLabel, type SavedView, type Task } from '../core';
 import { showSnackbar } from '../app/events';
 import { settings } from '../app/settings';
 import { tasksFromFiles } from '../app/taskService';
@@ -75,7 +75,7 @@ function Marked({ text, tokens }: { text: string; tokens: string[] }) {
 const tagText = (t: string) => (t.startsWith('@') ? t : `#${t}`);
 
 export function QuickFind({ initial = '', onClose, onTab, onSettings }: { initial?: string; onClose: () => void; onTab: (t: Tab) => void; onSettings: (group: string) => void }) {
-  const { files, tasks: openTasks, s, openTask, openProject, openNote } = useApp();
+  const { files, metas, tasks: openTasks, s, openTask, openProject, openNote } = useApp();
   const [q, setQ] = useState(initial);
   const [tag, setTag] = useState<string | null>(null);
   const [active, setActive] = useState(0);
@@ -85,17 +85,26 @@ export function QuickFind({ initial = '', onClose, onTab, onSettings }: { initia
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => pushBack(onClose), [onClose]);
   useEffect(() => {
+    // The box handles its own Escape (clear, then close). This is for when a filter or result has the focus.
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && !e.defaultPrevented && !e.isComposing && (e.preventDefault(), onClose());
+    window.addEventListener('keydown', esc);
+    return () => window.removeEventListener('keydown', esc);
+  }, [onClose]);
+  useEffect(() => {
     const el = input.current;
     el?.focus();
     el?.setSelectionRange(el.value.length, el.value.length);
   }, []);
 
   // Done tasks in the archive are searchable too.
+  const goals = useMemo(() => goalsFromFiles(files), [files]);
   const index = useMemo(() => {
     const notes = files.filter((f) => !f.deleted && isNoteFile(f.path, f.content)).map((f) => toNote(f.path, f.content));
     const tasks = tasksFromFiles(files, (p) => p.toLowerCase().endsWith('.md') && ['inbox', 'project', 'legacy', 'archive', 'incubator'].includes(areaOf(p)));
-    return buildIndex(tasks, notes);
-  }, [files]);
+    // Projects with no tasks yet, and goals by what's written in them.
+    const projects = projectsOf([], [...Object.keys(metas), ...Object.keys(goals)]).filter((p) => p !== 'Inbox');
+    return buildIndex(tasks, notes, projects.map((name) => ({ name, text: goals[name] ? [goals[name].why, ...goals[name].milestones.map((m) => m.text), ...goals[name].log.map((e) => e.note)].join(' \n ') : '' })));
+  }, [files, metas, goals]);
   const res = useMemo(() => quickFind(index, q, { tag }), [index, q, tag]);
   const tokens = useMemo(() => fold(q.replace(/(?:^|\s)[#@]\S*$/, '')).split(/\s+/).filter(Boolean), [q]);
   const places = useMemo(() => (tokens.length && !tag ? PLACES.filter((p) => tokens.every((k) => fold(`${p.label} ${p.words}`).includes(k))).slice(0, 3) : []), [tokens, tag]);
@@ -197,7 +206,7 @@ export function QuickFind({ initial = '', onClose, onTab, onSettings }: { initia
             <span className="text-[15px] text-ink">
               <Marked text={p.name} tokens={tokens} />
             </span>
-            <span className="text-[13px] text-pencil">{p.count} open</span>
+            <span className="shrink-0 text-[13px] text-pencil">{goals[p.name] ? `Goal · ${goalSummary(goals[p.name])}` : `${p.count} open`}</span>
           </span>
         ),
       })),

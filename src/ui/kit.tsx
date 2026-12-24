@@ -1,5 +1,6 @@
 // Shared building blocks: one set of sizes and colours for every screen (48px touch targets, Inter 16px body).
-import { useEffect, useRef, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { pushBack } from './backStack';
 import { ChevronLeft, ICON, X } from './icons';
 
@@ -95,6 +96,15 @@ export function Sheet({ title, onClose, onBack, children, testId, actions, wide,
       </div>
     </dialog>
   );
+}
+
+/**
+ * For things drawn over the app without a dialog of their own. An open sheet is a modal dialog: it covers
+ * them and takes their taps, so they go inside the top one.
+ */
+export function OnTop({ children }: { children: ReactNode }) {
+  const [host] = useState(() => [...document.querySelectorAll('dialog[open]')].at(-1) ?? null);
+  return host?.isConnected ? createPortal(children, host) : <>{children}</>;
 }
 
 /** Small progress ring (§8.2). */

@@ -15,7 +15,15 @@ export function crc32(data: Uint8Array): number {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-export function zip(files: { name: string; content: string }[]): Uint8Array {
+/** ZIP keeps local time to two seconds. 0 = not recorded. */
+const dosTime = (ms: number): [date: number, time: number] => {
+  const d = new Date(ms);
+  if (d.getFullYear() < 1980) return [0, 0];
+  return [((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate(), (d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)];
+};
+const fromDos = (date: number, time: number): number => (date ? new Date(1980 + (date >> 9), ((date >> 5) & 15) - 1, date & 31, time >> 11, (time >> 5) & 63, (time & 31) * 2).getTime() : 0);
+
+export function zip(files: { name: string; content: string; mtime?: number }[]): Uint8Array {
   const enc = new TextEncoder();
   const parts: Uint8Array[] = [];
   const central: Uint8Array[] = [];
@@ -24,11 +32,14 @@ export function zip(files: { name: string; content: string }[]): Uint8Array {
     const name = enc.encode(f.name.replace(/^\/+/, ''));
     const data = enc.encode(f.content);
     const crc = crc32(data);
+    const [date, time] = dosTime(f.mtime ?? 0);
     const local = new Uint8Array(30 + name.length);
     const v = new DataView(local.buffer);
     v.setUint32(0, 0x04034b50, true);
     v.setUint16(4, 20, true);
     v.setUint16(6, 0x0800, true); // UTF-8 names
+    v.setUint16(10, time, true);
+    v.setUint16(12, date, true);
     v.setUint32(14, crc, true);
     v.setUint32(18, data.length, true);
     v.setUint32(22, data.length, true);
@@ -41,6 +52,8 @@ export function zip(files: { name: string; content: string }[]): Uint8Array {
     w.setUint16(4, 20, true);
     w.setUint16(6, 20, true);
     w.setUint16(8, 0x0800, true);
+    w.setUint16(12, time, true);
+    w.setUint16(14, date, true);
     w.setUint32(16, crc, true);
     w.setUint32(20, data.length, true);
     w.setUint32(24, data.length, true);
@@ -68,7 +81,7 @@ export function zip(files: { name: string; content: string }[]): Uint8Array {
 }
 
 /** Reads a ZIP archive (stored or deflate) back into UTF-8 text files for backup restore/merge. */
-export async function unzip(bytes: Uint8Array): Promise<{ name: string; content: string }[]> {
+export async function unzip(bytes: Uint8Array): Promise<{ name: string; content: string; mtime?: number }[]> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const dec = new TextDecoder();
   // Locate End of Central Directory (signature 0x06054b50) scanning backwards from the end.
@@ -82,11 +95,12 @@ export async function unzip(bytes: Uint8Array): Promise<{ name: string; content:
   if (eocd < 0) throw new Error('Not a valid ZIP archive');
   const count = view.getUint16(eocd + 10, true);
   let pos = view.getUint32(eocd + 16, true);
-  const files: { name: string; content: string }[] = [];
+  const files: { name: string; content: string; mtime?: number }[] = [];
 
   for (let i = 0; i < count && pos + 46 <= bytes.length; i++) {
     if (view.getUint32(pos, true) !== 0x02014b50) break;
     const method = view.getUint16(pos + 10, true);
+    const mtime = fromDos(view.getUint16(pos + 14, true), view.getUint16(pos + 12, true));
     const compSize = view.getUint32(pos + 20, true);
     const nameLen = view.getUint16(pos + 28, true);
     const extraLen = view.getUint16(pos + 30, true);
@@ -112,7 +126,7 @@ export async function unzip(bytes: Uint8Array): Promise<{ name: string; content:
     } else {
       throw new Error(`Unsupported ZIP compression method (${method}) for ${name}`);
     }
-    files.push({ name: name.startsWith('/') ? name : `/${name}`, content: dec.decode(plain) });
+    files.push({ name: name.startsWith('/') ? name : `/${name}`, content: dec.decode(plain), ...(mtime ? { mtime } : {}) });
   }
   return files;
 }
