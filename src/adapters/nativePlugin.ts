@@ -54,12 +54,14 @@ export interface TriageNativePlugin {
 
   // ---- reminders (A20) and digests (A11): AlarmManager, re-registered after reboot ----
   scheduleReminders(o: { items: { id: string; path: string; title: string; body: string; at: number; nag?: boolean }[]; insistent: boolean; hideOnLockScreen: boolean }): Promise<void>;
+  /** Timers: counting down on the lock screen, then ringing, with the app closed. Replaces the whole list. */
+  scheduleTimers(o: { items: { ref: string; path: string; title: string; start: number; end: number }[]; ring: boolean; hideOnLockScreen: boolean }): Promise<void>;
   scheduleDigests(o: { digests: { id: string; name: string; time: string; days: number[]; type: string; enabled: boolean }[] }): Promise<void>;
   /** "Alarms & reminders" permission (Android 12+). */
   exactAlarmStatus(): Promise<{ granted: boolean }>;
   openExactAlarmSettings(): Promise<void>;
   /** Commands from notification buttons and the widget while the app was closed. */
-  drainCommands(): Promise<{ items: { type: 'done' | 'snooze' | 'tomorrow' | 'pushUndone' | 'skip'; path?: string; minutes?: number; at: number }[] }>;
+  drainCommands(): Promise<{ items: { type: 'done' | 'snooze' | 'tomorrow' | 'pushUndone' | 'skip' | 'timerMore' | 'timerStop'; path?: string; minutes?: number; at: number }[] }>;
 
   // ---- A16 / A22 ----
   sendEmail(o: { subject: string; body: string; attachment?: { name: string; mime: string; content: string } }): Promise<void>;

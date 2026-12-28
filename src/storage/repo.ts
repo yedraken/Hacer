@@ -22,6 +22,15 @@ export interface Capture {
   createdAt: number;
   /** The day you picked in the "when?" chips; overrides the parsed date. */
   due?: string | null;
+  /** A slot picked in the calendar. A day or time in the words wins. */
+  slot?: Slot;
+}
+
+export interface Slot {
+  date: string;
+  time: string;
+  minutes: number;
+  timer: boolean;
 }
 
 export interface FileStore {

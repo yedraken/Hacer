@@ -7,7 +7,7 @@ import { externalBusy, readBusy } from '../app/calendarSync';
 import { composeDigest } from '../app/digest';
 import { showSnackbar } from '../app/events';
 import { settings } from '../app/settings';
-import { clockOf, contextKey, contextsInUse, dayAndWhen, fitsWindow, freeWindow, isMuted, isPlaceContext, matchSavedView, planToday, routeByEnergy, thisWeekTasks, todayStr, type CalendarBusy, type SavedView, type Task, type TodayList, type TodayPart, TODAY_LIST_LABELS } from '../core';
+import { lengthOf, clockOf, contextKey, contextsInUse, dayAndWhen, fitsWindow, freeWindow, isMuted, isPlaceContext, matchSavedView, planToday, routeByEnergy, thisWeekTasks, todayStr, type CalendarBusy, type SavedView, type Task, type TodayList, type TodayPart, TODAY_LIST_LABELS } from '../core';
 import { Cards, useCards } from './Cards';
 import { EveningCard, LoadCard, PutOffCard } from './DayPlan';
 import { useApp } from './ctx';
@@ -217,7 +217,7 @@ export function TodayView() {
     .filter((t) => t.status !== 'done' && t.due_date && t.due_date > todayStr(now))
     .sort((a, b) => (a.due_date! + (clockOf(a) ?? '') < b.due_date! + (clockOf(b) ?? '') ? -1 : 1))
     .slice(0, 6);
-  const total = list.reduce((sum, t) => sum + t.estimated_minutes, 0);
+  const total = list.reduce((sum, t) => sum + lengthOf(t), 0);
 
   // Each list in the order you chose. A hidden one with tasks in it leaves a line, so nothing goes missing.
   const quiet = (id: TodayList, n: number) =>

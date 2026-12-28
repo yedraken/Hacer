@@ -3,14 +3,16 @@
 // re-registers them after a reboot. Windows: the app lives in the tray (autostart), so timers run here and
 // fire toasts with buttons through Rust. Web: only while a tab is open.
 import { platform } from '../adapters/platform';
-import { habitReminders, isDone, lockedTasks, openToday, parseHabitRef, pickResurrection, rolloverCandidates, todayStr, upcomingReminders, type ReminderItem, type Task } from '../core';
+import { habitReminders, isDone, lockedTasks, openToday, parseHabitRef, pickResurrection, rolloverCandidates, todayStr, upcomingReminders, type ReminderItem } from '../core';
 import { localDb } from '../storage/db';
 import { cardStore } from './cards';
 import { composeDigest } from './digest';
 import { readBusy, externalBusy } from './calendarSync';
 import type { Runtime } from './runtime';
 import { settings, type Digest } from './settings';
-import { habitsFromFiles, incubatorFromFiles, logsFromFiles, metasFromFiles, tasksFromFiles } from './taskService';
+import { startTimerAlarms } from './timerAlarms';
+import { timerCommand } from './timers';
+import { habitsFromFiles, incubatorFromFiles, logsFromFiles, metasFromFiles, reminderTasks, tasksFromFiles } from './taskService';
 
 const HOUR = 3_600_000;
 
@@ -31,17 +33,6 @@ async function fired(key: string): Promise<boolean> {
   set.add(key);
   await localDb.kv.set('fired', [...set].slice(-500));
   return false;
-}
-
-async function reminderTasks(): Promise<Task[]> {
-  const files = await localDb.files.all();
-  const s = settings.get().reminders;
-  if (s.scope === 'off') return [];
-  const tasks = tasksFromFiles(files);
-  if (s.scope === 'all') return tasks;
-  const logs = logsFromFiles(files);
-  const me = settings.get().deviceId;
-  return tasks.filter((t) => (logs.get(t.id) ?? []).some((e) => e.dev === me && (e.type === 'created' || (e.type === 'edited' && e.fields && 'reminder' in e.fields))));
 }
 
 export function startScheduler(rt: Runtime): void {
@@ -77,7 +68,7 @@ export function startScheduler(rt: Runtime): void {
     const snoozed = ((await localDb.kv.get<ReminderItem[]>('habitSnoozed')) ?? []).filter((r) => r.at > now.getTime());
     const { habits, logs: journals } = habitsFromFiles(files);
     const habitItems = s.reminders.scope === 'off' ? [] : [...habitReminders(habits, journals, now), ...snoozed.filter((r) => { const ref = parseHabitRef(r.path); const h = ref && habits.find((x) => x.id === ref.id); return h && !isDone(h, journals.get(ref.date)?.habits[h.id]); })];
-    const reminders = [...upcomingReminders(await reminderTasks(), now, { defaultBefore: s.reminders.defaultBefore, horizonMs: 8 * 24 * HOUR }), ...habitItems].sort((a, b) => a.at - b.at);
+    const reminders = [...upcomingReminders(reminderTasks(files, s.reminders.scope, s.deviceId), now, { defaultBefore: s.reminders.defaultBefore, horizonMs: 8 * 24 * HOUR }), ...habitItems].sort((a, b) => a.at - b.at);
 
     const nagPaths = new Set(tasks.filter((t) => t.tags.includes('nag')).map((t) => t.path));
     if (platform === 'capacitor') {
@@ -163,10 +154,23 @@ export function startScheduler(rt: Runtime): void {
     if (debounce) clearTimeout(debounce);
     debounce = setTimeout(() => void rearm(), 1500);
   };
+  startTimerAlarms(async (o) => {
+    if (platform === 'tauri') {
+      const { invoke } = await import('@tauri-apps/api/core');
+      await invoke('show_toast', { id: o.id, title: o.title, body: o.body, kind: o.kind, path: o.path, digest: '', looping: o.looping, hide: o.hide }).catch(async () => (await import('@tauri-apps/plugin-notification')).sendNotification({ title: o.title, body: o.body }));
+    } else if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+      const n = new Notification(o.title, { body: o.body, tag: o.id, requireInteraction: o.kind === 'timer' });
+      n.onclick = () => {
+        window.focus();
+        void timerCommand(rt, 'open', o.path, 0, Date.now());
+        n.close();
+      };
+      if (o.kind === 'timer' && navigator.vibrate) navigator.vibrate([400, 150, 200, 150, 400]);
+    }
+  });
   localDb.files.subscribe(schedule);
   settings.subscribe(schedule);
   window.addEventListener('hacer-rearm', schedule);
-  void rt;
   if (platform === 'web' && typeof Notification !== 'undefined' && Notification.permission === 'default') {
     // Asked on the first reminder the user sets (see TaskSheet), not on load.
   }

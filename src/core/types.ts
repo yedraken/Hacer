@@ -35,6 +35,10 @@ export interface TaskMeta {
   recurrence?: string | null;
   /** "16:45" */
   due_time?: string | null;
+  /** Exact length in minutes when it isn't one of the sizes (45); estimated_minutes is then the nearest one. */
+  duration?: number | null;
+  /** Starts by itself at its time, counts down and goes off (see core/timers.ts). */
+  timer?: boolean;
   /** Instead of due_time: morning | lunch | afternoon | end_of_work | evening | tonight | end_of_day | before_bed */
   due_part?: DayPart | null;
   /** Absolute local "2026-12-04T16:30", or an offset from the task's time: "-15m", "-1h", "0". */

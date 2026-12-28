@@ -123,6 +123,11 @@ export function HelpSection() {
             <b className="text-ink">In the evening</b> a card on Today shows what’s left, what fits before bed and what can wait. Accept it in one tap, or change it first.
           </p>
         </Fold>
+        <Fold title="Timers and planning a day">
+          <p>In Calendar → Day, tap a gap to add something. Drag a block to move it (press and hold on a phone) and drag its bottom edge to change how long it takes. Things that overlap sit side by side.</p>
+          <p>“Starts by itself” on a task counts down from its time and goes off when time’s up. “Let this day run itself” does that for every task that day. Several can run at once.</p>
+          <p>On Android the countdown is on your lock screen and rings with Hacer closed. On Windows Hacer needs to be in the tray; in a browser, a tab has to be open.</p>
+        </Fold>
         <Fold title="Building a habit">
           <p>Open Habits and start one. Tie it to something you already do (“After I brush my teeth”), and give it a small version for bad days (“one page”): doing that still counts.</p>
           <p>The bar shows how settled a habit is. It climbs each time and barely dips when you miss a day. One missed day doesn’t end a streak, two in a row do. Ill or away? Rest a day or pause it, and nothing counts against you.</p>

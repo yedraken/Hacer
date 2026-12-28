@@ -7,7 +7,7 @@ import { cardStore } from '../app/cards';
 import { showSnackbar } from '../app/events';
 import { downloadExport, eraseEverything, resetDevice, resetSettings } from '../app/reset';
 import { settings } from '../app/settings';
-import { isGoalPath,
+import { lengthOf, isGoalPath,
   timeSpent, completionTime,
   horizon,
   isSafeChip,
@@ -604,7 +604,7 @@ export function DoneToday() {
   const today = new Date().toDateString();
   const done = tasks.filter((t) => t.status === 'done' && completionTime(t, logs.get(t.id))?.toDateString() === today);
   if (!done.length) return null;
-  const mins = done.reduce((s, t) => s + (timeSpent(logs.get(t.id) ?? []) ?? t.estimated_minutes), 0);
+  const mins = done.reduce((s, t) => s + (timeSpent(logs.get(t.id) ?? []) ?? lengthOf(t)), 0);
   return (
     <div className="mt-6 flex items-center gap-3 rounded-xl bg-[color-mix(in_srgb,var(--hl)_25%,var(--card))] p-3" data-testid="done-today">
       <span className="text-[26px] font-bold text-ink">{done.length}</span>

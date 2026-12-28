@@ -2,9 +2,9 @@
 // The live preview shows what was understood, including guesses ("tomorrow (from ‘tmmr’)").
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { platform } from '../adapters/platform';
-import { PART_LABEL, dayAndWhen, describeRec, guessLabel, normalizeSpoken, parseQuickAdd, weekLabel } from '../core';
+import { PART_LABEL, at, dayAndWhen, dayLabel, hhmm, describeRec, guessLabel, normalizeSpoken, parseQuickAdd, weekLabel } from '../core';
 import { useApp } from './ctx';
-import { Mic, Plus, ICON } from './icons';
+import { Hourglass, Mic, Plus, ICON } from './icons';
 import { chip } from './kit';
 import { MicButton, formatElapsed } from './MicButton';
 import { dueLabel } from './TaskRow';
@@ -14,6 +14,8 @@ import { showSnackbar } from '../app/events';
 import { assistant, shouldSortVoice } from '../app/assistant';
 import { contextKey, contextsInUse, isLongDictation, parseCsv, matchProject, projectToken, projectsOf } from '../core';
 import { settings } from '../app/settings';
+import { askToRing } from '../app/timers';
+import type { Slot } from '../storage/repo';
 import { looksTabular, openImport } from './Spreadsheet';
 
 export function Preview({ text, pick, onPick }: { text: string; pick?: string | null; onPick?: (due: string) => void }) {
@@ -40,6 +42,7 @@ export function Preview({ text, pick, onPick }: { text: string; pick?: string | 
   if (p.recurrence) bits.push(describeRec(p.recurrence).toLowerCase());
   if (p.reminder) bits.push(p.reminder === '0' ? 'remind at the time' : `remind ${p.reminder.slice(1)} before`);
   if (p.project) bits.push(`in ${matchProject(p.project, projectsOf(tasks, Object.keys(metas)))}`);
+  if (p.timer) bits.push('starts by itself');
   if (p.someday) bits.push('someday');
   if (p.starred) bits.push('★ important');
   if (p.energy) bits.push(`${p.energy} energy`);
@@ -62,16 +65,17 @@ export function Preview({ text, pick, onPick }: { text: string; pick?: string | 
   );
 }
 
-export function CaptureSheet({ onClose, project, today, startVoice }: { onClose: () => void; project?: string; today?: boolean; startVoice?: boolean }) {
+export function CaptureSheet({ onClose, project, today, startVoice, slot: tapped }: { onClose: () => void; project?: string; today?: boolean; startVoice?: boolean; /** A gap tapped in the calendar. */ slot?: Slot }) {
   const { rt } = useApp();
   const [text, setText] = useState('');
   const [pick, setPick] = useState<string | null>(null);
+  const [slot, setSlot] = useState(tapped);
   const [lines, setLines] = useState<string[] | null>(null);
   const [bottom, setBottom] = useState(0);
   const ref = useRef<HTMLInputElement>(null);
   const voice = useVoice((t) => {
     if (shouldSortVoice(rt.service, t)) void assistant.addVoice(t);
-    else void rt.service.capture(normalizeSpoken(t), 'voice', { project, today });
+    else void rt.service.capture(normalizeSpoken(t), 'voice', { project, today, slot });
     onClose();
   });
   useEffect(() => pushBack(onClose), [onClose]);
@@ -105,7 +109,9 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
   const submit = () => {
     if (!text.trim()) return;
     const amb = parseQuickAdd(text).ambiguous;
-    void rt.service.capture(text, 'typed', { project, today, ...(amb ? { due: pick ?? amb[0].due } : {}) });
+    void rt.service.capture(text, 'typed', { project, today, slot, ...(amb && !slot ? { due: pick ?? amb[0].due } : {}) });
+    if (slot && slot.timer !== settings.get().blockTimer) void settings.update({ blockTimer: slot.timer });
+    if (slot?.timer) void askToRing();
     setText('');
     onClose();
   };
@@ -129,7 +135,7 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
             autoComplete="off"
             enterKeyHint="done"
             className="min-h-12 min-w-0 flex-1 bg-transparent text-[16px] text-ink placeholder:text-pencil focus:outline-none"
-            placeholder={voice.state === 'transcribing' ? 'Writing it down…' : voice.state === 'listening' ? voice.interim || `Listening… ${formatElapsed(voice.elapsed)}` : today ? 'Add to Today…' : 'Meeting tomorrow at 4pm #work'}
+            placeholder={voice.state === 'transcribing' ? 'Writing it down…' : voice.state === 'listening' ? voice.interim || `Listening… ${formatElapsed(voice.elapsed)}` : slot ? 'What will you do?' : today ? 'Add to Today…' : 'Meeting tomorrow at 4pm #work'}
             value={busy ? '' : text}
             onChange={(e) => (setText(e.target.value), setPick(null))}
             onPaste={(e) => {
@@ -191,6 +197,7 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
             </div>
           </div>
         )}
+        {slot && <SlotPicker slot={slot} onChange={setSlot} />}
         <Preview text={text} pick={pick} onPick={setPick} />
         {rt.service.hasAi() && (text.length > 160 || isLongDictation(text)) && (
           <button
@@ -206,7 +213,7 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
             ✨ That’s a lot. Sort it into tasks with AI
           </button>
         )}
-        <div className="mt-2 flex flex-wrap gap-1">
+        <div className={`mt-2 flex-wrap gap-1 ${slot ? 'hidden' : 'flex'}`}>
           {!today && (
             <button type="button" className={chip(false)} onClick={() => add('today')}>
               Today
@@ -240,6 +247,28 @@ export function CaptureSheet({ onClose, project, today, startVoice }: { onClose:
           )}
         </div>
       </div>
+    </div>
+  );
+}
+
+/** The slot you tapped: how long, and whether it starts by itself. */
+function SlotPicker({ slot, onChange }: { slot: Slot; onChange: (s: Slot) => void }) {
+  const lengths = [...new Set([5, 15, 30, 45, 60, 90, slot.minutes])].sort((a, b) => a - b);
+  return (
+    <div className="mt-2 flex flex-col gap-2" data-testid="slot">
+      <p className="px-1 text-[14px] font-medium text-ink">
+        {dayLabel(slot.date)} {slot.time} – {hhmm(new Date(at(slot.date, slot.time).getTime() + slot.minutes * 60_000))}
+      </p>
+      <div className="flex flex-wrap gap-1">
+        {lengths.map((m) => (
+          <button key={m} type="button" aria-pressed={slot.minutes === m} className={chip(slot.minutes === m)} onClick={() => onChange({ ...slot, minutes: m })}>
+            {m} min
+          </button>
+        ))}
+      </div>
+      <button type="button" aria-pressed={slot.timer} className={`${chip(slot.timer)} flex items-center gap-1 self-start`} onClick={() => onChange({ ...slot, timer: !slot.timer })}>
+        <Hourglass {...ICON} size={15} /> Starts by itself
+      </button>
     </div>
   );
 }

@@ -53,6 +53,7 @@ import {
   parseLog,
   parseProjectMeta,
   parseQuickAdd,
+  roundMinutes,
   parseTaskFile,
   repeatStart,
   serializeProjectMeta,
@@ -130,7 +131,7 @@ import {
   type RolloverMode,
 } from '../core';
 import { recordingStore, undoHistory } from './undoHistory';
-import type { Capture, LocalDb, LocalFile } from '../storage/repo';
+import type { Capture, LocalDb, LocalFile, Slot } from '../storage/repo';
 import { cardStore } from './cards';
 import { showSnackbar } from './events';
 import type { AppSettings } from './settings';
@@ -205,6 +206,15 @@ export function logsFromFiles(files: LocalFile[]): Map<string, HistoryEvent[]> {
   return out;
 }
 
+/** The tasks this device reminds you about (Settings → Reminders). */
+export function reminderTasks(files: LocalFile[], scope: 'all' | 'mine' | 'off', me: string): Task[] {
+  if (scope === 'off') return [];
+  const tasks = tasksFromFiles(files);
+  if (scope === 'all') return tasks;
+  const logs = logsFromFiles(files);
+  return tasks.filter((t) => (logs.get(t.id) ?? []).some((e) => e.dev === me && (e.type === 'created' || (e.type === 'edited' && e.fields && ('reminder' in e.fields || 'timer' in e.fields)))));
+}
+
 export interface CaptureResult {
   capture: Capture;
   done: Promise<Task | null>;
@@ -272,15 +282,15 @@ export class TaskService {
 
   // ---------- capture & triage ----------
 
-  async capture(raw: string, source: Source, opts: { project?: string; snackbar?: boolean; today?: boolean; due?: string | null } = {}): Promise<CaptureResult | null> {
+  async capture(raw: string, source: Source, opts: { project?: string; snackbar?: boolean; today?: boolean; due?: string | null; slot?: Slot } = {}): Promise<CaptureResult | null> {
     if (!raw.trim()) return null;
-    const c: Capture = { id: newId(), raw: raw.trim(), source, project: opts.project ?? INBOX, createdAt: Date.now(), ...(opts.due !== undefined ? { due: opts.due } : {}) };
+    const c: Capture = { id: newId(), raw: raw.trim(), source, project: opts.project ?? INBOX, createdAt: Date.now(), ...(opts.due !== undefined ? { due: opts.due } : {}), ...(opts.slot ? { slot: opts.slot } : {}) };
     const parsed = parseQuickAdd(c.raw);
     // "@garden" written as a category: it becomes a context chip on Today (once).
     const known = new Set(this.getSettings().contexts.map((x) => x.name.toLowerCase()));
     const fresh = [...new Set(parsed.contexts)].filter((n) => !known.has(n) && !CONTEXT_WORDS.includes(n));
     if (fresh.length) void import('./settings').then(({ settings }) => settings.update({ contexts: [...settings.get().contexts, ...fresh.map((n) => ({ name: n[0].toUpperCase() + n.slice(1), kind: 'list' as const, mutedProjects: [], mutedTags: [] }))] }));
-    if (!parsed.due_date && !parsed.due_week && !parsed.someday && c.due === undefined) {
+    if (!parsed.due_date && !parsed.due_week && !parsed.someday && c.due === undefined && !c.slot) {
       // A repeating task starts on its first real day ("every 3rd Tuesday" isn't today), so it shows up
       // on the right day instead of sitting undated. Today counts unless its time has already passed.
       const now = new Date();
@@ -438,6 +448,7 @@ export class TaskService {
       category: r.category,
       urgency_score: r.urgency_score,
       tags: [...new Set([...t.tags, ...r.tags])],
+      ...(t.duration ? { duration: t.duration } : {}),
       energy_level: r.energy_level ?? t.energy_level,
     }, { skipTodayCheck: true, history: { type: 'triaged', via: this.getSettings().ai.triageProvider ?? 'ai' } });
     if (r.recurrence && !t.recurrence) await this.suggestRepeat(t, r.recurrence, 'ai');
@@ -485,6 +496,10 @@ export class TaskService {
     // Discarded while the AI was thinking: make nothing.
     if (!(await this.waiting(c.id))) return null;
     const parsed = parseQuickAdd(c.raw);
+    // A slot tapped in the calendar fills in the day and time, unless the words say otherwise.
+    const slot = c.slot && !parsed.due_date && !parsed.due_week && !parsed.time && !parsed.part && !parsed.someday ? c.slot : null;
+    const exact = parsed.duration ?? (parsed.minutes ? null : (slot?.minutes ?? null));
+    if (exact) triage = { ...triage, estimated_minutes: roundMinutes(exact) };
     const project = parsed.someday ? INCUBATOR : await this.resolveProject(parsed.project ?? c.project);
     const built = buildTask(parsed.title, triage, { project, taken: await this.taken(), source: c.source, nameById: this.nameById() });
     if (!built) {
@@ -494,21 +509,22 @@ export class TaskService {
     const t = built.task;
     // A time with no date means today ("call Sam at 3pm"); a repeat with no date starts at its first day
     // unless it is a flexible weekly task (due_week without due_date).
-    let due = c.due !== undefined ? c.due : (parsed.due_date ?? (parsed.time ? todayStr() : null));
+    let due = c.due !== undefined ? c.due : slot ? slot.date : (parsed.due_date ?? (parsed.time ? todayStr() : null));
     if (!due && !parsed.due_week && parsed.recurrence) due = firstOn(parsed.recurrence, new Date());
     const event = !parsed.subjectDate && (looksLikeEvent(c.raw, { time: parsed.time, due_date: due, part: parsed.part, fromNow: parsed.fromNow }) || (offlineEvent && !!due && !!parsed.time && !((parsed.part || parsed.fromNow) && (isArranging(c.raw) || isDeadlinePart(parsed.part)))));
     // "Before bed" keeps its part of the day; "drinks with Sam tonight" needs a time for the calendar.
     const part = due && !event ? parsed.part : null;
-    t.due_date = event || part || parsed.fromNow || parsed.someday ? due : await this.fitToday(due, t.title);
+    t.due_date = slot || event || part || parsed.fromNow || parsed.someday ? due : await this.fitToday(due, t.title);
     t.start_date = parsed.someday ? null : parsed.start_date;
     t.due_week = t.due_date || parsed.someday ? null : parsed.due_week;
-    t.due_time = part ? null : parsed.time;
+    t.due_time = part ? null : (parsed.time ?? slot?.time ?? null);
+    if (exact && exact !== t.estimated_minutes) t.duration = exact;
+    if (parsed.timer || (slot && slot.timer)) t.timer = true;
     t.due_part = part;
     t.recurrence = parsed.recurrence;
     t.reminder = parsed.reminder;
     t.energy_level = triage.energy_level ?? null;
     if (parsed.starred) t.tags = [...new Set([...t.tags, IMPORTANT_TAG])];
-    if (parsed.duration && parsed.duration !== t.estimated_minutes && parsed.time) t.notes = [t.notes, `Length: ${parsed.duration} min`].filter(Boolean).join('\n\n');
     if (c.source === 'share' || c.source === 'drop') t.notes = c.raw !== parsed.title ? c.raw : t.notes;
     const top = (await this.allTasks()).filter((x) => x.project === t.project && x.rank).sort((a, b) => (a.rank! < b.rank! ? -1 : 1))[0];
     if (top) t.rank = keyAbove(top.rank);
@@ -584,7 +600,7 @@ export class TaskService {
       if (!after) await this.calendar.remove(before.calendar_event).catch(() => {});
       return;
     }
-    if (before.title !== after.title || before.due_date !== after.due_date || before.due_time !== after.due_time || before.estimated_minutes !== after.estimated_minutes)
+    if (before.title !== after.title || before.due_date !== after.due_date || before.due_time !== after.due_time || before.estimated_minutes !== after.estimated_minutes || before.duration !== after.duration)
       await this.calendar.upsert(after).catch(() => {});
   }
 
@@ -898,6 +914,11 @@ export class TaskService {
     // A time replaces a part of the day and the other way round; neither means much without a day.
     if (patch.due_part) patch = { ...patch, due_time: null };
     else if (patch.due_time || patch.due_date === null) patch = { ...patch, due_part: null };
+    // An exact length keeps its nearest size beside it; picking a size drops the exact one.
+    if (patch.duration) {
+      const size = roundMinutes(patch.duration);
+      patch = { ...patch, estimated_minutes: size, duration: patch.duration === size ? null : patch.duration };
+    } else if (patch.estimated_minutes !== undefined) patch = { ...patch, duration: null };
     const part = patch.due_part !== undefined ? patch.due_part : t.due_part;
     if (!opts.skipTodayCheck && !part && patch.due_date !== undefined && patch.due_date !== t.due_date) patch = { ...patch, due_date: await this.fitToday(patch.due_date, t.title, path) };
     const next: Task = { ...t, ...patch, tags: patch.tags ?? t.tags, subtasks: patch.subtasks ?? t.subtasks };
@@ -1508,6 +1529,8 @@ export class TaskService {
       due_week: dueWeek,
       due_time: dueTime,
       due_part: due && !dueTime ? (f.due_part ?? null) : null,
+      ...(f.duration ? { duration: f.duration } : {}),
+      ...(f.timer ? { timer: true } : {}),
       tags,
       notes: f.notes ?? '',
       subtasks: (f.subtasks ?? []).map((text) => ({ text, done: false })),
@@ -1555,6 +1578,8 @@ export class TaskService {
       if (f.due_part && !t.due_date && f.due_date === undefined && !f.due_week) patch.due_date = dayFor(f.due_part, new Date());
     }
     if (f.estimated_minutes) patch.estimated_minutes = f.estimated_minutes;
+    if (f.duration) patch.duration = f.duration;
+    if (f.timer !== undefined) patch.timer = f.timer;
     if (f.urgency_score) patch.urgency_score = f.urgency_score;
     if (f.energy_level !== undefined) patch.energy_level = f.energy_level;
     if (f.notes) patch.notes = t.notes ? `${t.notes}\n\n${f.notes}` : f.notes;

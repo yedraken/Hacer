@@ -41,6 +41,7 @@ export const TOOLS = {
 export const TASK_FIELDS = {
   parts: { label: 'Time in the day', hint: 'Before bed, after lunch…' },
   start: { label: 'Start / defer until' },
+  timer: { label: 'Timer', hint: 'Counts down and goes off' },
   reminder: { label: 'Reminder' },
   status: { label: 'Custom status' },
   links: { label: 'Links, contacts, files' },

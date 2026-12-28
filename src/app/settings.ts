@@ -138,6 +138,10 @@ export interface AppSettings {
   askTook: 'sometimes' | 'always' | 'off';
   /** Speak up about a task put off this many times (0 = never). */
   putOffAfter: 0 | 2 | 3 | 5;
+  /** A timer that goes off keeps ringing until you answer it. */
+  timerRing: boolean;
+  /** New blocks made in the calendar start their timer by themselves (remembers your last choice). */
+  blockTimer: boolean;
   /** Habit streaks let one missed day go; two in a row end them. Off = every day counts. */
   forgivingStreaks: boolean;
   /** In the evening: what's left, what fits before bed, what can wait. Takes the place of the roll-over card. */
@@ -206,6 +210,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   learnTimes: true,
   askTook: 'sometimes',
   putOffAfter: 3,
+  timerRing: false,
+  blockTimer: false,
   forgivingStreaks: true,
   eveningPlan: { on: true, time: '20:00' },
 };

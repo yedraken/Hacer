@@ -1,4 +1,5 @@
 // GTD rules (spec §8): Today + focus limit, parallel/sequential projects, and the widget snapshot.
+import { lengthOf } from './timers';
 import { isLooseToday } from './dayparts';
 import { createdAt } from './files';
 import { folderFor } from './paths';
@@ -157,7 +158,7 @@ export function widgetSnapshot(tasks: Task[], metas: Record<string, ProjectMeta>
   const today = todayTasks(open, now);
   const rest = open.filter((t) => !isOnToday(t, now)).sort(compareTasks);
   const ranked = [...today, ...rest];
-  const toItem = (t: Task) => ({ title: t.title, minutes: t.estimated_minutes, urgency: t.urgency_score, project: t.project, quick: isQuickWin(t), due: t.due_date });
+  const toItem = (t: Task) => ({ title: t.title, minutes: lengthOf(t), urgency: t.urgency_score, project: t.project, quick: isQuickWin(t), due: t.due_date });
   const counts = new Map<string, number>();
   for (const t of open) counts.set(t.project, (counts.get(t.project) ?? 0) + 1);
   return {
@@ -165,6 +166,6 @@ export function widgetSnapshot(tasks: Task[], metas: Record<string, ProjectMeta>
     focusLimit,
     top: ranked.slice(0, Math.min(3, focusLimit)).map(toItem),
     projects: [...counts.entries()].sort((a, b) => (a[0] === 'Inbox' ? -1 : b[0] === 'Inbox' ? 1 : a[0].localeCompare(b[0]))).map(([name, n]) => ({ name, open: n, flow: metas[name]?.flow ?? 'parallel' })),
-    actionable: ranked.slice(0, 12).map((t) => ({ title: t.title, minutes: t.estimated_minutes, project: t.project, quick: isQuickWin(t) })),
+    actionable: ranked.slice(0, 12).map((t) => ({ title: t.title, minutes: lengthOf(t), project: t.project, quick: isQuickWin(t) })),
   };
 }

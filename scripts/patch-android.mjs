@@ -210,6 +210,8 @@ addOnce(
     `,
 );
 
+addOnce('TimerReceiver', '</application>', `    <receiver android:name=".TimerReceiver" android:exported="false" />\n    `);
+
 const widgetReceiver = (cls, label, info) => `    <receiver android:name=".${cls}" android:exported="true" android:label="${label}">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

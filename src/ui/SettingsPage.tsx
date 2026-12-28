@@ -178,6 +178,7 @@ function RemindersSection() {
       </label>
       {platform === 'capacitor' && <Toggle on={r.insistent} onChange={(v) => set({ insistent: v })} label="Keep buzzing until I respond" />}
       {platform === 'tauri' && <Toggle on={r.loopingSound} onChange={(v) => set({ loopingSound: v })} label="Looping alarm sound" />}
+      <Toggle on={s.timerRing} onChange={(v) => void settings.update({ timerRing: v })} label="Timers ring until I answer" hint="Off: they ring once." />
       <Toggle on={r.hideOnLockScreen} onChange={(v) => set({ hideOnLockScreen: v })} label="Hide task names on the lock screen" />
       {platform === 'capacitor' && (
         <button type="button" className={`${ghost} self-start border border-rule`} onClick={async () => (await import('../adapters/nativePlugin')).TriageNative.openExactAlarmSettings()}>

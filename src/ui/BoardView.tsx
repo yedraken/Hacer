@@ -2,7 +2,7 @@
 // and the change syncs.
 import { DragDropContext, Draggable, Droppable, type DropResult } from '@hello-pangea/dnd';
 import { useMemo } from 'react';
-import { STATUSES, boardColumns, isDeepWork, isQuickWin, weekLabel, type Status, type Task } from '../core';
+import { lengthOf, STATUSES, boardColumns, isDeepWork, isQuickWin, weekLabel, type Status, type Task } from '../core';
 import type { TaskService } from '../app/taskService';
 import { dueLabel } from './TaskRow';
 
@@ -47,7 +47,7 @@ export function BoardView({ tasks, service, onOpen }: { tasks: Task[]; service: 
                       >
                         <div className="flex items-start gap-2">
                           <span className={`min-w-0 flex-1 text-[15px] leading-snug ${isDeepWork(t) ? 'text-pencil' : 'text-ink'} ${s === 'done' ? 'line-through' : ''}`}>{t.title}</span>
-                          <span className={`shrink-0 px-1.5 font-hand text-[19px] leading-tight ${isQuickWin(t) ? 'hl font-bold' : 'text-ink-soft'}`}>{t.estimated_minutes}m</span>
+                          <span className={`shrink-0 px-1.5 font-hand text-[19px] leading-tight ${isQuickWin(t) ? 'hl font-bold' : 'text-ink-soft'}`}>{lengthOf(t)}m</span>
                         </div>
                         <p className="mt-1 text-[12px] text-pencil">
                           {t.category}

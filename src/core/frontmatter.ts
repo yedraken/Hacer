@@ -145,8 +145,8 @@ const asTags = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : typ
 // ---------- files ----------
 
 const SPEC_KEYS = ['id', 'title', 'status', 'estimated_minutes', 'urgency_score', 'category', 'tags', 'due_date', 'assignee'];
-const V3_KEYS = ['start_date', 'due_week', 'energy_level', 'recurrence', 'due_time', 'due_part', 'reminder', 'rank', 'calendar_event', 'completed_at', 'pipeline_state', 'custom_status', 'snoozed_until', 'optimal_time'] as const;
-const KNOWN = new Set<string>([...SPEC_KEYS, ...V3_KEYS, 'blocked_by', 'failed_execution', 'chips']);
+const V3_KEYS = ['start_date', 'due_week', 'energy_level', 'recurrence', 'due_time', 'duration', 'due_part', 'reminder', 'rank', 'calendar_event', 'completed_at', 'pipeline_state', 'custom_status', 'snoozed_until', 'optimal_time'] as const;
+const KNOWN = new Set<string>([...SPEC_KEYS, ...V3_KEYS, 'timer', 'blocked_by', 'failed_execution', 'chips']);
 const CHIP_TYPES = ['contact', 'meeting', 'file', 'url', 'place'];
 
 const FRONT_RE = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/;
@@ -180,6 +180,10 @@ const asEnergy = (v: unknown): Energy | null => {
 const asTime = (v: unknown): string | null => {
   const m = /^(\d{1,2}):(\d{2})$/.exec(asString(v).trim());
   return m && +m[1] < 24 && +m[2] < 60 ? `${m[1].padStart(2, '0')}:${m[2]}` : null;
+};
+const asLength = (v: unknown): number | null => {
+  const n = Math.round(Number(asString(v)));
+  return n >= 1 && n <= 24 * 60 ? n : null;
 };
 const asOpt = (v: unknown): string | null => {
   const s = asString(v).trim();
@@ -221,6 +225,8 @@ export function parseTaskFile(path: string, content: string, fallbackId: () => s
     energy_level: asEnergy(yaml.energy_level),
     recurrence: asOpt(yaml.recurrence),
     due_time: asTime(yaml.due_time) ?? legacyTime,
+    duration: asLength(yaml.duration),
+    timer: asString(yaml.timer) === 'true' || undefined,
     due_part: dueDate && !asTime(yaml.due_time) && !legacyTime ? asDayPart(yaml.due_part) : null,
     reminder: asOpt(yaml.reminder),
     rank: asOpt(yaml.rank),
@@ -266,6 +272,7 @@ export function serializeTask(t: TaskMeta & { notes: string; subtasks: SubTask[]
     const v = t[k];
     if (v != null && v !== '') lines.push(`${k}: ${quote(String(v))}`);
   }
+  if (t.timer) lines.push('timer: true');
   if (t.blocked_by?.length) lines.push(`blocked_by: [${t.blocked_by.map(quote).join(', ')}]`);
   if (t.failed_execution) lines.push('failed_execution: true');
   if (t.chips?.length) lines.push(...dumpListOfMaps('chips', t.chips.map((c) => ({ type: c.type, name: c.name, uri: c.uri }))));

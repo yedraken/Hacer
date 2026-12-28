@@ -9,7 +9,7 @@ import { blockedPaths, isSnoozed, lockedTasks, overdueCount, parseHabitRef, zenS
 import { HabitRow, HabitsView } from './Habits';
 import { RolloverSheet } from './round3';
 import { localDb } from '../storage/db';
-import type { LocalFile } from '../storage/repo';
+import type { LocalFile, Slot } from '../storage/repo';
 import { initBackButton, pushBack } from './backStack';
 import { CalendarView } from './CalendarView';
 import { CaptureScreen } from './CaptureScreen';
@@ -29,6 +29,7 @@ import { DelegateDialog, ShareDialog } from './share';
 import { Snackbar } from './Snackbar';
 import { TaskSheet } from './TaskSheet';
 import { TodayView } from './TodayView';
+import { TimerStrip } from './Timers';
 import { Tour } from './Tour';
 import { AssistantPanel, VoiceNoteSheet } from './Assistant';
 import { PrivateNotesPage, QuickNote } from './PrivateNotes';
@@ -66,7 +67,7 @@ export function App() {
   const [delegating, setDelegating] = useState<{ t: Task; step?: number } | null>(null);
   const [sharing, setSharing] = useState<Task | null>(null);
   const [showSettings, setShowSettings] = useState(false);
-  const [adding, setAdding] = useState<null | { voice?: boolean }>(null);
+  const [adding, setAdding] = useState<null | { voice?: boolean; slot?: Slot }>(null);
   const [focus, setFocus] = useState(false);
   const [capture, setCapture] = useState<CaptureRequest | null>(null);
   const [zenOn, setZenOn] = useState(false);
@@ -145,7 +146,7 @@ export function App() {
         void rt.service.get(p).then((t) => t && setTask(t));
       }),
       on('start-tour', () => (setShowSettings(false), setSettingsGroup(undefined), setTour(true))), // started from Settings, which would cover it
-      on('new-task', () => setAdding({})),
+      on('new-task', (e) => setAdding({ slot: (e as CustomEvent<Slot | undefined>).detail ?? undefined })),
       on('open-assistant', () => setAssistantOpen('chat')),
       on('quick-note', () => setQuickNote({ path: null })),
       on('open-history', () => setHistoryOpen(true)),
@@ -441,7 +442,8 @@ export function App() {
                 </div>
               </header>
               <main className="mx-auto max-w-6xl px-10 pb-16 pt-6">
-                {tab === 'today' ? <TodayView /> : tab === 'inbox' ? <InboxView /> : tab === 'calendar' ? <CalendarView /> : tab === 'habits' ? <HabitsView /> : tab === 'projects' ? <ProjectsView /> : <ReviewView />}
+                <TimerStrip />
+              {tab === 'today' ? <TodayView /> : tab === 'inbox' ? <InboxView /> : tab === 'calendar' ? <CalendarView /> : tab === 'habits' ? <HabitsView /> : tab === 'projects' ? <ProjectsView /> : <ReviewView />}
               </main>
             </div>
           </div>
@@ -474,6 +476,7 @@ export function App() {
               </button>
             </header>
             <main className={`px-3 pt-3 ${tab === 'today' ? 'pb-60' : 'pb-36'}`}>
+              <TimerStrip />
               {tab === 'today' ? <TodayView /> : tab === 'inbox' ? <InboxView /> : tab === 'calendar' ? <CalendarView /> : tab === 'habits' ? <HabitsView /> : tab === 'projects' ? <ProjectsView /> : <ReviewView />}
             </main>
           </div>
@@ -529,7 +532,7 @@ export function App() {
         )}
         {adding && (
           <OnTop>
-            <CaptureSheet onClose={() => setAdding(null)} today={tab === 'today'} startVoice={adding.voice} project={project ?? undefined} />
+            <CaptureSheet onClose={() => setAdding(null)} today={tab === 'today' && !adding.slot} slot={adding.slot} startVoice={adding.voice} project={project ?? undefined} />
           </OnTop>
         )}
         {project && <ProjectPage project={project} onClose={() => setProject(null)} />}

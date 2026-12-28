@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { cardStore } from '../app/cards';
 import { archivedFromFiles } from '../app/taskService';
-import { addDays, at, completionTime, minutesLeft, nextRoomyDay, openToday, paceSamples, parseYmd, partAt, partTime, planRest, putOff, spell, timeSpent, todayStr, typicalDay, usualTime, whenLabel, ymd, type CalendarBusy, type Task } from '../core';
+import { lengthOf, addDays, at, completionTime, minutesLeft, nextRoomyDay, openToday, paceSamples, parseYmd, partAt, partTime, planRest, putOff, spell, timeSpent, todayStr, typicalDay, usualTime, whenLabel, ymd, type CalendarBusy, type Task } from '../core';
 import { localDb } from '../storage/db';
 import { useApp } from './ctx';
 import { HabitsLeft } from './Habits';
@@ -28,7 +28,7 @@ export function usePace() {
   const samples = useMemo(() => paceSamples(all, logs), [all, logs]);
   const typical = useMemo(() => typicalDay(all, logs), [all, logs]);
   const usual = useCallback((t: Task) => usualTime(t, samples), [samples]);
-  const minutesOf = useCallback((t: Task) => usualTime(t, samples)?.minutes ?? t.estimated_minutes, [samples]);
+  const minutesOf = useCallback((t: Task) => usualTime(t, samples)?.minutes ?? lengthOf(t), [samples]);
   return { typical, usual, minutesOf };
 }
 

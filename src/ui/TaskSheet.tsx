@@ -39,6 +39,7 @@ import {
 import { Checkbox } from './Checkbox';
 import { useApp } from './ctx';
 import { AlarmClock, ArrowDown, ArrowUp, CalendarPlus, ICON, Link2, Loader2, Mail, Plus, Repeat, Share2, Sparkles, Sprout, Star, Trash2, X } from './icons';
+import { TaskTimer } from './Timers';
 import { SectionTitle, Segmented, Sheet, chip, input, note } from './kit';
 import { Backlinks, useLinkables } from './NoteEditor';
 import { ChipEditor, Markdown, SnoozeMenu, StatusBadge, WaitsFor, useStatuses } from './round3';
@@ -346,6 +347,12 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
                 )}
               </div>
               {t.start_date && t.start_date > todayStr() && <p className={note}>Hidden from Today and Inbox until {t.start_date} (still visible in Planned &amp; Deferred).</p>}
+            </Field>
+          )}
+
+          {show('timer', !!t.timer) && (
+            <Field label="Timer">
+              <TaskTimer task={t} />
             </Field>
           )}
 
@@ -665,10 +672,25 @@ export function TaskSheet({ initial, onClose }: { initial: Task; onClose: () => 
               <Field label="Minutes">
                 <div className="flex flex-wrap gap-1">
                   {MINUTES.map((m) => (
-                    <button key={m} type="button" className={chip(t.estimated_minutes === m)} onClick={() => setNow({ estimated_minutes: m })}>
+                    <button key={m} type="button" className={chip(!t.duration && t.estimated_minutes === m)} onClick={() => setNow({ estimated_minutes: m, duration: null })}>
                       {s.tshirtSizes ? `${SIZE_LABEL[m]} · ${m}` : m}
                     </button>
                   ))}
+                  <input
+                    type="number"
+                    min={1}
+                    max={1440}
+                    inputMode="numeric"
+                    aria-label="Other length in minutes"
+                    placeholder="Other"
+                    className={`min-h-10 rounded-full border bg-card px-3 text-[14px] text-ink ${t.duration ? 'border-ink font-medium' : 'border-rule'}`}
+                    style={{ width: 88 }}
+                    value={t.duration ?? ''}
+                    onChange={(e) => {
+                      const n = Math.round(Number(e.target.value));
+                      if (n >= 1 && n <= 1440) setText({ duration: n });
+                    }}
+                  />
                 </div>
                 {pace && (
                   <p className={`${note} mt-1`} data-testid="usual-time">

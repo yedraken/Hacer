@@ -308,6 +308,7 @@ class BootReceiver : BroadcastReceiver() {
     override fun onReceive(c: Context, intent: Intent) {
         Alarms.armReminders(c)
         Alarms.armDigests(c)
+        Timers.arm(c)
         SyncScheduler.rearmFromPrefs(c)
     }
 }

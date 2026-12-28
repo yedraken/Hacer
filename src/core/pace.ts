@@ -1,5 +1,6 @@
 // Learning from what really happens: how long tasks take you, how much you get done in a day, what you
 // keep putting off, and what still fits before bed. All worked out on the device from the task history.
+import { lengthOf } from './timers';
 import { addDays, daysBetween, ymd } from './dates';
 import { clockOf, isDeadlinePart } from './dayparts';
 import { completionTime, timeSpent, type HistoryEvent } from './history';
@@ -97,7 +98,7 @@ export function typicalDay(tasks: Task[], logs: Logs, now = new Date()): number 
     const at = completionTime(t, events);
     const day = at && ymd(at);
     if (!day || day < from || day >= ymd(now)) continue;
-    days.set(day, (days.get(day) ?? 0) + (timeSpent(events) ?? t.estimated_minutes));
+    days.set(day, (days.get(day) ?? 0) + (timeSpent(events) ?? lengthOf(t)));
   }
   return days.size >= 5 ? Math.round(median([...days.values()])) : null;
 }

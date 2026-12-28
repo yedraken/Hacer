@@ -17,6 +17,7 @@ export * from './offline';
 export * from './recurrence';
 export * from './rank';
 export * from './planner';
+export * from './timers';
 export * from './reminders';
 export * from './notes';
 export * from './share';

@@ -1,18 +1,24 @@
 // Calendar (§4.3): Day · Week · Month · Agenda in one component. Timed tasks are blocks sized by their
-// minutes; drag a block (press and hold on touch) to move it; your real calendar's events show in grey.
+// minutes and sit side by side when they overlap. Drag a block (press and hold on touch) to move it, drag its
+// bottom edge to make it longer, tap a gap to fill it. Your real calendar's events show in grey.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { externalBusy, pullCalendarChanges, readBusy } from '../app/calendarSync';
 import { showSnackbar } from '../app/events';
-import { addDays, at, hhmm, isoWeek, weekLabel, ymd, type CalendarBusy, type Task } from '../core';
+import { timers } from '../app/timers';
+import { settings } from '../app/settings';
+import type { Slot } from '../storage/repo';
+import { addDays, at, countdown, gapAt, hhmm, isoWeek, lanes, leftOf, lengthOf, parseYmd, spell, weekLabel, ymd, type CalendarBusy, type Task } from '../core';
 import { useApp } from './ctx';
-import { CalendarDays, ChevronLeft, ChevronRight, ICON, RefreshCw } from './icons';
-import { Empty, Segmented } from './kit';
+import { CalendarDays, ChevronLeft, ChevronRight, Hourglass, ICON, RefreshCw } from './icons';
+import { chip, Empty, note, Segmented } from './kit';
+import { useTimers } from './Timers';
 import { useMediaQuery } from './hooks';
 
 type Mode = 'day' | 'week' | 'month' | 'agenda';
-const HOUR_PX = 48;
-const START_H = 6;
 const END_H = 23;
+/** Shorter blocks are drawn this tall, or you couldn't read or tap them. */
+const MIN_PX = 24;
+const minutesOf = (d: Date) => d.getHours() * 60 + d.getMinutes();
 
 const startOfWeek = (d: Date) => addDays(d, -((d.getDay() + 6) % 7));
 
@@ -133,33 +139,89 @@ export function CalendarView() {
       ) : mode === 'agenda' ? (
         <Agenda from={anchor} tasks={dated} weekly={weekly} />
       ) : (
-        <Grid days={days} tasks={dated} weekly={weekly} onSwipe={shift} />
+        <>
+          {mode === 'day' && <RunDay day={ymd(anchor)} tasks={dated} />}
+          {mode === 'day' && !dated.some((t) => t.due_date === ymd(anchor) && t.due_time) && <p className={`${note} mb-1`}>Tap a time to add something. Drag its bottom edge to change how long it takes.</p>}
+          <Grid key={mode} days={days} tasks={dated} weekly={weekly} onSwipe={shift} hourPx={mode === 'day' ? 80 : 48} grips={mode === 'day' || wide || !sevenOnPhone} />
+        </>
       )}
     </div>
   );
 }
 
-function Grid({ days, tasks, weekly, onSwipe }: { days: Date[]; tasks: Task[]; weekly: Task[]; onSwipe: (dir: number) => void }) {
+/** One switch for the whole day: every task with a time starts by itself, counts down and goes off. */
+function RunDay({ day, tasks }: { day: string; tasks: Task[] }) {
+  const { rt } = useApp();
+  const now = Date.now();
+  const list = tasks.filter((t) => t.due_date === day && t.due_time && t.status !== 'done' && at(day, t.due_time).getTime() + lengthOf(t) * 60_000 > now);
+  if (!list.length) return null;
+  const off = list.filter((t) => !t.timer);
+  const on = !off.length;
+  const flip = async () => {
+    const changed = on ? list : off;
+    await timers.auto(rt, changed, !on);
+    showSnackbar({ key: 'run-day', message: on ? 'Timers off for this day' : `${list.length === 1 ? '1 task starts' : `${list.length} tasks start`} by ${list.length === 1 ? 'itself' : 'themselves'}`, action: { label: 'Undo', run: () => void timers.auto(rt, changed, on) } });
+  };
+  return (
+    <button type="button" aria-pressed={on} data-testid="run-day" className={`${chip(on)} mb-2 flex items-center gap-1.5`} onClick={() => void flip()}>
+      <Hourglass {...ICON} size={15} /> {on ? 'This day runs itself' : 'Let this day run itself'}
+    </button>
+  );
+}
+
+interface Drag {
+  path: string;
+  kind: 'move' | 'size';
+  dy: number;
+  dcol: number;
+}
+
+function Grid({ days, tasks, weekly, onSwipe, hourPx, grips }: { days: Date[]; tasks: Task[]; weekly: Task[]; onSwipe: (dir: number) => void; hourPx: number; /** Room for the handles that change a block's length. */ grips: boolean }) {
   const { rt, openTask } = useApp();
+  const running = new Map(useTimers().filter((x) => x.phase !== 'waiting').map((x) => [x.id, x]));
   const busy = useRangeBusy(days[0], addDays(days[days.length - 1], 1));
   const ref = useRef<HTMLDivElement>(null);
-  const [drag, setDrag] = useState<{ path: string; dy: number; dcol: number } | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
+  /** The pointer moved, so letting go isn't a tap. */
+  const movedRef = useRef(false);
   const [placing, setPlacing] = useState<Task | null>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
-  const press = useRef<{ x: number; y: number; t: number; path: string | null; timer: ReturnType<typeof setTimeout> | null; armed: boolean } | null>(null);
-  const now = new Date();
+  const press = useRef<{ x: number; y: number; t: number; path: string | null; kind: Drag['kind']; timer: ReturnType<typeof setTimeout> | null; armed: boolean } | null>(null);
+  const [now, setNow] = useState(new Date());
+  useEffect(() => {
+    const t = setInterval(() => setNow(new Date()), 60_000);
+    return () => clearInterval(t);
+  }, []);
+  const keys = days.map((d) => ymd(d));
+  // From 06:00, or earlier when something is.
+  const startH = Math.min(6, ...tasks.filter((t) => t.due_time && keys.includes(t.due_date!)).map((t) => Number(t.due_time!.slice(0, 2))), ...busy.filter((b) => keys.includes(ymd(b.start))).map((b) => b.start.getHours()));
+  const px = (minutes: number) => (minutes / 60) * hourPx;
+  const snap = hourPx > 60 ? 5 : 15;
+  const snapped = (dy: number) => Math.round(((dy / hourPx) * 60) / snap) * snap;
   const visibleWeeks = useMemo(() => new Set(days.map((d) => isoWeek(d))), [days]);
   const weekFlex = useMemo(() => weekly.filter((t) => t.due_week && visibleWeeks.has(t.due_week)), [weekly, visibleWeeks]);
   useEffect(() => {
-    ref.current?.scrollTo({ top: Math.max(0, (now.getHours() - START_H - 1) * HOUR_PX) });
+    ref.current?.scrollTo({ top: Math.max(0, (now.getHours() - startH - 1) * hourPx) });
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => {
+    // On touch the page would start scrolling under a block you've picked up, and drop it.
+    const el = ref.current;
+    const hold = (e: TouchEvent) => press.current?.armed && e.preventDefault();
+    el?.addEventListener('touchmove', hold, { passive: false });
+    return () => el?.removeEventListener('touchmove', hold);
   }, []);
   const colW = () => (ref.current ? (ref.current.clientWidth - 44) / days.length : 100);
 
-  const drop = async (t: Task, dy: number, dcol: number) => {
-    const mins = Math.round((dy / HOUR_PX) * 60 / 15) * 15;
-    const start = at(t.due_date!, t.due_time ?? '09:00');
-    const next = new Date(addDays(start, dcol).getTime() + mins * 60_000);
+  const movedTo = (t: Task, d: Pick<Drag, 'dy' | 'dcol'>) => new Date(at(ymd(addDays(parseYmd(t.due_date!), d.dcol)), t.due_time ?? '09:00').getTime() + snapped(d.dy) * 60_000);
+  const sizedTo = (t: Task, dy: number) => Math.min(24 * 60 - minutesOf(at(t.due_date!, t.due_time)), Math.max(5, Math.round((lengthOf(t) + (dy / hourPx) * 60) / snap) * snap));
+  const drop = async (t: Task, d: Drag) => {
+    if (d.kind === 'size') {
+      const duration = sizedTo(t, d.dy);
+      if (duration !== lengthOf(t)) await rt.service.update(t.path, { duration }, { skipTodayCheck: true });
+      return;
+    }
+    const next = movedTo(t, d);
     await rt.service.update(t.path, { due_date: ymd(next), due_time: hhmm(next) }, { skipTodayCheck: true });
   };
 
@@ -180,9 +242,9 @@ function Grid({ days, tasks, weekly, onSwipe }: { days: Date[]; tasks: Task[]; w
   };
 
   const slotTimeFromY = (yOffset: number): string => {
-    const rawMins = Math.round(((yOffset / HOUR_PX) * 60) / 30) * 30;
-    const clamped = Math.max(0, Math.min((END_H - START_H) * 60 + 30, rawMins));
-    const h = START_H + Math.floor(clamped / 60);
+    const rawMins = Math.round(((yOffset / hourPx) * 60) / 30) * 30;
+    const clamped = Math.max(0, Math.min((END_H - startH) * 60 + 30, rawMins));
+    const h = startH + Math.floor(clamped / 60);
     const m = clamped % 60;
     return `${String(Math.min(23, h)).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
   };
@@ -220,7 +282,7 @@ function Grid({ days, tasks, weekly, onSwipe }: { days: Date[]; tasks: Task[]; w
                 className={`inline-flex min-h-9 max-w-full items-center overflow-hidden rounded-full border text-[13px] transition-colors ${active ? 'border-ink bg-ink text-paper' : 'border-rule bg-paper text-ink hover:border-ink'}`}
               >
                 <button type="button" className="max-w-44 truncate px-2.5 py-1 text-left" onClick={() => openTask(t)}>
-                  {t.title} · {t.estimated_minutes}m
+                  {t.title} · {lengthOf(t)}m
                 </button>
                 <button
                   type="button"
@@ -291,16 +353,19 @@ function Grid({ days, tasks, weekly, onSwipe }: { days: Date[]; tasks: Task[]; w
         ref={ref}
         className="relative h-[60dvh] overflow-y-auto"
         onPointerDown={(e) => {
+          movedRef.current = false;
           if (placing) return;
           const el = (e.target as HTMLElement).closest('[data-block]') as HTMLElement | null;
-          press.current = { x: e.clientX, y: e.clientY, t: Date.now(), path: el?.dataset.block ?? null, armed: false, timer: null };
+          const kind = (e.target as HTMLElement).closest('[data-grip]') ? 'size' : 'move';
+          press.current = { x: e.clientX, y: e.clientY, t: Date.now(), path: el?.dataset.block ?? null, kind, armed: false, timer: null };
           if (el) {
-            const delay = e.pointerType === 'mouse' ? 0 : 350;
+            // The handle is only for dragging, so it needs no hold.
+            const delay = e.pointerType === 'mouse' || kind === 'size' ? 0 : 350;
             press.current.timer = setTimeout(() => {
               if (press.current) {
                 press.current.armed = true;
                 if (navigator.vibrate) navigator.vibrate(10);
-                setDrag({ path: el.dataset.block!, dy: 0, dcol: 0 });
+                setDrag({ path: el.dataset.block!, kind, dy: 0, dcol: 0 });
               }
             }, delay);
           }
@@ -308,11 +373,12 @@ function Grid({ days, tasks, weekly, onSwipe }: { days: Date[]; tasks: Task[]; w
         onPointerMove={(e) => {
           const p = press.current;
           if (!p) return;
-          if (!p.armed && p.timer && (Math.abs(e.clientX - p.x) > 8 || Math.abs(e.clientY - p.y) > 8)) {
+          if (Math.abs(e.clientX - p.x) > 6 || Math.abs(e.clientY - p.y) > 6) movedRef.current = true;
+          if (!p.armed && p.kind === 'move' && p.timer && (Math.abs(e.clientX - p.x) > 8 || Math.abs(e.clientY - p.y) > 8)) {
             clearTimeout(p.timer);
             p.timer = null;
           }
-          if (p.armed) setDrag({ path: p.path!, dy: e.clientY - p.y, dcol: Math.round((e.clientX - p.x) / colW()) });
+          if (p.armed) setDrag({ path: p.path!, kind: p.kind, dy: e.clientY - p.y, dcol: p.kind === 'size' ? 0 : Math.round((e.clientX - p.x) / colW()) });
         }}
         onPointerUp={(e) => {
           const p = press.current;
@@ -320,32 +386,49 @@ function Grid({ days, tasks, weekly, onSwipe }: { days: Date[]; tasks: Task[]; w
           if (p?.timer) clearTimeout(p.timer);
           if (p?.armed && drag) {
             const t = tasks.find((x) => x.path === drag.path);
-            if (t && (Math.abs(drag.dy) > 6 || drag.dcol)) void drop(t, drag.dy, drag.dcol);
+            if (t && (Math.abs(drag.dy) > 6 || drag.dcol)) void drop(t, drag);
             setDrag(null);
             return;
           }
           if (p && !p.path && Math.abs(e.clientX - p.x) > 70 && Math.abs(e.clientY - p.y) < 40) onSwipe(e.clientX < p.x ? 1 : -1);
         }}
+        onPointerCancel={() => {
+          if (press.current?.timer) clearTimeout(press.current.timer);
+          press.current = null;
+          setDrag(null);
+        }}
         style={{ touchAction: drag ? 'none' : 'pan-y' }}
       >
-        <div className="relative" style={{ height: (END_H - START_H + 1) * HOUR_PX }}>
-          {Array.from({ length: END_H - START_H + 1 }, (_, i) => (
-            <div key={i} className="absolute inset-x-0 border-t border-rule" style={{ top: i * HOUR_PX }}>
-              <span className={`absolute ${i === 0 ? 'top-0.5' : '-top-2'} left-0 w-10 bg-paper pr-1 text-right text-[11px] tabular-nums text-pencil`}>{String(START_H + i).padStart(2, '0')}:00</span>
+        <div className="relative" style={{ height: (END_H - startH + 1) * hourPx }}>
+          {Array.from({ length: END_H - startH + 1 }, (_, i) => (
+            <div key={i} className="absolute inset-x-0 border-t border-rule" style={{ top: i * hourPx }}>
+              <span className={`absolute ${i === 0 ? 'top-0.5' : '-top-2'} left-0 w-10 bg-paper pr-1 text-right text-[11px] tabular-nums text-pencil`}>{String(startH + i).padStart(2, '0')}:00</span>
             </div>
           ))}
           <div className="absolute inset-y-0 left-11 right-0 grid" style={{ gridTemplateColumns: `repeat(${days.length}, minmax(0,1fr))` }}>
             {days.map((d) => {
               const key = ymd(d);
-              const top = (dt: Date) => ((dt.getHours() + dt.getMinutes() / 60 - START_H) * HOUR_PX);
+              const top = (minutes: number) => px(minutes - startH * 60);
+              const events = busy.filter((b) => ymd(b.start) === key).map((b) => ({ b, start: minutesOf(b.start), end: minutesOf(b.start) + (b.end.getTime() - b.start.getTime()) / 60_000 }));
+              const blocks = tasks.filter((t) => t.due_date === key && t.due_time).map((t) => ({ t, start: minutesOf(at(key, t.due_time)), end: minutesOf(at(key, t.due_time)) + lengthOf(t) }));
+              // Side by side when they'd cover each other as drawn.
+              const all = [...events, ...blocks];
+              const place = lanes(all.map((x) => ({ start: x.start, end: Math.max(x.end, x.start + (MIN_PX / hourPx) * 60) })));
+              const side = (i: number) => ({ left: `calc(${(place[i].lane / place[i].of) * 100}% + 2px)`, width: `calc(${100 / place[i].of}% - 4px)` });
               return (
                 <div
                   key={key}
                   data-testid={`calendar-col-${key}`}
                   className={`relative border-l border-rule ${dropTarget === `col:${key}` ? 'bg-hl/20' : ''} ${placing ? 'cursor-crosshair' : ''}`}
                   onClick={(e) => {
-                    if (!placing || (e.target as HTMLElement).closest('[data-block]')) return;
+                    if (movedRef.current || (e.target as HTMLElement).closest('[data-block]')) return;
                     const rect = e.currentTarget.getBoundingClientRect();
+                    if (!placing) {
+                      const gap = gapAt(all, startH * 60 + ((e.clientY - rect.top) / hourPx) * 60);
+                      const slot: Slot = { date: key, time: `${String(Math.floor(gap.start / 60)).padStart(2, '0')}:${String(gap.start % 60).padStart(2, '0')}`, minutes: gap.length, timer: settings.get().blockTimer };
+                      window.dispatchEvent(new CustomEvent('new-task', { detail: slot }));
+                      return;
+                    }
                     void scheduleAt(placing, key, slotTimeFromY(e.clientY - rect.top));
                   }}
                   onDragOver={(e) => {
@@ -363,32 +446,44 @@ function Grid({ days, tasks, weekly, onSwipe }: { days: Date[]; tasks: Task[]; w
                     void scheduleAt(t, key, slotTimeFromY(e.clientY - rect.top));
                   }}
                 >
-                  {busy
-                    .filter((b) => ymd(b.start) === key)
-                    .map((b, i) => (
-                      <div key={i} className="absolute inset-x-0.5 overflow-hidden rounded bg-pencil/20 px-1 text-[11px] text-ink-soft" style={{ top: top(b.start), height: Math.max(18, ((b.end.getTime() - b.start.getTime()) / 3_600_000) * HOUR_PX) }}>
-                        {b.title}
-                      </div>
-                    ))}
-                  {tasks
-                    .filter((t) => t.due_date === key && t.due_time)
-                    .map((t) => {
-                      const s = at(t.due_date!, t.due_time);
-                      const dragging = drag?.path === t.path;
-                      return (
+                  {events.map(({ b, start, end }, i) => (
+                    <div key={i} className="absolute overflow-hidden rounded bg-pencil/20 px-1 text-[11px] text-ink-soft" style={{ ...side(i), top: top(start), height: Math.max(18, px(end - start)) }}>
+                      {b.title}
+                    </div>
+                  ))}
+                  {blocks.map(({ t, start }, i) => {
+                    const mine = drag?.path === t.path ? drag : null;
+                    const length = mine?.kind === 'size' ? sizedTo(t, mine.dy) : lengthOf(t);
+                    const height = Math.max(MIN_PX, px(length));
+                    const r = running.get(t.id);
+                    const done = t.status === 'done';
+                    const time = mine?.kind === 'move' ? hhmm(movedTo(t, mine)) : t.due_time;
+                    return (
+                      <div key={t.path} data-block={t.path} className={`absolute ${mine ? 'z-10' : ''}`} style={{ ...side(events.length + i), top: top(start), height, transform: mine?.kind === 'move' ? `translate(${mine.dcol * colW()}px, ${mine.dy}px)` : undefined }}>
                         <button
-                          key={t.path}
                           type="button"
-                          data-block={t.path}
-                          className={`absolute inset-x-0.5 overflow-hidden rounded border-l-4 px-1 py-0.5 text-left text-[12px] ${t.estimated_minutes <= 30 ? 'truncate whitespace-nowrap leading-4' : 'leading-tight'} ${t.status === 'done' ? 'border-pencil bg-paper-2 text-pencil line-through' : 'border-ink bg-card text-ink shadow-sm'} ${dragging ? 'z-10 opacity-80 ring-2 ring-ink' : ''}`}
-                          style={{ top: top(s), height: Math.max(24, (t.estimated_minutes / 60) * HOUR_PX), transform: dragging ? `translate(calc(${drag!.dcol} * 100%), ${drag!.dy}px)` : undefined }}
-                          onClick={() => !drag && openTask(t)}
+                          className={`relative flex h-full w-full flex-col justify-start overflow-hidden rounded border-l-4 px-1 py-0.5 text-left text-[12px] ${height < 40 ? 'truncate whitespace-nowrap leading-4' : 'leading-tight'} ${done ? 'border-pencil bg-paper-2 text-pencil line-through' : `${r?.phase === 'over' ? 'border-pen-red' : 'border-ink'} bg-card text-ink shadow-sm`} ${mine ? 'opacity-80 ring-2 ring-ink' : ''}`}
+                          onClick={() => !movedRef.current && openTask(t)}
                         >
-                          <b>{t.due_time}</b> {t.title}
+                          {/* How far along it is, filling downwards. */}
+                          {r && <span aria-hidden className="absolute inset-x-0 top-0 bg-[var(--hl)] opacity-50" style={{ height: `${(1 - leftOf(r) / r.total) * 100}%` }} />}
+                          <span className={`relative max-w-full ${height < 40 ? 'truncate' : ''}`}>
+                            {/* No room for both beside another block: its place already shows the time. */}
+                            {(place[events.length + i].of === 1 || hourPx > 60 || mine) && <b>{time} </b>}
+                            {t.timer && !done && <Hourglass {...ICON} size={11} className="mr-0.5 inline align-[-1px]" aria-label="starts by itself" />}
+                            {t.title}
+                            {mine?.kind === 'size' ? <b> · {spell(length)}</b> : r ? <b className="tabular-nums"> · {r.phase === 'over' ? 'time’s up' : countdown(leftOf(r))}</b> : null}
+                          </span>
                         </button>
-                      );
-                    })}
-                  {key === ymd(now) && now.getHours() >= START_H && <div aria-hidden className="absolute inset-x-0 border-t-2 border-pen-red" style={{ top: top(now) }} />}
+                        {grips && !done && !placing && (
+                          <span data-grip title="Drag to change how long it takes" className="absolute inset-x-0 -bottom-1.5 flex h-4 cursor-ns-resize touch-none items-center justify-center">
+                            <span className="h-1 w-6 rounded-full bg-ink/40" />
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                  {key === ymd(now) && now.getHours() >= startH && <div aria-hidden className="pointer-events-none absolute inset-x-0 border-t-2 border-pen-red" style={{ top: top(minutesOf(now)) }} />}
                 </div>
               );
             })}

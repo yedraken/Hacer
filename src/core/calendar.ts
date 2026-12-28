@@ -1,4 +1,5 @@
 // Calendar support: spotting events, task times (due_time), iCalendar (.ics) output and Google Calendar links.
+import { lengthOf } from './timers';
 import { tokenize } from './normalize';
 import { rrule } from './recurrence';
 import { isDeadlinePart } from './dayparts';
@@ -50,7 +51,7 @@ export function eventSpan(t: Task): { start: Date; end: Date; allDay: boolean } 
   if (!time) return { start: new Date(y, m - 1, d), end: new Date(y, m - 1, d + 1), allDay: true };
   const [hh, mm] = time.split(':').map(Number);
   const start = new Date(y, m - 1, d, hh, mm);
-  return { start, end: new Date(start.getTime() + Math.max(15, t.estimated_minutes) * 60_000), allDay: false };
+  return { start, end: new Date(start.getTime() + Math.max(15, lengthOf(t)) * 60_000), allDay: false };
 }
 
 // ---------- iCalendar ----------
@@ -87,7 +88,7 @@ function fold(line: string): string {
 function description(t: Task): string {
   const notes = t.notes;
   const steps = t.subtasks.map((s) => `${s.done ? '☑' : '☐'} ${s.text}`).join('\n');
-  return [notes, steps, `${t.estimated_minutes} min · ${t.category} · ${t.project}`].filter(Boolean).join('\n\n');
+  return [notes, steps, `${lengthOf(t)} min · ${t.category} · ${t.project}`].filter(Boolean).join('\n\n');
 }
 
 export interface IcsOptions {

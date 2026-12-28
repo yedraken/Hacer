@@ -2,13 +2,15 @@
 // three decay cards (A15). Plus the 25-minute focus timer (§5.3) and Zen mode (A17).
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { decayLine, morningBriefing, type Briefing } from '../app/digest';
-import { decayStage, isDeepWork, isQuickWin, lastTouched, planToday, type Task } from '../core';
+import { countdown, leftOf, spentOf, lengthOf, decayStage, isDeepWork, isQuickWin, lastTouched, planToday, type Task } from '../core';
 import { useApp } from './ctx';
 import { Checkbox } from './Checkbox';
 import { Pause, Play, ICON, X } from './icons';
 import { btn, ghost, h2, note } from './kit';
 import { pushBack } from './backStack';
 import { useHabits } from './Habits';
+import { useTimers } from './Timers';
+import { timers } from '../app/timers';
 import { speak } from './round3';
 import { habitNudge } from '../app/digest';
 
@@ -31,23 +33,22 @@ function Overlay({ children, onClose, label, testId, locked }: { children: React
   );
 }
 
-/** 25 minutes on one task; time spent is logged so Review can compare estimates with reality. */
+/** 25 minutes on one task, full screen. It's an ordinary timer underneath, so it goes off with the phone locked
+ * too; time spent is logged so Review can compare estimates with reality. */
 export function FocusTimer({ task, onClose }: { task: Task; onClose: () => void }) {
   const { rt } = useApp();
-  const [left, setLeft] = useState(25 * 60);
-  const [running, setRunning] = useState(true);
-  const started = useRef(Date.now());
-  const spent = useRef(0);
+  const one = useMemo(() => [task], [task]);
+  const live = useTimers(one).find((r) => r.phase !== 'waiting');
+  const last = useRef(live);
+  if (live) last.current = live;
+  const begun = useRef(false);
   useEffect(() => {
-    if (!running) return;
-    const t = setInterval(() => setLeft((x) => Math.max(0, x - 1)), 1000);
-    return () => clearInterval(t);
-  }, [running]);
-  useEffect(() => {
-    if (left !== 0) return;
-    if (navigator.vibrate) navigator.vibrate([300, 100, 300]);
-    chime();
-  }, [left]);
+    // Already counting down (it started by itself): carry on with that one.
+    if (begun.current) return;
+    begun.current = true;
+    if (!live) void timers.start(task, 25);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     // Windows: full screen while focusing.
     let win: { setFullscreen(v: boolean): Promise<void> } | null = null;
@@ -59,15 +60,22 @@ export function FocusTimer({ task, onClose }: { task: Task; onClose: () => void 
     });
     return () => void win?.setFullscreen(false).catch(() => {});
   }, []);
+  const running = !!live && live.phase !== 'paused';
+  const left = live ? leftOf(live) : 25 * 60_000;
+  const finish = async (note?: string) => {
+    const r = last.current;
+    if (r) {
+      await rt.service.appendHistory(task.id, { t: Date.now(), type: 'focus', minutes: Math.max(1, spentOf(r)), ...(note ? { note } : {}) });
+      await timers.stop(r.key);
+    }
+  };
   const interrupt = async () => {
     const why = prompt('What pulled you away? (optional)') ?? '';
-    await rt.service.appendHistory(task.id, { t: Date.now(), type: 'focus', minutes: Math.max(1, Math.round((spent.current + (running ? (Date.now() - started.current) / 60_000 : 0)))), note: why ? `Interrupted: ${why}` : 'Interrupted' });
+    await finish(why ? `Interrupted: ${why}` : 'Interrupted');
     onClose();
   };
   const stop = async (done: boolean) => {
-    spent.current += running ? (Date.now() - started.current) / 60_000 : 0;
-    const minutes = Math.max(1, Math.round(spent.current));
-    await rt.service.appendHistory(task.id, { t: Date.now(), type: 'focus', minutes });
+    await finish();
     if (done) await rt.service.setStatus(task.path, 'done');
     onClose();
   };
@@ -76,18 +84,14 @@ export function FocusTimer({ task, onClose }: { task: Task; onClose: () => void 
       <p className={note}>Focus</p>
       <h2 className="text-[28px] font-semibold leading-tight text-ink">{task.title}</h2>
       <p className="text-center text-[64px] font-semibold tabular-nums text-ink" aria-live="off">
-        {String(Math.floor(left / 60)).padStart(2, '0')}:{String(left % 60).padStart(2, '0')}
+        {countdown(left)}
       </p>
       <div className="flex justify-center gap-2">
         <button
           type="button"
           className={ghost}
           aria-label={running ? 'Pause' : 'Resume'}
-          onClick={() => {
-            if (running) spent.current += (Date.now() - started.current) / 60_000;
-            else started.current = Date.now();
-            setRunning(!running);
-          }}
+          onClick={() => live && void (running ? timers.pause(live) : timers.resume(live))}
         >
           {running ? <Pause {...ICON} /> : <Play {...ICON} />}
         </button>
@@ -100,26 +104,6 @@ export function FocusTimer({ task, onClose }: { task: Task; onClose: () => void 
       </div>
     </Overlay>
   );
-}
-
-/** A short two-note chime (no sound file needed). */
-function chime() {
-  try {
-    const ctx = new AudioContext();
-    [660, 880].forEach((f, i) => {
-      const o = ctx.createOscillator();
-      const g = ctx.createGain();
-      o.frequency.value = f;
-      g.gain.setValueAtTime(0.0001, ctx.currentTime + i * 0.35);
-      g.gain.exponentialRampToValueAtTime(0.3, ctx.currentTime + i * 0.35 + 0.02);
-      g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + i * 0.35 + 0.6);
-      o.connect(g).connect(ctx.destination);
-      o.start(ctx.currentTime + i * 0.35);
-      o.stop(ctx.currentTime + i * 0.35 + 0.7);
-    });
-  } catch {
-    /* no audio */
-  }
 }
 
 function Markdownish({ text }: { text: string }) {
@@ -205,7 +189,7 @@ export function FocusOverlay({ onClose }: { onClose: () => void }) {
         <div className="rounded-xl border-2 border-ink bg-card p-4">
           <p className={note}>Deep Work</p>
           <p className="text-[22px] font-semibold text-ink">{deep.title}</p>
-          <p className={note}>{deep.estimated_minutes} min</p>
+          <p className={note}>{lengthOf(deep)} min</p>
           <button type="button" className={`${btn} mt-2`} onClick={() => setTimer(deep)}>
             Start
           </button>

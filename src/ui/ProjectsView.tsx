@@ -1,7 +1,7 @@
 // Projects (§8.2, A12.4, A14): each project with a progress ring; a project page with Tasks (list or board),
 // Notes, and Metrics; new projects from templates.
 import { useMemo, useState } from 'react';
-import { DEFAULT_META, goalProgress, goalSummary, goalsFromFiles, cleanProject, isNoteFile, isProjectFolderName, listMarkdown, listText, projectMetrics, projectsOf, sequenceOf, toNote, todayStr, type Task } from '../core';
+import { lengthOf, DEFAULT_META, goalProgress, goalSummary, goalsFromFiles, cleanProject, isNoteFile, isProjectFolderName, listMarkdown, listText, projectMetrics, projectsOf, sequenceOf, toNote, todayStr, type Task } from '../core';
 import { TaskViews } from './TaskViews';
 import { useApp } from './ctx';
 import { ExportCsvButton, ImportButton } from './Spreadsheet';
@@ -38,7 +38,7 @@ export function ProjectsView() {
             const open = mine.filter((t) => t.status !== 'done');
             const progress = mine.length ? (mine.length - open.length) / mine.length : 0;
             const goal = goals[p];
-            const mins = open.reduce((s, t) => s + t.estimated_minutes, 0);
+            const mins = open.reduce((s, t) => s + lengthOf(t), 0);
             return (
               <li key={p}>
                 <button type="button" className="flex min-h-16 w-full items-center gap-3 border-b border-rule text-left md:min-h-24 md:rounded-xl md:border md:bg-card md:p-4 md:shadow-sm md:hover:border-ink/40" onClick={() => app.openProject(p)} data-testid="project-row">

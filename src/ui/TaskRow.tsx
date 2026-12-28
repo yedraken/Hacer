@@ -1,10 +1,10 @@
 // One ruled line: checkbox · title + details · minutes. Swipe right = done; swipe left reveals
 // Today / Tomorrow / Someday / Delete; a long swipe left = Delegate (A16). Dragging uses the grip only (A23).
 import { useRef, useState, type HTMLAttributes } from 'react';
-import { SIZE_LABEL, agoLabel, createdAt, dayAndWhen, dayFor, describeReminder, isDeepWork, isDeferred, isEvent, isQuickWin, isStarred, optimalTime, subtaskProgress, weekLabel, type DayPart, type DecayStage, type RowBit, type Task } from '../core';
+import { lengthOf, SIZE_LABEL, agoLabel, createdAt, dayAndWhen, dayFor, describeReminder, isDeepWork, isDeferred, isEvent, isQuickWin, isStarred, optimalTime, subtaskProgress, weekLabel, type DayPart, type DecayStage, type RowBit, type Task } from '../core';
 import { ChipRow, StatusBadge } from './round3';
 import { Checkbox } from './Checkbox';
-import { AlarmClock, ArrowDown, ArrowUp, Bell, CalendarDays, ChevronDown, ChevronRight, GripVertical, ICON, Link2, Lock, Plus, Repeat, Star } from './icons';
+import { AlarmClock, ArrowDown, ArrowUp, Bell, CalendarDays, ChevronDown, ChevronRight, GripVertical, Hourglass, ICON, Link2, Lock, Plus, Repeat, Star } from './icons';
 
 const SWIPE_PX = 72;
 const LONG_SWIPE_PX = 190;
@@ -256,6 +256,7 @@ export function TaskRow(p: Props) {
               )}
               {isEvent(task) && <CalendarDays {...ICON} size={13} aria-label="Event" />}
               {task.recurrence && <Repeat {...ICON} size={13} aria-label="Repeats" />}
+              {task.timer && task.due_time && task.status !== 'done' && shows('reminder') && <Hourglass {...ICON} size={13} aria-label="Timer starts by itself" />}
               {tod && (
                 <span title={tod === 'morning' ? 'Best in the morning' : 'Fine for the afternoon'} aria-label={tod === 'morning' ? 'Best in the morning' : 'Fine for the afternoon'}>
                   {tod === 'morning' ? '☀' : '◐'}
@@ -321,7 +322,7 @@ export function TaskRow(p: Props) {
           {!suggestion && shows('minutes') && (
             <span data-testid="pill" className={`shrink-0 px-1.5 py-0.5 text-[14px] font-medium tabular-nums ${quick ? 'hl font-bold' : deep ? 'text-pencil' : 'text-ink-soft'}`}>
               {p.sizes && SIZE_LABEL[task.estimated_minutes] ? <span className="mr-1 text-[11px] text-pencil">{SIZE_LABEL[task.estimated_minutes]}</span> : null}
-              {task.estimated_minutes}m
+              {lengthOf(task)}m
             </span>
           )}
           <span className="sr-only">urgency {task.urgency_score} of 5</span>

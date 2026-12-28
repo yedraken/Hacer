@@ -173,6 +173,12 @@ fn show_toast(app: AppHandle, id: String, title: String, body: String, kind: Str
         if looping {
             t = t.sound(Some(Sound::Loop(LoopableSound::Alarm)));
         }
+    } else if kind == "timer" {
+        // A timer that's gone off stays on screen until you answer it.
+        t = t.scenario(Scenario::Reminder).add_button("Done", "done").add_button("+10 min", "timerMore").add_button("Stop", "timerStop");
+        t = t.sound(Some(if looping { Sound::Loop(LoopableSound::Alarm) } else { Sound::Single(LoopableSound::Alarm) }));
+    } else if kind == "timerStart" {
+        t = t.add_button("Open", "open").add_button("Stop", "timerStop");
     } else if digest == "evening" {
         t = t.add_button("Push undone to tomorrow", "pushUndone").add_button("Open", "open");
     } else {

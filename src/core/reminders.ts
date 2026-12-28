@@ -1,4 +1,5 @@
 // Reminders (A20). `reminder` is an absolute local time or an offset from the task's time.
+import { lengthOf } from './timers';
 import { at, ymd } from './dates';
 import { partAt, partReminderAt, whenLabel } from './dayparts';
 import type { Task } from './types';
@@ -56,7 +57,7 @@ export function upcomingReminders(tasks: Task[], now = new Date(), opts: { defau
     const ms = d.getTime();
     if (ms < now.getTime() - grace || ms > now.getTime() + horizon) continue;
     const when = whenLabel(t) ? `${t.due_date === ymd(now) ? 'Today' : t.due_date} ${whenLabel(t)}` : (t.due_date ?? '');
-    out.push({ id: t.id, path: t.path, title: t.title, at: ms, body: [when, `${t.estimated_minutes} min`, t.project].filter(Boolean).join(' · ') });
+    out.push({ id: t.id, path: t.path, title: t.title, at: ms, body: [when, `${lengthOf(t)} min`, t.project].filter(Boolean).join(' · ') });
   }
   return out.sort((a, b) => a.at - b.at);
 }

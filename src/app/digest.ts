@@ -1,7 +1,7 @@
 // Daily digests (A11). The notification text is built locally so it always arrives on time;
 // the AI briefing (Stage 3, exact prompt) is written when you open Focus Mode, then cached for the day (D12).
 import { DIGEST_PROMPT, DECAY_PROMPT, chatText } from '../ai/llm';
-import { completionTime, decayStage, isDeepWork, isQuickWin, lastTouched, planToday, todayStr, whenLabel, type CalendarBusy, type HistoryEvent, type Task } from '../core';
+import { lengthOf, completionTime, decayStage, isDeepWork, isQuickWin, lastTouched, planToday, todayStr, whenLabel, type CalendarBusy, type HistoryEvent, type Task } from '../core';
 import { localDb } from '../storage/db';
 import { settings, type Digest } from './settings';
 
@@ -53,7 +53,7 @@ export async function morningBriefing(tasks: Task[], force = false): Promise<Bri
   if (cached && !force) return cached;
   const plan = planToday({ tasks, locked: new Set(), limit: Math.max(5, settings.get().focusLimit) });
   const top = [...plan.fixed, ...plan.due, ...plan.loose, ...plan.suggested].slice(0, 5);
-  const lines = top.map((t) => `- ${t.title} · ${t.estimated_minutes} min · energy ${t.energy_level ?? 'medium'}${t.due_date ? ` · due ${t.due_date}${whenLabel(t) ? ` ${whenLabel(t)}` : ''}` : ''} · ${t.project}`).join('\n');
+  const lines = top.map((t) => `- ${t.title} · ${lengthOf(t)} min · energy ${t.energy_level ?? 'medium'}${t.due_date ? ` · due ${t.due_date}${whenLabel(t) ? ` ${whenLabel(t)}` : ''}` : ''} · ${t.project}`).join('\n');
   const ai = top.length ? await chatText(DIGEST_PROMPT, lines, settings.get().ai) : null;
   const out: Briefing = ai ? { text: ai, fromAi: true } : { text: localBriefing(top), fromAi: false };
   await localDb.kv.set(key, out);
@@ -64,7 +64,7 @@ function localBriefing(top: Task[]): string {
   if (!top.length) return 'A clear day. Capture anything that comes up, or pull something from the Inbox.';
   const quick = top.filter(isQuickWin);
   const deep = top.find(isDeepWork) ?? top.find((t) => t.estimated_minutes >= 30);
-  const light = top.reduce((s, t) => s + t.estimated_minutes, 0) <= 120;
+  const light = top.reduce((s, t) => s + lengthOf(t), 0) <= 120;
   const first = quick[0] ?? top[0];
   return [
     `${light ? 'A light day' : 'A full day'}: ${quick.length} quick win${quick.length === 1 ? '' : 's'} and ${deep ? 1 : 0} deep task. Start with ‘${first.title}’.`,

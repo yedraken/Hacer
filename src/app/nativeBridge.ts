@@ -2,11 +2,12 @@
 import { systemNotify } from '../adapters/notify';
 import { platform } from '../adapters/platform';
 import type { SpeechSession } from '../adapters/speech';
-import { habitLetter, habitLine, habitTitle, isForToday, parseHabitRef, type ReminderItem, HABITS_PATH, addDaysStr, currentWeek, isDone, journalPath, parseHabits, parseJournal, isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, thisWeekTasks, todayStr, topQuickWins, weekLabel, whenLabel, widgetSnapshot, type Task } from '../core';
+import { lengthOf, habitLetter, habitLine, habitTitle, isForToday, parseHabitRef, type ReminderItem, HABITS_PATH, addDaysStr, currentWeek, isDone, journalPath, parseHabits, parseJournal, isDeepWork, isQuickWin, isSnoozed, lockedTasks, nextOneThing, normalizeSpoken, thisWeekTasks, todayStr, topQuickWins, weekLabel, whenLabel, widgetSnapshot, type Task } from '../core';
 import { localDb } from '../storage/db';
 import type { Runtime } from './runtime';
 import { settings } from './settings';
 import { metasFromFiles, tasksFromFiles } from './taskService';
+import { timerCommand } from './timers';
 
 export type CaptureRequest = { mode: 'share'; text: string } | { mode: 'voice' } | { mode: 'text' } | { mode: 'ramble' };
 
@@ -14,7 +15,7 @@ async function captureAndConfirm(rt: Runtime, text: string, source: 'voice' | 'h
   const r = await rt.service.capture(source === 'voice' ? normalizeSpoken(text) : text, source, { snackbar: false });
   if (!r) return systemNotify("Didn't catch that");
   const t = await Promise.race([r.done, new Promise<null>((res) => setTimeout(() => res(null), 4000))]);
-  await systemNotify(t ? `Task added: ${t.title} (${t.estimated_minutes} min)` : 'Task saved · triaging…', { haptic: true });
+  await systemNotify(t ? `Task added: ${t.title} (${lengthOf(t)} min)` : 'Task saved · triaging…', { haptic: true });
 }
 
 /** Windows main window: tray, Ctrl+Shift+V hold-to-talk, tray completions, hotkey problems. */
@@ -65,7 +66,7 @@ export async function initTauriMain(rt: Runtime): Promise<void> {
   // Tray: top 3 quick wins; One Thing mini-window (A12.3), rebuilt on every change.
   localDb.files.subscribe(async (files) => {
     const tasks = tasksFromFiles(files);
-    const items = topQuickWins(tasks).map((t) => ({ path: t.path, title: t.title.slice(0, 60), minutes: t.estimated_minutes }));
+    const items = topQuickWins(tasks).map((t) => ({ path: t.path, title: t.title.slice(0, 60), minutes: lengthOf(t) }));
     void invoke('set_tray_quick_wins', { items });
     const one = await oneThing(tasks, files);
     void invoke('set_one_thing', { path: one?.path ?? '', title: one?.title ?? 'Nothing for now', detail: one ? detailOf(one) : 'Capture something with Ctrl+Shift+Space' }).catch(() => {});
@@ -121,8 +122,8 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
   };
   // Commands from notification buttons and the widget, made while the app was closed.
   const commands = async () => {
-    const { items } = await TriageNative.drainCommands().catch(() => ({ items: [] as { type: string; path?: string; minutes?: number }[] }));
-    for (const c of items) await handleCommand(rt, c.type, c.path ?? '', '', c.minutes);
+    const { items } = await TriageNative.drainCommands().catch(() => ({ items: [] as { type: string; path?: string; minutes?: number; at?: number }[] }));
+    for (const c of items) await handleCommand(rt, c.type, c.path ?? '', '', c.minutes, c.at);
   };
   await sweep();
   await commands();
@@ -153,7 +154,7 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
       const one = await oneThing(tasks, files);
       // The native side builds digests and widget "Done" from this snapshot while the app is closed.
       const curW = currentWeek();
-      const open = tasks.filter((t) => t.status !== 'done').map((t) => ({ path: t.path, title: t.title, due: t.due_date, week: t.due_week ?? null, time: t.due_time ?? null, minutes: t.estimated_minutes, urgency: t.urgency_score, quick: isQuickWin(t), deep: isDeepWork(t) }));
+      const open = tasks.filter((t) => t.status !== 'done').map((t) => ({ path: t.path, title: t.title, due: t.due_date, week: t.due_week ?? null, time: t.due_time ?? null, minutes: lengthOf(t), urgency: t.urgency_score, quick: isQuickWin(t), deep: isDeepWork(t) }));
       const ranked = one ? [one, ...snap.actionable.map((a) => tasks.find((t) => t.title === a.title)).filter((t): t is Task => !!t && t.path !== one.path)] : [];
       // Ranked open tasks with paths and dates: the widget ticks, pushes and re-sorts after midnight on its own.
       const items = [
@@ -165,7 +166,7 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
         .concat(tasks.filter((t) => t.status !== 'done' && ((!!t.due_date && t.due_date > todayStr()) || (!t.due_date && !!t.due_week && t.due_week > curW))).sort((a, b) => ((a.due_date ?? a.due_week!) < (b.due_date ?? b.due_week!) ? -1 : 1)).slice(0, 20))
         .filter((t, i, all) => all.findIndex((x) => x.path === t.path) === i)
         .slice(0, 60)
-        .map((t) => ({ path: t.path, title: t.title, minutes: t.estimated_minutes, project: t.project, quick: isQuickWin(t), due: t.due_date, week: t.due_week ?? null, time: whenLabel(t) || null }));
+        .map((t) => ({ path: t.path, title: t.title, minutes: lengthOf(t), project: t.project, quick: isQuickWin(t), due: t.due_date, week: t.due_week ?? null, time: whenLabel(t) || null }));
       // Progress widget: today's numbers, streak and habits.
       const today = todayStr();
       const doneOn = (t: Task) => (t.completed_at ? t.completed_at.slice(0, 10) : null);
@@ -181,8 +182,8 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
       const stats = {
         doneToday: doneToday.length,
         planned: doneToday.length + plannedOpen.length,
-        minutesDone: doneToday.reduce((n, t) => n + t.estimated_minutes, 0),
-        minutesLeft: plannedOpen.reduce((n, t) => n + t.estimated_minutes, 0),
+        minutesDone: doneToday.reduce((n, t) => n + lengthOf(t), 0),
+        minutesLeft: plannedOpen.reduce((n, t) => n + lengthOf(t), 0),
         streak,
         habits: habits.filter((h) => isForToday(h)).slice(0, 6).map((h) => ({ icon: h.icon || habitLetter(h), name: h.name, done: isDone(h, log?.habits[h.id]) })),
         inbox: tasks.filter((t) => t.status !== 'done' && t.project === 'Inbox' && !t.due_date && !t.due_week).length,
@@ -213,7 +214,7 @@ export async function finishAndroidCapture(): Promise<void> {
 
 export { captureAndConfirm };
 
-const detailOf = (t: Task) => [whenLabel(t), !t.due_date && t.due_week ? weekLabel(t.due_week)?.text : '', `${t.estimated_minutes} min`, t.project !== 'Inbox' ? t.project : ''].filter(Boolean).join(' · ');
+const detailOf = (t: Task) => [whenLabel(t), !t.due_date && t.due_week ? weekLabel(t.due_week)?.text : '', `${lengthOf(t)} min`, t.project !== 'Inbox' ? t.project : ''].filter(Boolean).join(' · ');
 
 async function skipOne(path: string) {
   const k = `skipOne-${todayStr()}`;
@@ -230,7 +231,8 @@ export async function oneThing(tasks: Task[], files: Awaited<ReturnType<typeof l
 }
 
 /** Notification / toast / widget buttons. */
-export async function handleCommand(rt: Runtime, type: string, path: string, digest: string, minutes?: number): Promise<void> {
+export async function handleCommand(rt: Runtime, type: string, path: string, digest: string, minutes?: number, when = Date.now()): Promise<void> {
+  if (path.startsWith('timer:')) return timerCommand(rt, type, path, minutes || 10, when);
   // A habit's reminder: "Done" ticks it for the day it was for.
   const ref = parseHabitRef(path);
   if (ref) {

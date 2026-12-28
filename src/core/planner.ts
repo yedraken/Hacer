@@ -1,5 +1,6 @@
 // Today planner (§5.1), smart lists (A19), energy routing (A13), calendar whitespace and contexts (A12.1),
 // "The One Thing" (A12.3), decay (A15), Zen mode (A17) and Incubator resurrection (A18).
+import { lengthOf } from './timers';
 import { inContext } from './contexts';
 import { addDays, at, currentWeek, daysBetween, parseYmd, ymd } from './dates';
 import { clockOf, isLooseToday, isPastDue, partAt } from './dayparts';
@@ -57,7 +58,7 @@ export function deferredTasks(tasks: Task[], now = new Date()): Task[] {
 
 /** Minutes of today between now-ish and 8 working hours, minus events. */
 export function freeMinutesToday(busy: CalendarBusy[] = [], fixed: Task[] = []): number {
-  const booked = busy.reduce((s, b) => s + Math.max(0, (b.end.getTime() - b.start.getTime()) / 60_000), 0) + fixed.reduce((s, t) => s + t.estimated_minutes, 0);
+  const booked = busy.reduce((s, b) => s + Math.max(0, (b.end.getTime() - b.start.getTime()) / 60_000), 0) + fixed.reduce((s, t) => s + lengthOf(t), 0);
   return Math.max(0, 480 - booked);
 }
 
@@ -213,7 +214,7 @@ export function freeWindow(busy: CalendarBusy[], now = new Date()): { minutes: n
 export function fitsWindow(t: Task, minutes: number | null): boolean {
   if (minutes === null || minutes > 60) return true;
   if (minutes <= 15) return t.estimated_minutes <= 5;
-  return t.estimated_minutes <= minutes;
+  return lengthOf(t) <= minutes;
 }
 
 // ---------- A12.3: The One Thing ----------
@@ -229,7 +230,7 @@ export function nextOneThing(p: OneThingInput): Task | null {
   const plan = planToday(p);
   const fixedNow = plan.fixed.find((t) => {
     const start = at(t.due_date!, t.due_time);
-    return start.getTime() - now.getTime() <= 15 * 60_000 && start.getTime() + t.estimated_minutes * 60_000 > now.getTime();
+    return start.getTime() - now.getTime() <= 15 * 60_000 && start.getTime() + lengthOf(t) * 60_000 > now.getTime();
   });
   if (fixedNow && !p.skippedOne?.has(fixedNow.path)) return fixedNow;
   const win = freeWindow(p.busy ?? [], now);

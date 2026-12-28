@@ -47,6 +47,8 @@ export interface Parsed {
   starred: boolean;
   energy: Energy | null;
   someday: boolean;
+  /** "with a timer": starts by itself at its time. */
+  timer: boolean;
   /** @lists written as categories ("@garden" at the end, or a known place): new ones get a chip. */
   contexts: string[];
   /** Words guessed fuzzily or from shorthand ("tmmr" → "tomorrow"), shown in the live preview. */
@@ -160,7 +162,7 @@ function rules(dayFirst: boolean): Rule[] {
   ];
 }
 
-function roundMinutes(n: number): Minutes {
+export function roundMinutes(n: number): Minutes {
   return MINUTES.reduce((best, m) => (Math.abs(m - n) <= Math.abs(best - n) ? m : best), MINUTES[0]);
 }
 
@@ -314,6 +316,7 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
   let starred = false;
   let energy: Energy | null = null;
   let someday = false;
+  let timer = false;
 
   // * star (A19), !low/!high energy (A13), +someday (A18)
   s = s.replace(/\s\*(?=\s)/, () => ((starred = true), ' '));
@@ -323,6 +326,9 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     return ' ';
   });
   s = s.replace(/\s\+(someday|maybe|incubator)\b/i, () => ((someday = true), ' '));
+
+  // "with a timer", but not "with a timer app"
+  s = s.replace(/\s(?:(?:and|,)\s+)?with\s+(?:a|the)\s+timer(?=\s*$|\s+(?:at|on|by|from|for\s+\d|today|tonight|tomorrow|every|[#@!+*~\d]))|\s⏱\uFE0F?(?=\s)/i, () => ((timer = true), ' '));
 
   // #tags (removed from the title)
   s = s.replace(/\s#([\p{L}\p{N}_-]+)/gu, (_, t: string) => {
@@ -709,6 +715,7 @@ export function parseQuickAdd(input: string, now: Date = new Date(), locale = 'e
     starred,
     energy,
     someday,
+    timer,
     contexts,
     guesses,
     subjectDate,

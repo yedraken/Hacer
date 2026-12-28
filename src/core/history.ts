@@ -1,5 +1,6 @@
 // Task history (§7.2, D3): one append-only /_history/<task id>.jsonl per task; merge = union of lines.
 // Also the numbers built on it: weekly review stats and project metrics (§8).
+import { lengthOf } from './timers';
 import { addDays, daysBetween, ymd } from './dates';
 import { HISTORY, type Task } from './types';
 
@@ -59,9 +60,10 @@ export function mergeLogs(a: string, b: string): string {
 
 /** Field changes between two versions of a task, for an "edited" entry. */
 export function diffTask(a: Task, b: Task): Record<string, [unknown, unknown]> {
-  const keys: (keyof Task)[] = ['title', 'estimated_minutes', 'urgency_score', 'category', 'tags', 'start_date', 'due_date', 'due_week', 'due_time', 'due_part', 'energy_level', 'recurrence', 'reminder', 'assignee', 'notes'];
+  const keys: (keyof Task)[] = ['title', 'estimated_minutes', 'urgency_score', 'category', 'tags', 'start_date', 'due_date', 'due_week', 'due_time', 'due_part', 'duration', 'timer', 'energy_level', 'recurrence', 'reminder', 'assignee', 'notes'];
   const out: Record<string, [unknown, unknown]> = {};
-  for (const k of keys) if (JSON.stringify(a[k] ?? null) !== JSON.stringify(b[k] ?? null)) out[k] = [a[k] ?? null, b[k] ?? null];
+  const val = (t: Task, k: keyof Task) => (k === 'timer' ? !!t.timer : (t[k] ?? null));
+  for (const k of keys) if (JSON.stringify(val(a, k)) !== JSON.stringify(val(b, k))) out[k] = [val(a, k), val(b, k)];
   if (JSON.stringify(a.subtasks) !== JSON.stringify(b.subtasks)) out.steps = [a.subtasks.length, b.subtasks.length];
   return out;
 }
@@ -73,7 +75,7 @@ export function describeEvent(e: HistoryEvent): string {
     case 'triaged':
       return `Sorted by ${e.via ?? 'rules'}`;
     case 'edited':
-      return `Changed ${Object.keys(e.fields ?? {}).map((k) => (k === 'due_part' ? 'part of the day' : k.replace(/_/g, ' '))).join(', ') || 'details'}`;
+      return `Changed ${Object.keys(e.fields ?? {}).map((k) => (k === 'due_part' ? 'part of the day' : k === 'duration' ? 'length' : k.replace(/_/g, ' '))).join(', ') || 'details'}`;
     case 'status':
       return `Status ${e.from ?? '?'} → ${e.to ?? '?'}`;
     case 'today':
@@ -232,7 +234,7 @@ export function projectMetrics(project: string, tasks: Task[], logs: Map<string,
     done: done.length,
     open: open.length,
     progress: mine.length ? done.length / mine.length : 0,
-    remainingMinutes: open.reduce((s, t) => s + t.estimated_minutes, 0),
+    remainingMinutes: open.reduce((s, t) => s + lengthOf(t), 0),
     pacePerWeek: Math.round(pace * 10) / 10,
     forecast,
     burndown,

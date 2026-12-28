@@ -22,6 +22,7 @@ class WidgetProbeActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (timers(intent.getIntExtra("set", 1))) return finish()
         val today = Alarms.today()
         WidgetData.save(
             this,
@@ -80,8 +81,23 @@ class WidgetProbeActivity : Activity() {
         }
     }
 
+    /** Timers: 3 = one running (ends in 30 s) and one that starts itself in 20 s for 40 s; 4 = "+10 min" on the first. */
+    private fun timers(set: Int): Boolean {
+        val now = System.currentTimeMillis()
+        if (set == 3) Timers.save(
+            this,
+            org.json.JSONArray(
+                """[{"ref":"timer:roast@1","path":"/Inbox/Roast.md","title":"Probe roast","start":${now - 1000},"end":${now + 30_000}},
+                   {"ref":"timer:rice@2","path":"/Inbox/Rice.md","title":"Probe rice","start":${now + 20_000},"end":${now + 60_000}}]""",
+            ),
+            false, false,
+        )
+        if (set == 4) Timers.handle(this, "more", "timer:roast@1")
+        return set == 3 || set == 4
+    }
+
     override fun onDestroy() {
-        host.stopListening()
+        if (::host.isInitialized) host.stopListening()
         super.onDestroy()
     }
 }

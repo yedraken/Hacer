@@ -532,6 +532,14 @@ class TriageNativePlugin : Plugin() {
     private fun notifPermsResolve(call: PluginCall) = call.resolve()
 
     @PluginMethod
+    fun scheduleTimers(call: PluginCall) {
+        val items = org.json.JSONArray((call.getArray("items") ?: JSArray()).toString())
+        Timers.save(context, items, call.getBoolean("ring", false) == true, call.getBoolean("hideOnLockScreen", false) == true)
+        if (Build.VERSION.SDK_INT >= 33 && getPermissionState("notifications") != PermissionState.GRANTED && items.length() > 0) requestPermissionForAlias("notifications", call, "notifPermsResolve")
+        else call.resolve()
+    }
+
+    @PluginMethod
     fun scheduleDigests(call: PluginCall) {
         Alarms.saveDigests(context, org.json.JSONArray((call.getArray("digests") ?: JSArray()).toString()))
         call.resolve()
@@ -597,6 +605,7 @@ class TriageNativePlugin : Plugin() {
     fun resetNative(call: PluginCall) {
         Alarms.saveReminders(context, org.json.JSONArray(), false, false)
         Alarms.saveDigests(context, org.json.JSONArray())
+        Timers.save(context, org.json.JSONArray(), false, false)
         (context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager).cancelAll()
         runCatching { com.google.android.gms.location.LocationServices.getGeofencingClient(context).removeGeofences(geofencePending()) }
         for (name in listOf("hacer_alarms", "hacer_commands", "hacer_onething", "smarttriage_widget", "smarttriage_captures", "smarttriage_wake")) {
