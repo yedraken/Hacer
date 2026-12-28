@@ -46,7 +46,7 @@ for want in "+ Task" "Tasks" "2 of 5" "Ramble"; do echo "$UI3" | grep -qF "$want
 
 # Timers with the app gone: one counting down, one that starts by itself, then both go off.
 adb shell appops set app.hacer SCHEDULE_EXACT_ALARM allow
-adb shell am start -W -n app.hacer/.WidgetProbeActivity --ei set 3
+adb shell am start -S -W --activity-clear-task -n app.hacer/.WidgetProbeActivity --ei set 3
 adb shell input keyevent KEYCODE_HOME; sleep 2; adb shell am kill app.hacer
 notes() { adb shell dumpsys notification --noredact | grep -E "android.title=|android.text=" | tr -d '\r'; }
 expect() { echo "$1" | grep -A3 "($2)" | grep -q "$3" && echo "TIMER_OK: $4" || { echo "TIMER_FAILED: $4"; FAIL=1; }; }
@@ -57,8 +57,9 @@ sleep 18; N=$(notes); expect "$N" "Probe rice" "Until" "the second one started b
 sleep 20; N=$(notes); expect "$N" "Probe roast" "s up" "the first one went off"
 sleep 25; N=$(notes); echo "===== timers: end ====="; echo "$N"
 expect "$N" "Probe rice" "s up" "the second one went off"
-adb shell am start -W -n app.hacer/.WidgetProbeActivity --ei set 4; sleep 3; N=$(notes)
+adb shell am start -W --activity-clear-task -n app.hacer/.WidgetProbeActivity --ei set 4; sleep 3; N=$(notes)
 expect "$N" "Probe roast" "Until" "+10 min starts it again"
+adb shell dumpsys alarm | grep -c "app.hacer.TIMER" | sed "s/^/timer alarms listed: /"
 adb shell run-as app.hacer cat shared_prefs/hacer_commands.xml | grep -q timerMore && echo "TIMER_OK: queued for the app" || { echo "TIMER_FAILED: not queued for the app"; FAIL=1; }
 
 echo "===== logcat ====="
