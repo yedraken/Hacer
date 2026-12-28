@@ -11,6 +11,8 @@ export interface LocalFile {
   mtime: number; // last local change, epoch ms
   /** The content as last synced (both sides agreed), for field-by-field merges. */
   base?: string;
+  /** When this device and the cloud last had the same version (`base`), epoch ms. Orders versions between devices. */
+  syncedAt?: number;
 }
 
 /** Text captured before triage. Spec §3: no file exists until triage finishes. */
@@ -45,6 +47,11 @@ export interface FileStore {
    * an edit made meanwhile is never overwritten.
    */
   modify(path: string, change: (now: LocalFile | undefined) => LocalFile | null | undefined): Promise<void>;
+  /**
+   * Look at every file and save changes to any number of them in one transaction: all of them happen or
+   * none do, with nothing able to write in between.
+   */
+  modifyAll(change: (now: LocalFile[]) => { put: LocalFile[]; forget?: string[] }): Promise<void>;
   subscribe(cb: (files: LocalFile[]) => void): () => void;
 }
 

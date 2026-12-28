@@ -1,9 +1,6 @@
 // Client-side image compression and lazy attachment stub helpers.
 
-export const LAZY_STUB_PREFIX = '__hacer_lazy__:';
-
-export const isLazyStub = (content: string | null | undefined): boolean =>
-  typeof content === 'string' && content.startsWith(LAZY_STUB_PREFIX);
+export { LAZY_STUB_PREFIX, isLazyStub } from '../core';
 
 export const isAttachmentPath = (path: string): boolean => {
   const l = path.toLowerCase();

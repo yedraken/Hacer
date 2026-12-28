@@ -6,10 +6,9 @@ import { TaskService } from '../src/app/taskService';
 import type { Capture, LocalDb, LocalFile } from '../src/storage/repo';
 import { ConflictError, NotFoundError, type ListResult, type StorageAdapter } from '../src/storage/storageAdapter';
 import { Mirror } from '../src/sync/mirror';
-import { addEntry, addMilestone, buildBackup, buildIndex, goalsFromFiles, matchProject, merge3, newGoal, projectToken, projectsOf, quickFind, serializeBackup, unzip, zip } from '../src/core';
+import { addEntry, addMilestone, buildBackup, buildIndex, goalsFromFiles, matchProject, merge3, newGoal, projectToken, projectsOf, quickFind, serializeBackup, unzip, zip, type BackupInput } from '../src/core';
 import { undoHistory } from '../src/app/undoHistory';
-import { syncUploadedBackup } from '../src/storage/fileSync';
-import type { FileStore } from '../src/storage/repo';
+import { applyRestore, previewRestore } from '../src/storage/restore';
 
 function makeCloud(): StorageAdapter {
   const files = new Map<string, { path: string; content: string; rev: string }>(); const log: string[] = []; let n = 0;
@@ -30,20 +29,21 @@ function app(cloud: StorageAdapter) {
   const files = new Map<string, LocalFile>(); const caps = new Map<string, Capture>(); const kv = new Map<string, unknown>();
   const db = {
     files: { all: async () => [...files.values()], get: async (p: string) => files.get(p), put: async (f: LocalFile) => void files.set(f.path, f), bulkPut: async (fs: LocalFile[]) => fs.forEach((f) => files.set(f.path, f)), remove: async (p: string) => void files.delete(p), subscribe: () => () => {},
+      modifyAll: async (change: (now: LocalFile[]) => { put: LocalFile[]; forget?: string[] }) => { const r = change([...files.values()]); r.forget?.forEach((p) => files.delete(p)); r.put.forEach((f) => files.set(f.path, f)); },
       modify: async (p: string, fn: (f?: LocalFile) => LocalFile | null | undefined) => { const r = fn(files.get(p)); if (r === null) files.delete(p); else if (r) files.set(p, r); } },
     captures: { all: async () => [...caps.values()], put: async (c: Capture) => void caps.set(c.id, c), remove: async (id: string) => void caps.delete(id), subscribe: () => () => {} },
     kv: { get: async <T,>(k: string) => kv.get(k) as T, set: async (k: string, v: unknown) => void kv.set(k, v), del: async (k: string) => void kv.delete(k) },
     destroy: async () => {},
   } as LocalDb;
   const svc = new TaskService(db, () => ({ ...DEFAULT_SETTINGS, sorting: 'offline-only', calendarMode: 'off', quickDo: false, focusLimit: 10 }), () => {}, true, () => false);
-  return { svc, files, mirror: new Mirror({ adapter: cloud, files: db.files, kv: db.kv, useLongpoll: false, onDrop: async () => {} }) };
+  return { svc, files, store: db.files, mirror: new Mirror({ adapter: cloud, files: db.files, kv: db.kv, useLongpoll: false, onDrop: async () => {} }) };
 }
 
 const T = new Date(2026, 11, 24, 21, 33, 5);
 type App = ReturnType<typeof app>;
 const goals = (a: App) => goalsFromFiles([...a.files.values()]);
 const live = (a: App) => [...a.files.values()].filter((f) => !f.deleted).map((f) => f.path).sort();
-const store = (a: App) => ({ all: async () => [...a.files.values()], put: async (f: LocalFile) => void a.files.set(f.path, f) }) as unknown as FileStore;
+const merge = async (a: App, backup: BackupInput) => (await applyRestore((await previewRestore(backup, a.store, 'merge')).items, a.store, 'merge')).stats;
 const capture = async (a: App, text: string) => (await (await a.svc.capture(text, 'typed', { snackbar: false }))!.done)!;
 
 describe('a backup merged into newer data', () => {
@@ -66,7 +66,7 @@ describe('a backup merged into newer data', () => {
       await a.mirror.sync();
       const before = new Map([...a.files].map(([k, f]) => [k, f.content]));
       a.files.delete(gone.path);
-      const stats = await syncUploadedBackup(backup, store(a), 'merge');
+      const stats = await merge(a, backup);
       expect(stats.kept).toBeGreaterThanOrEqual(3);
       for (const p of ['/Projects/Guitar/_goal.md', t.path, '/Templates/Workflows/Packing.md']) expect(a.files.get(p)!.content, p).toBe(before.get(p));
     });
@@ -80,7 +80,7 @@ describe('a backup merged into newer data', () => {
     await b.svc.changeGoal('Guitar', (g) => addEntry(g, { note: 'on the phone' }));
     await b.svc.createProject('New one');
     const later = [...b.files.values()].map((f) => ({ ...f, mtime: Date.now() + 5000 }));
-    await syncUploadedBackup({ name: 'x.hacer.json', text: serializeBackup(buildBackup(later)) }, store(a), 'merge');
+    await merge(a, { name: 'x.hacer.json', text: serializeBackup(buildBackup(later)) });
     expect(goals(a).Guitar.log.map((e) => e.note)).toEqual(['on the phone']);
     expect(live(a)).toContain('/Projects/New one/_project.yaml');
   });

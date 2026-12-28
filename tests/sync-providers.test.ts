@@ -3,7 +3,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildBackup, parseBackup, parseTaskFile, serializeBackup, serializeTask, unzip, zip } from '../src/core';
 import { DropboxAdapter, DROPBOX_REQUIRED_SCOPES, authorizeUrl, exchangeCode, missingDropboxScopes } from '../src/storage/dropbox';
-import { SingleFileSyncAdapter, syncUploadedBackup, type SingleFileTransport } from '../src/storage/fileSync';
+import { SingleFileSyncAdapter, type SingleFileTransport } from '../src/storage/fileSync';
+import { applyRestore, previewRestore } from '../src/storage/restore';
 import { GitHubAdapter, checkGithub, parseRepoName, setGithubRepo, setGithubToken } from '../src/storage/github';
 import { GoogleDriveAdapter } from '../src/storage/googleDrive';
 import type { FileStore, KeyValue, LocalFile } from '../src/storage/repo';
@@ -35,6 +36,7 @@ function makeDevice() {
     put: async (f) => void files.set(f.path, f),
     bulkPut: async (fs) => fs.forEach((f) => files.set(f.path, f)),
     remove: async (p) => void files.delete(p),
+    modifyAll: async (change) => { const r = change([...files.values()]); r.forget?.forEach((p) => files.delete(p)); r.put.forEach((f) => files.set(f.path, f)); },
     modify: async (p, change) => { const r = change(files.get(p)); if (r === null) files.delete(p); else if (r) files.set(p, r); },
     subscribe: () => () => {},
   };
@@ -341,11 +343,11 @@ describe('Backup file format, unzip, and active file sync', () => {
     }
   });
 
-  it('syncUploadedBackup smart-merges .hacer.json and .zip files without losing local edits', async () => {
+  it('a backup smart-merges .hacer.json and .zip files without losing local edits', async () => {
     const dev = makeDevice();
     const base = mkTask('Dentist');
     const localEdited = base.replace('urgency_score: 1', 'urgency_score: 4');
-    const remoteEdited = base.replace(/estimated_minutes: \d+/, 'estimated_minutes: 30');
+    const remoteEdited = base.replace(/estimated_minutes: \d+/, 'estimated_minutes: 60');
     await dev.store.put({ path: '/Inbox/Dentist.md', content: localEdited, rev: null, dirty: false, deleted: false, mtime: Date.now(), base });
 
     const backupJson = serializeBackup(
@@ -354,19 +356,21 @@ describe('Backup file format, unzip, and active file sync', () => {
         { path: '/Inbox/New from phone.md', content: mkTask('New from phone') },
       ]),
     );
-    const stats = await syncUploadedBackup({ name: 'phone.hacer.json', text: backupJson }, dev.store, 'merge');
+    const { items } = await previewRestore({ name: 'phone.hacer.json', text: backupJson }, dev.store, 'merge');
+    const { stats } = await applyRestore(items, dev.store, 'merge');
     expect(stats.added).toBe(1);
     expect(stats.merged).toBe(1);
     expect(dev.files.get('/Inbox/New from phone.md')?.content).toContain('New from phone');
     expect(dev.files.get('/Inbox/Dentist.md')?.content).toContain('urgency_score: 4');
-    expect(dev.files.get('/Inbox/Dentist.md')?.content).toContain('estimated_minutes: 30');
+    expect(dev.files.get('/Inbox/Dentist.md')?.content).toContain('estimated_minutes: 60');
 
     // Also test uploading a .zip in replace mode
     const z = zip([{ name: '/Inbox/Only this.md', content: mkTask('Only this') }]);
-    const zStats = await syncUploadedBackup({ name: 'archive.zip', bytes: z }, dev.store, 'replace');
+    const preview = await previewRestore({ name: 'archive.zip', bytes: z }, dev.store, 'replace');
+    const { stats: zStats } = await applyRestore(preview.items, dev.store, 'replace', preview.plan);
     expect(zStats.added).toBe(1);
     expect(zStats.removed).toBe(2);
-    expect(dev.files.get('/Inbox/Dentist.md')?.deleted).toBe(true);
+    expect(dev.files.has('/Inbox/Dentist.md')).toBe(false); // never synced, so nothing to tell the cloud
     expect(dev.files.get('/Inbox/Only this.md')?.deleted).toBe(false);
   });
 });

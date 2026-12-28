@@ -1,7 +1,7 @@
 // Running timers on this device: what you started, paused or added time to (see core/timers.ts). The ringing
 // itself is in scheduler.ts; on Android it's native, so it works with the app closed.
 import { platform } from '../adapters/platform';
-import { addTime, at, lengthOf, NO_TIMERS, parseTimerRef, pauseTimer, resumeTimer, spentOf, startTimer, stopTimer, timersOf, type Task, type Timer, type TimerState } from '../core';
+import { addTime, at, lengthOf, NO_TIMERS, parseTimerRef, pauseTimer, resumeTimer, spentOf, startTimer, stopTimer, timersOf, type Run, type Task, type Timer, type TimerState } from '../core';
 import { localDb } from '../storage/db';
 import type { Runtime } from './runtime';
 import { tasksFromFiles } from './taskService';
@@ -39,6 +39,9 @@ export const timers = {
   more: (r: Timer, minutes: number, now = Date.now()) => change((s) => addTime(s, r, minutes, now)),
   stop: (key: string) => change((s) => stopTimer(s, key)),
 
+  /** Put one timer back as it was (assistant Undo): null = it wasn't one you'd touched. */
+  putBack: (key: string, run: Run | null, stopped: boolean) => change((s) => ({ runs: [...s.runs.filter((r) => r.key !== key), ...(run ? [run] : [])], stopped: [...s.stopped.filter((k) => k !== key), ...(stopped ? [key] : [])] })),
+
   /** Tick the task off, keeping how long it really took (unless you answered long after it went off). */
   async done(rt: Runtime, r: Timer, now = Date.now()): Promise<void> {
     const spent = spentOf(r, now);
@@ -48,7 +51,7 @@ export const timers = {
     if (next?.status !== 'done' && r.phase === 'over') await timers.stop(r.key);
   },
   /** Stop without finishing. What you spent on a timer you started yourself still counts. */
-  async quit(rt: Runtime, r: Timer, now = Date.now()): Promise<void> {
+  async quit(rt: Pick<Runtime, 'service'>, r: Timer, now = Date.now()): Promise<void> {
     const spent = spentOf(r, now);
     if (r.byHand && r.phase !== 'over' && spent >= 1) await rt.service.appendHistory(r.id, { t: now, type: 'focus', minutes: spent });
     await timers.stop(r.key);

@@ -51,6 +51,7 @@ export function startConfigSync(db: LocalDb, onDirty: () => void): () => void {
       deleted: false,
       mtime: Date.now(),
       base: existing?.base,
+      syncedAt: existing?.syncedAt,
     });
     onDirty();
   };

@@ -37,7 +37,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install
+      - run: npm ci
       - run: npm test
       - name: Type check
         run: npm run typecheck
@@ -59,7 +59,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
-      - run: npm install
+      - run: npm ci
       - run: npx tauri icon public/icon.svg
       - name: Vosk library + English model
         shell: pwsh
@@ -108,7 +108,7 @@ jobs:
         with:
           distribution: temurin
           java-version: 21
-      - run: npm install
+      - run: npm ci
       - run: npm run build
       - run: npx cap add android
       - name: Offline speech model for the catchphrase

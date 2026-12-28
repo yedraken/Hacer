@@ -4,10 +4,20 @@
 //   Android → Android Keystore via @aparajita/capacitor-secure-storage
 import { platform } from './platform';
 
+export const SECRET_DROPBOX = 'dropbox_tokens';
+export const SECRET_GOOGLE = 'google_tokens';
+export const SECRET_GITHUB = 'github_token';
+export const SECRET_PASSPHRASE = 'sync_passphrase';
+export const SECRET_NOTES = 'private_notes_key';
+/** Everything kept besides AI keys (keyVault clears those). "Clear this device" goes through this list. */
+export const DEVICE_SECRETS = [SECRET_DROPBOX, SECRET_GOOGLE, SECRET_GITHUB, SECRET_PASSPHRASE, SECRET_NOTES] as const;
+/** Only these can be stored, so a new sign-in can't be left out of the list above. */
+export type SecretName = (typeof DEVICE_SECRETS)[number] | `ai_key_${string}`;
+
 export interface SecretStore {
-  get(name: string): Promise<string | null>;
-  set(name: string, value: string): Promise<void>;
-  remove(name: string): Promise<void>;
+  get(name: SecretName): Promise<string | null>;
+  set(name: SecretName, value: string): Promise<void>;
+  remove(name: SecretName): Promise<void>;
 }
 
 const none: SecretStore = {
@@ -51,4 +61,3 @@ const capacitorStore: SecretStore = {
 
 export const secrets: SecretStore = platform === 'tauri' ? tauriStore : platform === 'capacitor' ? capacitorStore : none;
 
-export const SECRET_DROPBOX = 'dropbox_tokens';

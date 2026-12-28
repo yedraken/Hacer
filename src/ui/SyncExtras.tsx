@@ -1,11 +1,13 @@
 // Settings → Sync: GitHub connection form, Backup / File active sync, live status panel, and Sync Logger.
 import { useEffect, useRef, useState } from 'react';
 import { platform } from '../adapters/platform';
-import { downloadExport } from '../app/reset';
+import { backupProblem, makeBackup, saveBackup, type BackupKind } from '../app/backup';
+import { showSnackbar } from '../app/events';
 import type { Runtime } from '../app/runtime';
 import { settings } from '../app/settings';
+import type { BackupItem } from '../core';
+import { localDb } from '../storage/db';
 import {
-  downloadBackupJson,
   fileSyncConfig,
   fileSyncNeedsWebPermission,
   linkAndroidFile,
@@ -15,10 +17,10 @@ import {
   resumeWebFileSyncPermission,
   supportsWebFilePicker,
   supportsWebFolderPicker,
-  syncUploadedBackup,
   tauriSyncSuggestions,
 } from '../storage/fileSync';
 import { checkGithub, createGithubRepo, githubRepo, parseRepo, parseRepoName, setGithubRepo, setGithubToken } from '../storage/github';
+import { applyRestore, isDestructive, previewRestore, takeBackupVersion, type RestoreConflict, type RestoreMode, type RestorePlan } from '../storage/restore';
 import { openExternal } from '../sync/dropboxAuth';
 import { syncLog } from '../sync/syncLog';
 import { useSettings, useSyncLog, useSyncStatus } from './hooks';
@@ -129,16 +131,118 @@ export function GitHubConnect({ onConnected }: { onConnected: () => void }) {
   );
 }
 
+const files = (n: number, what = 'file') => `${n} ${what}${n === 1 ? '' : 's'}`;
+const nameOf = (path: string) => path.replace(/^\//, '').replace(/\.md$/i, '');
+
+function Names({ paths }: { paths: string[] }) {
+  const [all, setAll] = useState(false);
+  // Your own things first, Hacer's housekeeping (/_history, /_config) last.
+  const sorted = [...paths].sort((a, b) => Number(a.startsWith('/_')) - Number(b.startsWith('/_')));
+  const shown = all ? sorted : sorted.slice(0, 5);
+  return (
+    <ul className="pl-4 text-[14px] text-ink-soft">
+      {shown.map((p) => (
+        <li key={p} className="list-disc break-words">
+          {nameOf(p)}
+        </li>
+      ))}
+      {paths.length > shown.length && (
+        <li className="list-none">
+          <button type="button" className="min-h-11 underline" onClick={() => setAll(true)}>
+            and {paths.length - shown.length} more
+          </button>
+        </li>
+      )}
+    </ul>
+  );
+}
+
+/** What replacing would delete and overwrite, here and (through sync) everywhere else. Nothing happens until you say so. */
+function ReplacePreview({ name, plan, drive, busy, onBackup, onCancel, onConfirm }: { name: string; plan: RestorePlan; drive: string | null; busy: boolean; onBackup: () => void; onCancel: () => void; onConfirm: () => void }) {
+  const gone = plan.removes.length;
+  const over = plan.overwrites.length;
+  return (
+    <div role="alertdialog" aria-label="Replace from backup" className="flex flex-col gap-2 rounded-lg border border-pen-red p-3" data-testid="replace-preview">
+      <p className="text-[15px] text-ink">
+        <b>Replace what’s here with “{name}”?</b> {files(plan.stats.added)} would be added and {plan.stats.unchanged} stay the same.
+      </p>
+      {gone > 0 && (
+        <div>
+          <p className="text-[15px] font-medium text-pen-red">{files(gone)} would be deleted (not in the backup):</p>
+          <Names paths={plan.removes} />
+        </div>
+      )}
+      {over > 0 && (
+        <div>
+          <p className="text-[15px] font-medium text-ink">{files(over)} would go back to the backup’s version:</p>
+          <Names paths={plan.overwrites} />
+        </div>
+      )}
+      {plan.missingAttachments.length > 0 && <p className={note}>{files(plan.missingAttachments.length, 'attachment')} in this backup {plan.missingAttachments.length === 1 ? 'has' : 'have'} no contents, so {plan.missingAttachments.length === 1 ? 'it' : 'they'} can’t be restored from it.</p>}
+      <p className="text-[14px] text-ink">{drive ? `Sync is on: the same happens in ${drive} and on all your other devices.` : 'When you next sync, the same happens in the cloud and on your other devices.'}</p>
+      <div className="flex flex-wrap gap-2">
+        <button type="button" className={`${btn} bg-pen-red`} disabled={busy} data-testid="replace-confirm" onClick={onConfirm}>
+          {gone ? `Replace and delete ${gone}` : `Replace ${over}`}
+        </button>
+        <button type="button" className={`${ghost} border border-rule`} disabled={busy} onClick={onBackup}>
+          Back up what’s here first
+        </button>
+        <button type="button" className={ghost} disabled={busy} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  );
+}
+
+/** Tasks that differ, where nothing says which copy is newer. Yours were kept; the backup's can be picked instead. */
+function Clashes({ list, rt, onDone }: { list: RestoreConflict[]; rt: Runtime; onDone: (c: RestoreConflict) => void }) {
+  const [all, setAll] = useState(false);
+  return (
+    <div className="flex flex-col gap-1 rounded-lg border border-rule p-3" data-testid="restore-conflicts">
+      <p className="text-[15px] text-ink">
+        <b>{list.length === 1 ? 'One is' : `${list.length} are`} different in the backup, and it doesn’t say which is newer.</b> Yours {list.length === 1 ? 'was' : 'were'} kept.
+      </p>
+      <ul>
+        {(all ? list : list.slice(0, 8)).map((c) => (
+          <li key={c.path} className="flex min-h-12 items-center gap-2 border-b border-rule/70">
+            <span className="min-w-0 flex-1 break-words text-[15px] text-ink">{nameOf(c.path)}</span>
+            <button
+              type="button"
+              className={`${ghost} shrink-0 border border-rule`}
+              onClick={async () => {
+                const was = await takeBackupVersion(c, localDb.files);
+                onDone(c);
+                rt.mirror.markDirty();
+                showSnackbar({ key: `restore-${c.path}`, message: `Using the backup’s version: ${nameOf(c.path)}`, ...(was === null ? {} : { action: { label: 'Undo', run: () => void rt.service.writeRaw(c.path, was) } }) });
+              }}
+            >
+              Use the backup’s
+            </button>
+          </li>
+        ))}
+      </ul>
+      {list.length > 8 && !all && (
+        <button type="button" className={`${ghost} self-start`} onClick={() => setAll(true)}>
+          Show all {list.length}
+        </button>
+      )}
+    </div>
+  );
+}
+
 /** Basic zero-account sync: link an active .hacer.json file or local folder, OR download/upload-merge backups. */
 export function BackupFilePanel({ rt, connected, onConnected }: { rt: Runtime; connected: boolean; onConnected: () => void }) {
   const [tauriMode, setTauriMode] = useState<'file' | 'folder'>('file');
   const [tauriPath, setTauriPath] = useState(() => fileSyncConfig()?.target ?? '');
   const [suggestions, setSuggestions] = useState<[string, string][]>([]);
   const [needsPerm, setNeedsPerm] = useState(false);
-  const [mergeMode, setMergeMode] = useState<'merge' | 'replace'>('merge');
+  const [mergeMode, setMergeMode] = useState<RestoreMode>('merge');
   const [msg, setMsg] = useState('');
   const [isErr, setIsErr] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<{ name: string; items: BackupItem[]; plan: RestorePlan } | null>(null);
+  const [clashes, setClashes] = useState<RestoreConflict[]>([]);
   const uploadInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -166,22 +270,43 @@ export function BackupFilePanel({ rt, connected, onConnected }: { rt: Runtime; c
     }
   };
 
+  const restore = async (name: string, items: BackupItem[], mode: RestoreMode, confirmed?: RestorePlan) => {
+    const plan = await applyRestore(items, localDb.files, mode, confirmed);
+    setPending(null);
+    setClashes(plan.conflicts.filter((c) => c.path.toLowerCase().endsWith('.md')));
+    if (rt.mirror.isRunning) void rt.mirror.sync();
+    const { stats } = plan;
+    const parts = [
+      stats.added ? `${stats.added} added` : null,
+      stats.merged ? `${stats.merged} merged` : null,
+      stats.updated ? `${stats.updated} updated` : null,
+      stats.removed ? `${stats.removed} removed` : null,
+      stats.kept ? `${stats.kept} left as yours` : null,
+      `${stats.unchanged} unchanged`,
+    ].filter(Boolean);
+    return `Brought in “${name}”: ${parts.join(', ')}.${plan.missingAttachments.length ? ` ${files(plan.missingAttachments.length, 'attachment')} in this backup had no contents, because it was made before ${plan.missingAttachments.length === 1 ? 'it was' : 'they were'} downloaded.` : ''}`;
+  };
+
+  // Nothing is written until the whole file has been read and checked; deleting or overwriting asks first.
   const handleUpload = async (file: File) => {
+    setPending(null);
+    setClashes([]);
     await run(async () => {
       const bytes = new Uint8Array(await file.arrayBuffer());
-      const stats = await syncUploadedBackup({ name: file.name, bytes }, undefined, mergeMode);
-      if (rt.mirror.isRunning) void rt.mirror.sync();
-      const parts = [
-        stats.added ? `${stats.added} added` : null,
-        stats.merged ? `${stats.merged} merged` : null,
-        stats.updated ? `${stats.updated} updated` : null,
-        stats.removed ? `${stats.removed} removed` : null,
-        stats.kept ? `${stats.kept} newer here, so kept` : null,
-        `${stats.unchanged} unchanged`,
-      ].filter(Boolean);
-      return `Synced "${file.name}": ${parts.join(', ')}.`;
+      const { items, plan } = await previewRestore({ name: file.name, bytes }, localDb.files, mergeMode);
+      if (!isDestructive(plan)) return restore(file.name, items, mergeMode);
+      setPending({ name: file.name, items, plan });
     });
   };
+
+  const download = (kind: BackupKind) =>
+    run(async () => {
+      const b = await makeBackup(kind, rt.mirror, { onProgress: (d, t) => setMsg(`Downloading attachment ${d + 1} of ${t}…`) });
+      await saveBackup(b);
+      const problem = backupProblem(b);
+      if (problem) throw new Error(problem);
+      return `Saved “${b.name}” (${files(b.count, 'file')}).`;
+    });
 
   const cfg = fileSyncConfig();
 
@@ -392,12 +517,7 @@ export function BackupFilePanel({ rt, connected, onConnected }: { rt: Runtime; c
             className={btn}
             disabled={busy}
             data-testid="download-backup-json"
-            onClick={() =>
-              void run(async () => {
-                const { name, count } = await downloadBackupJson();
-                return `Saved "${name}" (${count} files).`;
-              })
-            }
+            onClick={() => void download('json')}
           >
             Download backup (.hacer.json)
           </button>
@@ -405,12 +525,7 @@ export function BackupFilePanel({ rt, connected, onConnected }: { rt: Runtime; c
             type="button"
             className={`${ghost} border border-rule`}
             disabled={busy}
-            onClick={() =>
-              void run(async () => {
-                const count = await downloadExport();
-                return `Saved Markdown archive (.zip, ${count} files).`;
-              })
-            }
+            onClick={() => void download('zip')}
           >
             Download .zip archive
           </button>
@@ -420,7 +535,7 @@ export function BackupFilePanel({ rt, connected, onConnected }: { rt: Runtime; c
             aria-label="Upload sync mode"
             className={`${input} w-auto`}
             value={mergeMode}
-            onChange={(e) => setMergeMode(e.target.value as 'merge' | 'replace')}
+            onChange={(e) => (setMergeMode(e.target.value as RestoreMode), setPending(null))}
           >
             <option value="merge">Smart merge (keep both devices’ edits)</option>
             <option value="replace">Replace this device from backup</option>
@@ -446,6 +561,18 @@ export function BackupFilePanel({ rt, connected, onConnected }: { rt: Runtime; c
             }}
           />
         </div>
+        {pending && (
+          <ReplacePreview
+            name={pending.name}
+            plan={pending.plan}
+            drive={rt.mirror.isRunning ? rt.cloud.name : null}
+            busy={busy}
+            onBackup={() => void download('zip')}
+            onCancel={() => setPending(null)}
+            onConfirm={() => void run(() => restore(pending.name, pending.items, 'replace', pending.plan)).then(() => setPending(null))}
+          />
+        )}
+        {clashes.length > 0 && <Clashes list={clashes} rt={rt} onDone={(c) => setClashes((l) => l.filter((x) => x !== c))} />}
       </div>
 
       {msg && <p className={`text-[14px] ${isErr ? 'text-pen-red' : 'text-ink-soft'}`} data-testid="backup-msg">{msg}</p>}

@@ -5,7 +5,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { platform } from '../adapters/platform';
 import { cardStore } from '../app/cards';
 import { showSnackbar } from '../app/events';
-import { downloadExport, eraseEverything, resetDevice, resetSettings } from '../app/reset';
+import { backupProblem, isComplete, makeBackup, saveBackup, type BackupExport } from '../app/backup';
+import { eraseEverything, resetDevice, resetSettings } from '../app/reset';
 import { settings } from '../app/settings';
 import { lengthOf, isGoalPath,
   timeSpent, completionTime,
@@ -844,7 +845,9 @@ export function ResetSection() {
   const { rt } = useApp();
   const [level, setLevel] = useState<0 | 2 | 3>(0);
   const [typed, setTyped] = useState('');
-  const [exported, setExported] = useState(0);
+  const [exported, setExported] = useState<Pick<BackupExport, 'count' | 'missing' | 'upToDate'> | null>(null);
+  const [exporting, setExporting] = useState('');
+  const safe = !!exported && isComplete(exported);
   const [count, setCount] = useState(10);
   const [progress, setProgress] = useState<string | null>(null);
   const [armed, setArmed] = useState(false);
@@ -864,7 +867,7 @@ export function ResetSection() {
       <button type="button" className={`${ghost} self-start border border-rule`} onClick={() => confirm('Reset all settings on this device? Tasks and sign-ins stay.') && void resetSettings()}>
         1 · Reset settings
       </button>
-      <p className={note}>Theme, digests, contexts and sort orders go back to the defaults. Tasks, sync and keys stay.</p>
+      <p className={note}>Theme, digests, contexts and sort orders go back to the defaults. Tasks, keys and how you sync stay.</p>
       <button
         type="button"
         className={`${ghost} self-start border border-pen-red text-pen-red`}
@@ -884,12 +887,35 @@ export function ResetSection() {
           <p className="text-[14px] text-ink">
             Deletes every file in Hacer’s cloud folder (tasks, notes, history, journals, countdowns, templates, the bin, encryption settings) and then clears this device. Dropbox keeps deleted files for 30 days and Drive puts them in its bin, but with encryption on you’d need the old passphrase, which is erased too. Make sure your other devices are synced or offline.
           </p>
-          <button type="button" className={btn} onClick={() => void downloadExport().then(setExported)}>
-            {exported ? `Downloaded ${exported} files` : 'Download everything (.zip) first'}
+          <button
+            type="button"
+            className={btn}
+            disabled={!!exporting || armed}
+            data-testid="erase-backup"
+            onClick={async () => {
+              setExported(null);
+              setExporting('Getting everything…');
+              try {
+                const b = await makeBackup('zip', rt.mirror, { everything: true, onProgress: (d, t) => setExporting(`Downloading attachment ${d + 1} of ${t}…`) });
+                await saveBackup(b);
+                setExported(b);
+              } catch (e) {
+                setProgress(`Couldn’t make the backup: ${e instanceof Error ? e.message : String(e)}`);
+              } finally {
+                setExporting('');
+              }
+            }}
+          >
+            {exporting || (exported ? (safe ? `Downloaded everything (${exported.count} file${exported.count === 1 ? '' : 's'})` : 'Try the download again') : 'Download everything (.zip) first')}
           </button>
+          {exported && !safe && (
+            <p role="alert" className="text-[14px] text-pen-red">
+              {backupProblem(exported)} Erasing stays off until the backup has everything.
+            </p>
+          )}
           <input className={input} placeholder="Type ERASE" value={typed} onChange={(e) => setTyped(e.target.value)} aria-label="Type ERASE to confirm" />
           {!armed ? (
-            <button type="button" disabled={typed !== 'ERASE' || !exported || !navigator.onLine} className={`${btn} bg-pen-red`} onClick={() => (setCount(10), setArmed(true))}>
+            <button type="button" disabled={typed !== 'ERASE' || !safe || !!exporting || !navigator.onLine} className={`${btn} bg-pen-red`} onClick={() => (setCount(10), setArmed(true))}>
               Erase everything
             </button>
           ) : (

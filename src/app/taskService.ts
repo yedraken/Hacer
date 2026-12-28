@@ -115,6 +115,8 @@ import {
   journalPath,
   milestoneContent,
   missedTasks,
+  fromMonday,
+  habitId,
   parseHabits,
   parseJournal,
   parseMilestone,
@@ -673,7 +675,7 @@ export class TaskService {
   async writeMeta(project: string, meta: ProjectMeta): Promise<void> {
     const path = metaPath(project);
     const prev = await this.db.files.get(path);
-    await this.db.files.put({ path, content: serializeProjectMeta(meta), rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path, content: serializeProjectMeta(meta), rev: prev?.rev ?? null, base: prev?.base, syncedAt: prev?.syncedAt, dirty: true, deleted: false, mtime: Date.now() });
     this.onChange();
   }
 
@@ -792,7 +794,7 @@ export class TaskService {
     for (const f of templateFromTasks(tasks)) {
       const path = `${folder}/${fileStem(f.name)}.md`;
       const prev = await this.db.files.get(path);
-      await this.db.files.put({ path, content: f.content, rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
+      await this.db.files.put({ path, content: f.content, rev: prev?.rev ?? null, base: prev?.base, syncedAt: prev?.syncedAt, dirty: true, deleted: false, mtime: Date.now() });
     }
     const meta = await this.projectMeta(project);
     await this.db.files.put({ path: `${folder}/${PROJECT_META_FILE}`, content: serializeProjectMeta({ ...meta, order: [] }), rev: null, dirty: true, deleted: false, mtime: Date.now() });
@@ -851,7 +853,7 @@ export class TaskService {
     const path = historyPath(id);
     const prev = await this.db.files.get(path);
     const content = appendLine(prev && !prev.deleted ? prev.content : '', { ...e, dev: this.getSettings().deviceId });
-    await this.db.files.put({ path, content, rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path, content, rev: prev?.rev ?? null, base: prev?.base, syncedAt: prev?.syncedAt, dirty: true, deleted: false, mtime: Date.now() });
   }
 
   async log(id: string): Promise<HistoryEvent[]> {
@@ -886,7 +888,7 @@ export class TaskService {
     const last = (await this.db.kv.get<Record<string, PipelineState>>('pipelineWritten')) ?? {};
     last[t.id] = t.pipeline_state!;
     await this.db.kv.set('pipelineWritten', last);
-    await this.db.files.put({ path: t.path, content: serializeTask(t), rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path: t.path, content: serializeTask(t), rev: prev?.rev ?? null, base: prev?.base, syncedAt: prev?.syncedAt, dirty: true, deleted: false, mtime: Date.now() });
     if (history) await this.appendHistory(t.id, { t: Date.now(), ...history });
     this.onChange();
   }
@@ -1318,7 +1320,7 @@ export class TaskService {
   async saveNote(path: string, content: string): Promise<void> {
     const prev = await this.db.files.get(path);
     if (prev && prev.content === content) return;
-    await this.db.files.put({ path, content, rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path, content, rev: prev?.rev ?? null, base: prev?.base, syncedAt: prev?.syncedAt, dirty: true, deleted: false, mtime: Date.now() });
     this.onChange();
   }
 
@@ -1372,7 +1374,7 @@ export class TaskService {
 
   private async writeTrashIndex(entries: TrashEntry[]): Promise<void> {
     const prev = await this.db.files.get(TRASH_INDEX);
-    await this.db.files.put({ path: TRASH_INDEX, content: JSON.stringify({ entries }, null, 1), rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path: TRASH_INDEX, content: JSON.stringify({ entries }, null, 1), rev: prev?.rev ?? null, base: prev?.base, syncedAt: prev?.syncedAt, dirty: true, deleted: false, mtime: Date.now() });
   }
 
   async binEntries(): Promise<(TrashEntry & { task: Task })[]> {
@@ -1486,7 +1488,7 @@ export class TaskService {
   private async writeFile(path: string, content: string): Promise<void> {
     const prev = await this.db.files.get(path);
     if (prev && !prev.deleted && prev.content === content) return;
-    await this.db.files.put({ path, content, rev: prev?.rev ?? null, base: prev?.base, dirty: true, deleted: false, mtime: Date.now() });
+    await this.db.files.put({ path, content, rev: prev?.rev ?? null, base: prev?.base, syncedAt: prev?.syncedAt, dirty: true, deleted: false, mtime: Date.now() });
     this.onChange();
   }
 
@@ -1743,15 +1745,16 @@ export class TaskService {
   }
 
   /** A fresh task in the Inbox with all of a template's steps unticked. The template itself never changes. */
-  async addFromTaskTemplate(templatePath: string): Promise<Task | null> {
+  async addFromTaskTemplate(templatePath: string, opts: { title?: string; due_date?: string } = {}): Promise<Task | null> {
     const tpl = await this.taskTemplate(templatePath);
     if (!tpl) return null;
     const guess = classifyOffline(tpl.name, await this.learned());
-    const opts = { project: INBOX, taken: await this.taken(), source: 'template' as const, nameById: this.nameById() };
+    const place = { project: INBOX, taken: await this.taken(), source: 'template' as const, nameById: this.nameById() };
     // A name that's only a lead-in ("To do:") leaves no title once tidied.
-    const built = buildTask(tpl.name, guess, opts) ?? buildTask('List', guess, opts);
+    const built = buildTask(opts.title ?? tpl.name, guess, place) ?? buildTask(tpl.name, guess, place) ?? buildTask('List', guess, place);
     if (!built) return null;
-    const t: Task = { ...built.task, subtasks: this.templateSteps(tpl.items, built.task).map((text) => ({ text, done: false })) };
+    const task: Task = { ...built.task, ...(opts.due_date ? { due_date: opts.due_date } : {}) };
+    const t: Task = { ...task, subtasks: this.templateSteps(tpl.items, task).map((text) => ({ text, done: false })) };
     await this.writeTask(t, { type: 'created', via: `template ${tpl.name}` });
     showSnackbar({ key: `tpl-${t.id}`, message: `Added to Inbox: ${t.title}`, action: { label: 'Undo', run: () => void this.remove(t.path, false) } });
     return t;
@@ -1815,6 +1818,36 @@ export class TaskService {
     await this.writeFile(HABITS_PATH, serializeHabits(list.map((h) => rememberGoal(old.get(h.id), h))));
   }
 
+  /** Add a habit, or save changes to one (it keeps its place). Returns it as saved. */
+  async saveHabit(h: Habit): Promise<Habit> {
+    return withLock('hacer-habits', async () => {
+      const all = await this.habits();
+      let id = h.id;
+      if (!id) {
+        const base = habitId(h.name);
+        id = base;
+        for (let n = 2; all.some((x) => x.id === id); n++) id = `${base}_${n}`;
+      }
+      const next: Habit = { ...h, id, name: h.name.trim(), days: fromMonday(h.days), started: h.started ?? (h.id ? null : todayStr()) };
+      await this.saveHabits(all.some((x) => x.id === id) ? all.map((x) => (x.id === id ? next : x)) : [...all, next]);
+      return next;
+    });
+  }
+
+  /** The days it was logged stay, so putting it back brings its streak back too. */
+  async removeHabit(id: string): Promise<void> {
+    await withLock('hacer-habits', async () => this.saveHabits((await this.habits()).filter((x) => x.id !== id)));
+  }
+
+  /** Put one habit back exactly as it was, at its place in the list (assistant Undo). Others aren't touched. */
+  async putHabitBack(h: Habit, index: number): Promise<void> {
+    await withLock('hacer-habits', async () => {
+      const all = await this.habits();
+      const next = all.some((x) => x.id === h.id) ? all.map((x) => (x.id === h.id ? h : x)) : [...all.slice(0, index), h, ...all.slice(index)];
+      await this.writeFile(HABITS_PATH, serializeHabits(next));
+    });
+  }
+
   async journal(date = todayStr()): Promise<DayLog> {
     const f = await this.db.files.get(journalPath(date));
     return f && !f.deleted ? parseJournal(f.path, f.content) : { date, habits: {}, note: '' };
@@ -1822,12 +1855,19 @@ export class TaskService {
 
   /** Tap: yes/no flips; counts add one step. `value` sets it exactly. Creates the day's file on first log (D29). */
   async logHabit(h: Habit, opts: { value?: number | boolean | typeof SMALL | typeof REST; date?: string } = {}): Promise<void> {
-    const date = opts.date ?? todayStr();
-    const log = await this.journal(date);
-    const cur = log.habits[h.id];
-    const next = opts.value !== undefined ? opts.value : h.kind === 'bool' ? cur !== true : (typeof cur === 'number' ? cur : 0) + h.step;
-    log.habits = { ...log.habits, [h.id]: next };
-    await this.writeFile(journalPath(date), serializeJournal(log));
+    await this.changeLog(opts.date ?? todayStr(), h.id, (cur) => (opts.value !== undefined ? opts.value : h.kind === 'bool' ? cur !== true : (typeof cur === 'number' ? cur : 0) + h.step));
+  }
+
+  /** Read and change one habit's entry for a day in one go (undefined = no entry). Returns what it was. */
+  async changeLog(date: string, id: string, change: (cur: DayLog['habits'][string] | undefined) => DayLog['habits'][string] | undefined): Promise<DayLog['habits'][string] | undefined> {
+    return withLock(`hacer-journal-${date}`, async () => {
+      const log = await this.journal(date);
+      const { [id]: cur, ...others } = log.habits;
+      const next = change(cur);
+      log.habits = next === undefined ? others : { ...log.habits, [id]: next };
+      await this.writeFile(journalPath(date), serializeJournal(log));
+      return cur;
+    });
   }
 
   // ---- S26 milestones ----

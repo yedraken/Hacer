@@ -2,7 +2,7 @@
 // notes live only in this module's memory while unlocked, never in the task list, search,
 // widgets, digests or anything sent to an AI.
 import { platform } from '../adapters/platform';
-import { secrets } from '../adapters/secrets';
+import { SECRET_NOTES, secrets } from '../adapters/secrets';
 import { localDb } from '../storage/db';
 import {
   VAULT_PATH,
@@ -24,7 +24,6 @@ import {
 import type { LocalFile } from '../storage/repo';
 import type { TaskService } from './taskService';
 
-const SECRET = 'private_notes_key';
 const AUTO_LOCK_MS = 5 * 60_000;
 const HIDDEN_LOCK_MS = 60_000;
 
@@ -86,7 +85,7 @@ async function decryptAll(files: LocalFile[]) {
 function start() {
   if (ready) return ready;
   ready = (async () => {
-    biometric = platform !== 'web' && !!(await secrets.get(SECRET).catch(() => null));
+    biometric = platform !== 'web' && !!(await secrets.get(SECRET_NOTES).catch(() => null));
     localDb.files.subscribe((files) => {
       lastFiles = files;
       const v = files.find((f) => f.path.toLowerCase() === VAULT_PATH.toLowerCase() && !f.deleted);
@@ -183,7 +182,7 @@ export const privateNotes = {
   async unlockBiometric(): Promise<boolean> {
     if (!vault || !biometric) return false;
     if (!(await verifyUser('Unlock private notes'))) return false;
-    const stored = await secrets.get(SECRET).catch(() => null);
+    const stored = await secrets.get(SECRET_NOTES).catch(() => null);
     if (!stored) return false;
     try {
       key = await importPrivate(stored);
@@ -198,13 +197,13 @@ export const privateNotes = {
 
   async setBiometric(on: boolean): Promise<boolean> {
     if (!on) {
-      await secrets.remove(SECRET).catch(() => {});
+      await secrets.remove(SECRET_NOTES).catch(() => {});
       biometric = false;
       emit();
       return true;
     }
     if (!key || platform === 'web' || !(await verifyUser('Turn on unlock with fingerprint or Windows Hello'))) return false;
-    await secrets.set(SECRET, await exportPrivate(key));
+    await secrets.set(SECRET_NOTES, await exportPrivate(key));
     biometric = true;
     emit();
     return true;
@@ -249,7 +248,7 @@ export const privateNotes = {
 
   /** Reset: forget the fingerprint key on this device. */
   async forgetDevice(): Promise<void> {
-    await secrets.remove(SECRET).catch(() => {});
+    await secrets.remove(SECRET_NOTES).catch(() => {});
     biometric = false;
     this.lock();
   },

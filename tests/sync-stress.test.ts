@@ -106,6 +106,7 @@ class Device {
     const store: FileStore = {
       all: async () => (await nap(1), [...this.files.values()]), get: async (p) => this.files.get(p), put: async (f) => void this.files.set(f.path, f),
       bulkPut: async (fs) => fs.forEach((f) => this.files.set(f.path, f)), remove: async (p) => void this.files.delete(p), subscribe: () => () => {},
+      modifyAll: async (change) => { const r = change([...this.files.values()]); r.forget?.forEach((p) => this.files.delete(p)); r.put.forEach((f) => this.files.set(f.path, f)); },
       modify: async (p, change) => { const r = change(this.files.get(p)); if (r === null) this.files.delete(p); else if (r) this.files.set(p, r); },
     };
     const kv: KeyValue = { get: async <T,>(k: string) => this.kv.get(k) as T, set: async (k, v) => void this.kv.set(k, v), del: async (k) => void this.kv.delete(k) };

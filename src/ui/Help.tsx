@@ -144,7 +144,8 @@ export function HelpSection() {
         <Fold title="Talking to it">
           <p>Hold the + button and talk. A short command (“call Ana tomorrow”) becomes a task straight away.</p>
           <p>Talk for longer, or paste a meeting transcript, and the AI turns it into a list of tasks with a summary. You review and apply them (needs an AI key).</p>
-          <p>The Assistant (✨, or {desk ? <K>Ctrl</K> : null}{desk ? ' + ' : null}{desk ? <K>/</K> : 'the sparkle button'}) answers questions about your tasks and can change them: “move everything for the dentist to Friday”. Every change has Undo.</p>
+          <p>The Assistant (✨, or {desk ? <K>Ctrl</K> : null}{desk ? ' + ' : null}{desk ? <K>/</K> : 'the sparkle button'}) answers questions and makes changes: tasks, habits (“I’ve had five glasses of water”), goals (“I’ve saved another £200”), templates, timers, the rest of your day and what shows on screen. Every change has Undo, and if something couldn’t be done it says so.</p>
+          <p>You choose what it can see in Settings → Assistant &amp; private notes. Private notes are never included.</p>
         </Fold>
         <Fold title="Gestures and shortcuts">
           <ul className="list-disc pl-5">
@@ -204,7 +205,7 @@ export function HelpSection() {
         <Fold title="Sync does nothing">
           <p>
             Settings → Sync shows when it last synced, how many changes are waiting, a <b>Test read &amp; write</b> check, and a live <b>Sync log</b> with exact errors and fixes.
-            For zero-account sync, pick <b>Backup / File</b> to link a <code>.hacer.json</code> file or local folder (e.g. inside OneDrive or Syncthing), or download and upload-merge backups manually.
+            For zero-account sync, pick <b>Backup / File</b> to link a <code>.hacer.json</code> file or local folder (e.g. inside OneDrive or Syncthing), or download backups and bring them in by hand. Replacing from a backup shows what would change first.
             GitHub, Dropbox (tick all four read/write permissions and click Submit), and Google Drive all work too.
           </p>
         </Fold>

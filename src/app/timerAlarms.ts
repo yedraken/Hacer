@@ -10,6 +10,8 @@ import { chime, timers } from './timers';
 const HORIZON = 8 * 86_400_000;
 /** Woken late (a sleeping laptop): still ring if it went off this recently. */
 const LATE = 10 * 60_000;
+/** Look again at least this often: a timer days away needs waking for, even if nothing else happens. */
+const RECHECK = 60 * 60_000;
 
 export type Announce = (o: { id: string; title: string; body: string; kind: 'timer' | 'timerStart'; path: string; looping: boolean; hide: boolean }) => Promise<void>;
 
@@ -66,6 +68,7 @@ export function startTimerAlarms(announce: Announce): void {
         }
       }
     }
+    waiting.push(setTimeout(() => void go(), RECHECK));
     first = false;
     // In a browser there's no looping alarm sound, so chime until it's answered (two minutes at most).
     const loud = looping && platform === 'web' && list.some((r) => r.phase === 'over' && now - r.end < 120_000);

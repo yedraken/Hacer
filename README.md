@@ -22,6 +22,7 @@ It runs from one React codebase as a web PWA, a Windows app (Tauri) and an Andro
 | **Planning a day** | In Calendar, overlapping tasks sit side by side. Drag a block to move it, drag its bottom edge to change how long it takes (any length), tap a gap to fill it. |
 | **Habits** | Tie a habit to something you already do, give it a small version for bad days, and choose every day, certain days or a number of times a week. A bar shows how settled it is; one missed day doesn't end a streak, and you can rest or pause. Hacer suggests making it smaller, fewer days or a little more. Kept in `/_config/habits.yaml` and one file a day in `/Journals`. |
 | **Goals** | For things that take months, like a hobby or "read 20 books" (Projects → New goal): why, milestones, a dated log, an optional number and date, and a linked habit. The weekly review asks if there's anything to log. Kept in `/Projects/<name>/_goal.md`, one line per entry, so logging on two devices adds up. |
+| **Assistant** | Chat or a voice note, with your own AI key: tasks, habits ("I've had five glasses of water"), goals ("I've saved another £200"), templates, timers, the rest of your day ("leave me an hour to relax") and the layout. Each change has Undo. The model's reply is checked against what really happened, so it can't say "Done" about something that wasn't. You choose what it can see (Settings → Assistant): habits and goals are on, how you work and your calendar are off, private notes never. |
 | **Make it yours** | Settings → Make it yours: pick a way of working, or hide and reorder screens, the lists on Today, task fields, row details and buttons. Nothing is removed: hidden screens are under "More". Kept per device. |
 | **Look** | Paper style: lined notebook, dotted, or **plain with no lines**. Day / Night / Automatic. A highlighter for Quick Wins, hand-drawn checkboxes, and pencil grey for long tasks. Optional "added 3 days ago" labels. Every control is at least 48px. |
 | **Android (§9)** | A **persistent quick-capture notification** with an inline "Add task" text box (no app window opens). A **home-screen widget (Jetpack Compose Glance)**: on phones, the top 3 tasks capped by the focus limit, plus a "+" that opens a quick-add box; on tablets, projects on the left and next actions on the right. |
@@ -41,6 +42,18 @@ It runs from one React codebase as a web PWA, a Windows app (Tauri) and an Andro
 - The cloud also holds a small public `/.triage-crypto.json` with the salt and a check value.
 - Other devices ask for the passphrase once; on Windows and Android they can remember it in the OS keystore.
 - Drop files from Zapier stay plain text, because Zapier can't encrypt.
+
+## Backups
+
+- **Download** (.hacer.json or .zip) fetches attachments that are still only placeholders first. If one can't be fetched, the file is marked "(incomplete)", you're told which, and "Erase everything" stays off.
+- **Restoring** reads and checks the whole file before writing anything: an empty, damaged, cut-off or unrelated file is refused. Everything is saved in one transaction.
+- **Replace** shows what would be deleted and overwritten, here and through sync, and waits for your yes.
+- **Smart merge** uses a record in the backup of the version each file was edited from, so an older backup never reopens a finished task. Backups made before this version don't have that record: where it can't tell which copy is newer, yours stays and the other is offered.
+- **The shared sync file** numbers every save. If OneDrive or Syncthing puts an older copy back, the newer versions are written over it again. To go back on purpose, use Replace.
+
+## Adding a feature? Tell the assistant about it
+
+`src/core/capabilities.ts` is the one list of what the AI can see and do. Each action says there how the model asks for it, how the request is checked, whether it needs a tap and how it's shown; the prompts for chat and voice notes are made from it. The code that carries it out goes in `src/app/assistantActions.ts` (it won't compile without), what the model is told goes in `src/core/assistantWorld.ts`, and `tests/assistant-features.test.ts` fails until the new action has a case with Undo. A new app setting has to be added to `SETTING_SPECS` or, with a reason, to `NOT_FOR_ASSISTANT`.
 
 ## "Added … ago" without changing the schema
 
@@ -62,7 +75,7 @@ The spec's YAML has no created date, so new task IDs start with their creation t
 ## Setup
 
 ```bash
-npm install
+npm ci
 cp .env.example .env
 npm test
 npm run dev

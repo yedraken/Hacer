@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { cardStore } from '../app/cards';
 import { archivedFromFiles } from '../app/taskService';
-import { lengthOf, addDays, at, completionTime, minutesLeft, nextRoomyDay, openToday, paceSamples, parseYmd, partAt, partTime, planRest, putOff, spell, timeSpent, todayStr, typicalDay, usualTime, whenLabel, ymd, type CalendarBusy, type Task } from '../core';
+import { lengthOf, addDays, at, bedtime, doneToday, minutesLeft, nextRoomyDay, openToday, paceSamples, parseYmd, partTime, planRest, putOff, spell, todayStr, typicalDay, usualRoom, usualTime, whenLabel, ymd, type CalendarBusy, type Task } from '../core';
 import { localDb } from '../storage/db';
 import { useApp } from './ctx';
 import { HabitsLeft } from './Habits';
@@ -40,8 +40,6 @@ function useHiddenToday(name: string): [boolean | null, () => void] {
   return [hidden, () => (setHidden(true), void localDb.kv.set(key, true))];
 }
 
-const bedtime = (now: Date) => partAt(ymd(now), 'before_bed');
-
 // ---------- too much planned ----------
 
 export function LoadCard({ now, busy }: { now: Date; busy: CalendarBusy[] }) {
@@ -53,8 +51,8 @@ export function LoadCard({ now, busy }: { now: Date; busy: CalendarBusy[] }) {
   const mine = openToday(tasks, locked, now);
   const planned = mine.reduce((s, t) => s + minutesOf(t), 0);
   const clock = minutesLeft(now, bedtime(now), busy);
-  const done = tasks.filter((t) => t.status === 'done' && completionTime(t, logs.get(t.id))?.toDateString() === now.toDateString()).reduce((s, t) => s + (timeSpent(logs.get(t.id) ?? []) ?? t.estimated_minutes), 0);
-  const usually = typical === null ? null : Math.max(0, typical - done);
+  const usually = usualRoom(typical, tasks, logs, now);
+  const done = doneToday(tasks, logs, now);
   const room = usually === null ? clock : Math.min(clock, usually);
   const over = mine.length > 1 && planned > room * 1.15 && planned - room >= 20;
   // From then on it's the evening plan's job, also once you've answered that.

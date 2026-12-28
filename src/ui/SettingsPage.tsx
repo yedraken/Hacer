@@ -106,7 +106,7 @@ function TodaySection() {
         </div>
         <div className="flex flex-col gap-2" data-testid="learning-settings">
           <h3 className={h3}>Learning from you</h3>
-          <Toggle on={s.learnTimes} onChange={(v) => void settings.update({ learnTimes: v })} label="Learn how long tasks really take me" hint="From the focus timer, “doing” to done, and your answers. Worked out on this device, never sent to an AI." />
+          <Toggle on={s.learnTimes} onChange={(v) => void settings.update({ learnTimes: v })} label="Learn how long tasks really take me" hint="From the focus timer, “doing” to done, and your answers. Worked out on this device. Only the assistant can send it to your AI provider, and only if you allow “How you work” in Settings › Assistant." />
           {s.learnTimes && (
             <label className={note}>
               Ask “how long did it take?”
@@ -461,7 +461,7 @@ const GROUPS: Group[] = [
   { id: 'today', title: 'Today & digest', words: 'evening plan how long took learn time estimate put off postpone procrastinate your day before bed bedtime sleep end of day lunch tonight today focus limit digest morning evening weekly review rollover someday incubator important done finished completed crossed out strike keep visible clear', render: () => <TodaySection /> },
   { id: 'habits', title: 'Habits', words: 'habit streak journal water workout meditate', render: () => <HabitsSettings /> },
   { id: 'flow', title: 'Rollover, statuses & privacy', words: 'rollover overdue snowball clean slate morning archive status wheel privacy strict images 2-minute sizes xs', render: () => <Round3Settings /> },
-  { id: 'assistant', title: 'Assistant & private notes', words: 'assistant chat ai deepseek voice notes transcript sort private notes scratchpad password fingerprint hello', render: () => <AssistantSettings /> },
+  { id: 'assistant', title: 'Assistant & private notes', words: 'assistant access permission see allow habits goals calendar history chat ai deepseek voice notes transcript sort private notes scratchpad password fingerprint hello', render: () => <AssistantSettings /> },
   { id: 'reminders', title: 'Reminders', words: 'reminder buzz alarm notification vibrate lock screen', render: () => <RemindersSection /> },
   { id: 'contexts', title: 'Categories, contexts & Zen', words: 'context @ list lists place category categories home work wifi energy peak slump zen mute', render: () => <ContextsSection /> },
   { id: 'voice', title: 'Voice', words: 'voice mic catchphrase wake speech', render: () => <VoiceSection /> },

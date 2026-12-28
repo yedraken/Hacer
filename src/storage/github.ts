@@ -1,12 +1,11 @@
 // GitHub as a sync drive: your tasks as Markdown in a (private) repository, every sync a commit.
 // Uses GitHub's REST API (works in the browser; no git binary, no server of ours). Auth is a
 // fine-grained personal access token with "Contents: Read and write" on that repository (or a classic PAT with "repo").
-import { secrets } from '../adapters/secrets';
+import { SECRET_GITHUB, secrets } from '../adapters/secrets';
 import { platform } from '../adapters/platform';
 import { syncLog } from '../sync/syncLog';
 import { ConflictError, NotFoundError, StorageAuthError, StorageOfflineError, type ListResult, type RemoteEntry, type StorageAdapter } from './storageAdapter';
 
-export const SECRET_GITHUB = 'github_token';
 const API = 'https://api.github.com';
 const LS_TOKEN = 'hacer.githubToken';
 const LS_REPO = 'hacer.githubRepo';

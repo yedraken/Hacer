@@ -73,6 +73,7 @@ function makeMemDb(): LocalDb {
       files.delete(p);
       emitFiles();
     },
+    modifyAll: async (change) => { const r = change([...files.values()]); r.forget?.forEach((p) => files.delete(p)); r.put.forEach((f) => files.set(f.path, f)); },
     modify: async (p, change) => {
       const r = change(files.get(p));
       if (r === null) files.delete(p);

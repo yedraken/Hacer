@@ -1,13 +1,12 @@
 // Encryption state for the cloud mirror: off, locked (encrypted remotely, no passphrase yet), unlocked.
 import { platform } from '../adapters/platform';
-import { secrets } from '../adapters/secrets';
+import { SECRET_PASSPHRASE, secrets } from '../adapters/secrets';
 import type { StorageAdapter } from '../storage/storageAdapter';
 import { NotFoundError } from '../storage/storageAdapter';
 import { CONFIG_PATH, LockedError, decryptText, encryptText, isEncrypted, newConfig, unlockConfig, type CryptoConfig } from './crypto';
 
 export type EncryptionState = 'unknown' | 'off' | 'locked' | 'unlocked';
 
-const SECRET_PASS = 'sync_passphrase';
 const listeners = new Set<(s: EncryptionState) => void>();
 
 let state: EncryptionState = 'unknown';
@@ -50,7 +49,7 @@ export const encryption = {
     if (state === 'unlocked' && key) return true; // still on, still unlocked
     // Native: try a remembered passphrase from the OS keystore.
     if (platform !== 'web') {
-      const saved = await secrets.get(SECRET_PASS).catch(() => null);
+      const saved = await secrets.get(SECRET_PASSPHRASE).catch(() => null);
       if (saved) {
         try {
           key = await unlockConfig(config, saved);
@@ -68,7 +67,7 @@ export const encryption = {
   async unlock(passphrase: string, remember: boolean): Promise<void> {
     if (!config) throw new Error('Encryption is not set up');
     key = await unlockConfig(config, passphrase); // throws WrongPassphraseError
-    if (remember && platform !== 'web') await secrets.set(SECRET_PASS, passphrase);
+    if (remember && platform !== 'web') await secrets.set(SECRET_PASSPHRASE, passphrase);
     set('unlocked');
   },
 
@@ -78,7 +77,7 @@ export const encryption = {
     await adapter.upload(CONFIG_PATH, JSON.stringify(made.config, null, 2), null);
     config = made.config;
     key = made.key;
-    if (remember && platform !== 'web') await secrets.set(SECRET_PASS, passphrase);
+    if (remember && platform !== 'web') await secrets.set(SECRET_PASSPHRASE, passphrase);
     set('unlocked');
   },
 
@@ -87,14 +86,14 @@ export const encryption = {
     await adapter.remove(CONFIG_PATH).catch(() => {});
     config = null;
     key = null;
-    await secrets.remove(SECRET_PASS).catch(() => {});
+    await secrets.remove(SECRET_PASSPHRASE).catch(() => {});
     set('off');
   },
 
   /** Forget the key on this device (e.g. sign-out). */
   async lock(): Promise<void> {
     key = null;
-    await secrets.remove(SECRET_PASS).catch(() => {});
+    await secrets.remove(SECRET_PASSPHRASE).catch(() => {});
     set(config ? 'locked' : 'unknown');
   },
 

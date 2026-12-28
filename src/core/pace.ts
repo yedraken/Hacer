@@ -2,7 +2,7 @@
 // keep putting off, and what still fits before bed. All worked out on the device from the task history.
 import { lengthOf } from './timers';
 import { addDays, daysBetween, ymd } from './dates';
-import { clockOf, isDeadlinePart } from './dayparts';
+import { clockOf, isDeadlinePart, partAt } from './dayparts';
 import { completionTime, timeSpent, type HistoryEvent } from './history';
 import { tokenize } from './normalize';
 import { isDeferred, isOpen, isStarred, type CalendarBusy } from './planner';
@@ -179,6 +179,54 @@ export function nextRoomyDay(load: Map<string, number>, limit: number, now: Date
   const day = days.find((d) => (load.get(d) ?? 0) < limit) ?? days[0];
   load.set(day, (load.get(day) ?? 0) + 1);
   return day;
+}
+
+/** Today ends when you go to bed. */
+export const bedtime = (now: Date): Date => partAt(ymd(now), 'before_bed');
+
+/** Minutes of tasks finished today. */
+export const doneToday = (tasks: Task[], logs: Logs, now: Date): number =>
+  tasks.filter((t) => t.status === 'done' && completionTime(t, logs.get(t.id))?.toDateString() === now.toDateString()).reduce((s, t) => s + (timeSpent(logs.get(t.id) ?? []) ?? lengthOf(t)), 0);
+
+/** Minutes left of a normal day for you, after what you've done today; null when there's not enough to go on. */
+export const usualRoom = (typical: number | null, tasks: Task[], logs: Logs, now: Date): number | null => (typical === null ? null : Math.max(0, typical - doneToday(tasks, logs, now)));
+
+export interface RestOfDay extends DayPlan {
+  /** Minutes of everything still meant for today. */
+  planned: number;
+  until: Date;
+  minutesOf: (t: Task) => number;
+  /** `left` is what's left of a normal day for you, rather than the time until bed. */
+  usual: boolean;
+}
+
+/** The same plan the evening card and "See what can wait" make, for the assistant. */
+export function restOfDay(p: { tasks: Task[]; archived?: Task[]; logs: Logs; locked: Set<string>; busy: CalendarBusy[]; now: Date; evening: boolean; focusLimit: number; learn: boolean; relax?: number; keep?: string[]; move?: string[] }): RestOfDay {
+  const all = p.learn ? [...p.tasks, ...(p.archived ?? [])] : [];
+  const samples = paceSamples(all, p.logs);
+  const minutesOf = (t: Task) => usualTime(t, samples)?.minutes ?? lengthOf(t);
+  const until = bedtime(p.now);
+  const limit = Math.max(3, p.focusLimit);
+  const usually = p.evening ? null : usualRoom(typicalDay(all, p.logs, p.now), p.tasks, p.logs, p.now);
+  const clock = minutesLeft(p.now, until, p.busy);
+  const room = Math.max(0, Math.min(clock, usually ?? Infinity) - (p.relax ?? 0));
+  const plan = planRest({ tasks: p.tasks, locked: p.locked, now: p.now, until, busy: p.busy, minutesOf, limit, atMost: room });
+  const planned = [...plan.keep, ...plan.wait.map((w) => w.task)].reduce((s, t) => s + minutesOf(t), 0);
+  // What was asked for by name comes before what would fit.
+  const load = new Map<string, number>();
+  for (const t of p.tasks) if (isOpen(t) && t.due_date) load.set(t.due_date, (load.get(t.due_date) ?? 0) + 1);
+  for (const w of plan.wait) if (w.to) load.set(w.to, (load.get(w.to) ?? 0) + 1);
+  const staying = plan.wait.filter((w) => p.keep?.includes(w.task.id)).map((w) => w.task);
+  const going = plan.keep.filter((t) => p.move?.includes(t.id) && !p.keep?.includes(t.id));
+  return {
+    left: room,
+    keep: [...plan.keep.filter((t) => !going.includes(t)), ...staying],
+    wait: [...plan.wait.filter((w) => !staying.includes(w.task)), ...going.map((task) => ({ task, to: task.recurrence ? null : nextRoomyDay(load, limit, p.now) }))],
+    planned,
+    until,
+    minutesOf,
+    usual: usually !== null && usually < clock,
+  };
 }
 
 // ---------- what you keep putting off ----------

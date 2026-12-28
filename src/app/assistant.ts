@@ -8,13 +8,19 @@ import { keyVault } from '../ai/keyVault';
 import { PROVIDERS, detectProvider, isSafeBaseUrl, keyLooksValid, type ProviderId } from '../ai/providers';
 import { platform } from '../adapters/platform';
 import { localDb } from '../storage/db';
+import type { LocalFile } from '../storage/repo';
 import {
   CATEGORIES,
   SETTING_SPECS,
+  addDays,
   assistantSystemPrompt,
+  buildWorld,
   contextKey,
   contextsInUse,
   describeMutation,
+  goalsFromFiles,
+  honestReply,
+  isAnswer,
   isLongDictation,
   MAX_SORT_CHARS,
   minimizeTasks,
@@ -23,28 +29,24 @@ import {
   parseAssistantReply,
   projectsOf,
   settingsPatch,
+  taskTemplates,
+  timersOf,
   voiceSystemPrompt,
   type Chip,
+  type MiniTask,
   type Mutation,
+  type MutationOf,
   type PromptOptions,
   type Task,
+  type World,
 } from '../core';
+import { ActionError, dayPlan, isFeatureAction, learnedFacts, runFeature, undoFeature, type Done, type Undo } from './assistantActions';
+import { externalBusy, readBusy } from './calendarSync';
 import { getRuntime, remoteFolders, switchCloud } from './runtime';
 import { cleanPhrase, phraseProblem, settings, type AppSettings } from './settings';
 import { showSnackbar } from './events';
-import { metasFromFiles, tasksFromFiles, type TaskService } from './taskService';
-
-export interface Undo {
-  restore: { path: string; content: string | null }[];
-  /** Settings as they were before (top-level keys). */
-  settings?: Record<string, unknown>;
-  /** Where a deleted task went in the bin. */
-  bin?: string;
-  /** The task whose calendar event this change added (Undo removes the event)… */
-  calendarAdded?: string;
-  /** …or removed (Undo adds it back). */
-  calendarRemoved?: string;
-}
+import { habitsFromFiles, logsFromFiles, metasFromFiles, tasksFromFiles, type TaskService } from './taskService';
+import { timers } from './timers';
 
 export type ActionState = 'proposed' | 'applied' | 'undone' | 'failed' | 'skipped';
 export interface Action {
@@ -55,10 +57,9 @@ export interface Action {
   undo?: Undo;
   /** Why it couldn't be done, in plain words. */
   note?: string;
+  /** What the app worked out: progress, time left, the day's plan. */
+  answer?: string;
 }
-
-/** A change that couldn't be made, with a message for the user. */
-class ActionError extends Error {}
 
 const here: PromptOptions['platform'] = platform === 'tauri' ? 'windows' : platform === 'capacitor' ? 'android' : 'web';
 
@@ -72,6 +73,8 @@ export interface ChatTurn {
   raw?: string;
   actions?: Action[];
   dropped?: number;
+  /** Said by the app under the reply when not everything went through. */
+  note?: string;
   error?: boolean;
 }
 
@@ -84,6 +87,8 @@ export interface VoiceNote {
   status: 'sorting' | 'ready' | 'failed';
   summary?: string;
   actions: Action[];
+  /** What it wanted to do but can't, and why. */
+  refused?: string[];
   error?: string;
 }
 
@@ -116,10 +121,10 @@ function load() {
 const saveChat = () => localDb.kv.set(CHAT_KEY, chat.slice(-MAX_TURNS));
 const saveVoice = () => localDb.kv.set(VOICE_KEY, voice.slice(0, 30));
 
-async function context(): Promise<{ tasks: Task[]; byId: Map<string, Task>; projects: string[] }> {
+async function context(): Promise<{ files: LocalFile[]; tasks: Task[]; byId: Map<string, Task>; projects: string[] }> {
   const files = await localDb.files.all();
   const tasks = tasksFromFiles(files);
-  return { tasks, byId: new Map(tasks.map((t) => [t.id, t])), projects: projectsOf(tasks, [...remoteFolders.get(), ...Object.keys(metasFromFiles(files))]) };
+  return { files, tasks, byId: new Map(tasks.map((t) => [t.id, t])), projects: projectsOf(tasks, [...remoteFolders.get(), ...Object.keys(metasFromFiles(files))]) };
 }
 
 /** Place chips already on tasks ("Home", "Office"), by lower-case name. */
@@ -142,6 +147,26 @@ async function promptOptions(tasks: Task[], withApp: boolean): Promise<PromptOpt
   const contextNames = [...s.contexts.map((c) => c.name)];
   for (const u of contextsInUse(tasks)) if (!contextNames.some((n) => contextKey(n) === u.name)) contextNames.push(u.name);
   return { ...o, settings: s, aiKeys: keyVault.configured(), contexts: contextNames, categories, sync: { provider: s.syncProvider, connected } };
+}
+
+/**
+ * Everything the model gets for one request. Habits, goals, how you work and your calendar only go in when
+ * Settings › Assistant allows it; private notes, task notes and keys never do.
+ */
+async function hydrate(c: Awaited<ReturnType<typeof context>>, chatting: boolean): Promise<{ options: PromptOptions; world: World; minis: MiniTask[]; habitOf: (ref: string) => string }> {
+  const s = settings.get();
+  const access = s.assistantAccess;
+  const now = new Date();
+  const { habits, logs } = habitsFromFiles(c.files);
+  await timers.load().catch(() => {});
+  const learned = access.history ? learnedFacts(c.files, c.tasks) : null;
+  const [options, plan, busy] = await Promise.all([
+    promptOptions(c.tasks, chatting),
+    chatting ? withTimeout(dayPlan(c.files, { seen: access }).then((x) => x.plan), 4000, null) : null,
+    chatting && access.calendar ? withTimeout(readBusy(now, addDays(now, 7)).then((b) => externalBusy(b, c.tasks)), 4000, []) : [],
+  ]);
+  const { lines, world } = buildWorld({ access, now, habits, logs, forgiving: s.forgivingStreaks, goals: goalsFromFiles(c.files), metas: metasFromFiles(c.files), projects: c.projects, templates: taskTemplates(c.files), timers: timersOf(c.tasks, timers.get()), plan, tasks: c.tasks, history: logsFromFiles(c.files), typical: learned?.typical, busy, ...(chatting ? { layout: s.layout } : {}) });
+  return { options: { ...options, access, world: lines }, world, minis: minimizeTasks(c.tasks, now, learned ?? {}), habitOf: (ref) => habits.find((h) => h.id === ref)?.name ?? ref };
 }
 
 const openSettings = (section: string) => window.dispatchEvent(new CustomEvent('open-settings', { detail: section }));
@@ -371,19 +396,25 @@ async function applyApp(m: Mutation, s: TaskService, tasks: Task[]): Promise<Und
 }
 
 /** Runs one change and records how to put things back exactly as they were. */
-async function applyOne(s: TaskService, m: Mutation, byId: Map<string, Task>, tasks: Task[]): Promise<Undo | 'done' | null> {
-  if (
-    m.action === 'CREATE_CONTEXT' ||
-    m.action === 'REMOVE_CONTEXT' ||
-    m.action === 'CREATE_CATEGORY' ||
-    m.action === 'REMOVE_CATEGORY' ||
-    m.action === 'UPDATE_SETTINGS' ||
-    m.action === 'SET_AI_KEY' ||
-    m.action === 'REMOVE_AI_KEY' ||
-    m.action === 'SYNC_NOW' ||
-    m.action === 'OPEN_SETTINGS'
-  )
-    return applyApp(m, s, tasks);
+async function applyOne(s: TaskService, m: Mutation, byId: Map<string, Task>, tasks: Task[]): Promise<Done | null> {
+  if (isFeatureAction(m)) return runFeature(s, m);
+  switch (m.action) {
+    case 'CREATE_TASK':
+    case 'UPDATE_TASK':
+    case 'APPEND_SUBTASKS':
+    case 'COMPLETE_TASK':
+    case 'DELETE_TASK': {
+      const undo = await applyTask(s, m, byId, tasks);
+      return undo && { undo };
+    }
+    default: {
+      const undo = await applyApp(m, s, tasks);
+      return undo === 'done' ? {} : { undo };
+    }
+  }
+}
+
+async function applyTask(s: TaskService, m: MutationOf<'CREATE_TASK' | 'UPDATE_TASK' | 'APPEND_SUBTASKS' | 'COMPLETE_TASK' | 'DELETE_TASK'>, byId: Map<string, Task>, tasks: Task[]): Promise<Undo | null> {
   const before = await s.livePaths();
   const target = m.action === 'CREATE_TASK' ? null : byId.get(m.target_id);
   if (m.action !== 'CREATE_TASK' && !target) return null;
@@ -448,6 +479,7 @@ export async function undoAction(a: Action): Promise<boolean> {
     return true;
   }
   if (u.settings) await writeSettings(u.settings);
+  await undoFeature(svc, u);
   // An event this change added comes out of the calendar while the task still points at it.
   if (u.calendarAdded) await svc.dropCalendarEvent(u.calendarAdded);
   for (const r of u.restore) await svc.writeRaw(r.path, r.content);
@@ -479,13 +511,16 @@ async function runActions(actions: Action[]): Promise<void> {
     for (const a of mine) {
       if (a.state === 'applied') continue;
       a.note = undefined;
+      delete a.answer;
       const r = await applyOne(svc, a.m, byId, tasks).catch((e) => {
         if (e instanceof ActionError) a.note = e.message;
+        else console.error('assistant action', a.m.action, e);
         return null;
       });
       a.state = r ? 'applied' : 'failed';
-      if (r && r !== 'done') a.undo = r;
+      if (r?.undo) a.undo = r.undo;
       else delete a.undo;
+      if (r?.answer) a.answer = r.answer;
     }
   } finally {
     mine.forEach((a) => running.delete(a));
@@ -517,22 +552,29 @@ export const assistant = {
     chat = [...chat, user];
     emit();
     try {
-      const { tasks, byId, projects } = await context();
+      const c = await context();
+      const { byId, projects } = c;
       const history: ChatMessage[] = chat.slice(-SEND_TURNS).filter((t) => !t.error).map((t) => ({ role: t.role, content: t.role === 'assistant' ? (t.raw ?? JSON.stringify({ chat_reply: t.text, mutations: [] })) : (t.prompt ?? t.text) }));
       while (history[0]?.role === 'assistant') history.shift();
-      const options = await promptOptions(tasks, true);
+      const { options, world, minis, habitOf } = await hydrate(c, true);
       let reply = null;
       let raw = '';
       for (let i = 0; i < 2 && !reply; i++) {
-        raw = await chatJson(assistantSystemPrompt(minimizeTasks(tasks), projects, new Date(), options), history, settings.get().ai);
-        reply = parseAssistantReply(raw, new Set(byId.keys()), options.categories);
+        raw = await chatJson(assistantSystemPrompt(minis, projects, new Date(), options), history, settings.get().ai);
+        reply = parseAssistantReply(raw, new Set(byId.keys()), options.categories, new Date(), world);
       }
       if (!reply) throw new Error('unreadable reply');
       const titleOf = (id: string) => `“${byId.get(id)?.title ?? 'a task'}”`;
-      const actions: Action[] = reply.mutations.map((m) => ({ m, label: describeMutation(m, titleOf), state: 'proposed' }));
-      const turn: ChatTurn = { id: uid(), role: 'assistant', text: reply.chat_reply || mutationSummary(reply.mutations), raw: JSON.stringify({ chat_reply: reply.chat_reply, mutations: reply.mutations }), actions, dropped: reply.dropped };
-      // Auto-apply skips what can't be undone (removing a key): that waits for a tap.
-      if (settings.get().assistantAutoApply) await runActions(actions.filter((a) => !needsTap(a.m)));
+      const actions: Action[] = reply.mutations.map((m) => ({ m, label: describeMutation(m, titleOf, habitOf), state: 'proposed' }));
+      // Auto-apply skips what can't be undone (removing a key): that waits for a tap. Looking something up never does.
+      const auto = settings.get().assistantAutoApply;
+      await runActions(actions.filter((a) => isAnswer(a.m) || (auto && !needsTap(a.m))));
+      // The model wrote its reply before any of this ran, so what the user reads is checked against what happened.
+      const count = (state: ActionState) => actions.filter((a) => a.state === state).length;
+      const shown = honestReply(reply.chat_reply || mutationSummary(reply.mutations), { ok: count('applied'), waiting: count('proposed'), failed: actions.filter((a) => a.state === 'failed').map((a) => a.note ?? `Couldn’t do this: ${a.label}.`), refused: reply.refused });
+      // Next time it also sees which of its changes went through.
+      const results = actions.map((a) => (a.state === 'failed' ? `failed: ${a.note ?? 'unknown'}` : a.state === 'proposed' ? 'waiting for the user to tap Apply' : 'done'));
+      const turn: ChatTurn = { id: uid(), role: 'assistant', text: shown.text, ...(shown.note ? { note: shown.note } : {}), raw: JSON.stringify({ chat_reply: reply.chat_reply, mutations: reply.mutations, ...(results.length ? { results } : {}), ...(reply.refused.length ? { refused: reply.refused } : {}) }), actions, dropped: reply.dropped };
       chat = [...chat, turn];
     } catch (e) {
       chat = [...chat, { id: uid(), role: 'assistant', text: e instanceof Error && e.message === 'unreadable reply' ? 'The AI sent something I couldn’t read. Try asking again.' : errorText(e), error: true }];
@@ -604,18 +646,20 @@ export const assistant = {
       note.actions = note.actions.filter((a) => a.state === 'applied');
       emit();
       try {
-        const { tasks, byId, projects } = await context();
-        const voiceOpts = await promptOptions(tasks, false);
+        const c = await context();
+        const { byId, projects } = c;
+        const { options: voiceOpts, world, minis, habitOf } = await hydrate(c, false);
         let reply = null;
         for (let i = 0; i < 2 && !reply; i++) {
           const text = note.transcript.length > MAX_SORT_CHARS ? `${note.transcript.slice(0, MAX_SORT_CHARS)}\n[…cut: the text was too long]` : note.transcript;
-          const raw = await chatJson(voiceSystemPrompt(minimizeTasks(tasks), projects, new Date(), note.source ?? 'voice', voiceOpts), [{ role: 'user', content: text }], settings.get().ai, 3000);
-          reply = parseAssistantReply(raw, new Set(byId.keys()), voiceOpts.categories);
+          const raw = await chatJson(voiceSystemPrompt(minis, projects, new Date(), note.source ?? 'voice', voiceOpts), [{ role: 'user', content: text }], settings.get().ai, 3000);
+          reply = parseAssistantReply(raw, new Set(byId.keys()), voiceOpts.categories, new Date(), world);
         }
         if (!reply) throw new Error('unreadable reply');
         const titleOf = (tid: string) => `“${byId.get(tid)?.title ?? 'a task'}”`;
         note.summary = reply.summary ?? reply.chat_reply;
-        note.actions = [...note.actions, ...reply.mutations.map((m) => ({ m, label: describeMutation(m, titleOf), state: 'proposed' as const }))];
+        note.refused = reply.refused;
+        note.actions = [...note.actions, ...reply.mutations.map((m) => ({ m, label: describeMutation(m, titleOf, habitOf), state: 'proposed' as const }))];
         note.status = 'ready';
       } catch (e) {
         note.status = 'failed';

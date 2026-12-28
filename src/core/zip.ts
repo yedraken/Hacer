@@ -80,7 +80,7 @@ export function zip(files: { name: string; content: string; mtime?: number }[]):
   return out;
 }
 
-/** Reads a ZIP archive (stored or deflate) back into UTF-8 text files for backup restore/merge. */
+/** Reads a ZIP archive (stored or deflate) back into UTF-8 text files. Throws unless every file in it is whole. */
 export async function unzip(bytes: Uint8Array): Promise<{ name: string; content: string; mtime?: number }[]> {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const dec = new TextDecoder();
@@ -97,10 +97,11 @@ export async function unzip(bytes: Uint8Array): Promise<{ name: string; content:
   let pos = view.getUint32(eocd + 16, true);
   const files: { name: string; content: string; mtime?: number }[] = [];
 
-  for (let i = 0; i < count && pos + 46 <= bytes.length; i++) {
-    if (view.getUint32(pos, true) !== 0x02014b50) break;
+  for (let i = 0; i < count; i++) {
+    if (pos + 46 > bytes.length || view.getUint32(pos, true) !== 0x02014b50) throw new Error('its list of files is cut off');
     const method = view.getUint16(pos + 10, true);
     const mtime = fromDos(view.getUint16(pos + 14, true), view.getUint16(pos + 12, true));
+    const crc = view.getUint32(pos + 16, true);
     const compSize = view.getUint32(pos + 20, true);
     const nameLen = view.getUint16(pos + 28, true);
     const extraLen = view.getUint16(pos + 30, true);
@@ -109,10 +110,11 @@ export async function unzip(bytes: Uint8Array): Promise<{ name: string; content:
     const name = dec.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
     pos += 46 + nameLen + extraLen + commentLen;
     if (name.endsWith('/')) continue; // folder entry
-    if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) continue;
+    if (localOffset + 30 > bytes.length || view.getUint32(localOffset, true) !== 0x04034b50) throw new Error(`${name} is missing`);
     const lNameLen = view.getUint16(localOffset + 26, true);
     const lExtraLen = view.getUint16(localOffset + 28, true);
     const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+    if (dataStart + compSize > bytes.length) throw new Error(`${name} is cut off`);
     const raw = bytes.subarray(dataStart, dataStart + compSize);
     let plain: Uint8Array;
     if (method === 0) {
@@ -120,12 +122,14 @@ export async function unzip(bytes: Uint8Array): Promise<{ name: string; content:
     } else if (method === 8 && typeof DecompressionStream !== 'undefined') {
       const ds = new DecompressionStream('deflate-raw');
       const w = ds.writable.getWriter();
-      void w.write(raw.slice());
-      void w.close();
+      // A damaged stream is reported by the reader below.
+      w.write(raw.slice()).catch(() => {});
+      w.close().catch(() => {});
       plain = new Uint8Array(await new Response(ds.readable).arrayBuffer());
     } else {
       throw new Error(`Unsupported ZIP compression method (${method}) for ${name}`);
     }
+    if (crc32(plain) !== crc) throw new Error(`${name} is damaged`);
     files.push({ name: name.startsWith('/') ? name : `/${name}`, content: dec.decode(plain), ...(mtime ? { mtime } : {}) });
   }
   return files;

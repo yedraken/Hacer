@@ -33,6 +33,12 @@ export function createLocalDb(name: string): LocalDb {
           if (next === null) await db.files.delete(p);
           else if (next) await db.files.put(next);
         }),
+      modifyAll: (change) =>
+        db.transaction('rw', db.files, async () => {
+          const { put, forget } = change(await db.files.toArray());
+          if (forget?.length) await db.files.bulkDelete(forget);
+          if (put.length) await db.files.bulkPut(put);
+        }),
       subscribe: (cb) => live(() => db.files.toArray(), cb),
     },
     captures: {
@@ -52,6 +58,9 @@ export function createLocalDb(name: string): LocalDb {
     },
   };
 }
+
+/** Delete a database by name; fine if there isn't one. */
+export const deleteDb = (name: string): Promise<void> => Dexie.delete(name);
 
 /** One-time copy from the database the app used under its old name. */
 export async function copyLegacyDb(oldName: string, target: LocalDb): Promise<boolean> {

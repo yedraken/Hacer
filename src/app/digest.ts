@@ -1,9 +1,10 @@
 // Daily digests (A11). The notification text is built locally so it always arrives on time;
 // the AI briefing (Stage 3, exact prompt) is written when you open Focus Mode, then cached for the day (D12).
-import { DIGEST_PROMPT, DECAY_PROMPT, chatText } from '../ai/llm';
-import { lengthOf, completionTime, decayStage, isDeepWork, isQuickWin, lastTouched, planToday, todayStr, whenLabel, type CalendarBusy, type HistoryEvent, type Task } from '../core';
+import { DIGEST_EXTRAS, DIGEST_PROMPT, DECAY_PROMPT, chatText } from '../ai/llm';
+import { goalFacts, goalsFromFiles, habitFacts, isForToday, settledToday, lengthOf, completionTime, decayStage, isDeepWork, isQuickWin, lastTouched, planToday, todayStr, whenLabel, type CalendarBusy, type HistoryEvent, type Task } from '../core';
 import { localDb } from '../storage/db';
 import { settings, type Digest } from './settings';
+import { habitsFromFiles, metasFromFiles } from './taskService';
 
 export interface DigestContent {
   title: string;
@@ -46,7 +47,28 @@ export interface Briefing {
   fromAi: boolean;
 }
 
-/** Stage 3: top 5 tasks as one line each; nothing else leaves the device. Cached per day. */
+/**
+ * Today's habits and your goals in a line each, in the same words the assistant gets, and only if it may see
+ * them (Settings › Assistant).
+ */
+async function briefingExtras(now = new Date()): Promise<string[]> {
+  const { assistantAccess: access, forgivingStreaks } = settings.get();
+  const files = await localDb.files.all();
+  const out: string[] = [];
+  if (access.habits) {
+    const { habits, logs } = habitsFromFiles(files);
+    const due = habits.filter((h) => isForToday(h, now) && !settledToday(h, logs, now)).slice(0, 5);
+    if (due.length) out.push('Habits for today:', ...due.map((h) => habitFacts(h, logs, now, forgivingStreaks)).map((h) => `- ${h.name} · ${h.goal} · ${h.streak} in a row${h.small ? ` · small version: ${h.small}` : ''}`));
+  }
+  if (access.goals) {
+    const metas = metasFromFiles(files);
+    const goals = Object.entries(goalsFromFiles(files)).slice(0, 3);
+    if (goals.length) out.push('Goals:', ...goals.map(([name, g]) => goalFacts(name, g, metas[name]?.goal_date, () => undefined, now)).map((g) => `- ${g.goal} · ${g.pace ?? g.progress}`));
+  }
+  return out;
+}
+
+/** Stage 3: top 5 tasks as one line each, plus habits and goals if allowed; nothing else leaves the device. Cached per day. */
 export async function morningBriefing(tasks: Task[], force = false): Promise<Briefing> {
   const key = `briefing-${todayStr()}`;
   const cached = await localDb.kv.get<Briefing>(key);
@@ -54,7 +76,8 @@ export async function morningBriefing(tasks: Task[], force = false): Promise<Bri
   const plan = planToday({ tasks, locked: new Set(), limit: Math.max(5, settings.get().focusLimit) });
   const top = [...plan.fixed, ...plan.due, ...plan.loose, ...plan.suggested].slice(0, 5);
   const lines = top.map((t) => `- ${t.title} · ${lengthOf(t)} min · energy ${t.energy_level ?? 'medium'}${t.due_date ? ` · due ${t.due_date}${whenLabel(t) ? ` ${whenLabel(t)}` : ''}` : ''} · ${t.project}`).join('\n');
-  const ai = top.length ? await chatText(DIGEST_PROMPT, lines, settings.get().ai) : null;
+  const extras = top.length ? await briefingExtras().catch(() => []) : [];
+  const ai = top.length ? await chatText(DIGEST_PROMPT + (extras.length ? DIGEST_EXTRAS : ''), [lines, ...extras].join('\n'), settings.get().ai) : null;
   const out: Briefing = ai ? { text: ai, fromAi: true } : { text: localBriefing(top), fromAi: false };
   await localDb.kv.set(key, out);
   return out;
@@ -97,7 +120,9 @@ export async function habitNudge(habits: import('../core').Habit[], logs: Map<st
   const best = habits.map((h) => ({ h, s: streak(h, logs).current })).sort((a, b) => b.s - a.s)[0];
   const worst = habits.map((h) => ({ h, m: missedRun(h, logs) })).sort((a, b) => b.m - a.m)[0];
   const parts = [best?.s ? `The user is on a ${best.s}-day streak for ${best.h.name.toLowerCase()}` : '', worst?.m ? `${best?.s ? 'but' : 'The user'} missed ${worst.h.name.toLowerCase()} for ${worst.m} days` : ''].filter(Boolean);
-  const ai = parts.length ? await chatText(`${parts.join(', ')}. Write a one-sentence encouraging nudge.`, 'Write it now.', settings.get().ai) : null;
+  // The easiest way back in is the small version, if there is one.
+  const small = worst?.m && worst.h.small ? ` Its easy version is “${worst.h.small}”, which counts.` : '';
+  const ai = parts.length && settings.get().assistantAccess.habits ? await chatText(`${parts.join(', ')}.${small} Write a one-sentence encouraging nudge.`, 'Write it now.', settings.get().ai) : null;
   const line = ai ?? localNudge(habits, logs);
   await localDb.kv.set(key, line);
   return line;

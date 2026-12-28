@@ -42,6 +42,8 @@ export interface MirrorOptions {
 const CURSOR_KEY = 'dbx_cursor';
 const LAST_SYNC_KEY = 'last_sync';
 const FOLDERS_KEY = 'dbx_folders';
+/** Newest version of each file this device has seen (drives that number their versions). */
+const SEEN_KEY = 'sync_seen';
 const DEBOUNCE_MS = 3_000;
 const RETRY_MS = [5_000, 15_000, 60_000, 300_000];
 
@@ -52,6 +54,11 @@ const isTask = (p: string) => {
   return !isDrop(p) && (l.endsWith('.md') || l.endsWith('/_project.yaml') || isHistoryPath(p) || l === '/_trash/_index.json' || (l.startsWith('/_config/') && /\.(json|ya?ml)$/.test(l)) || (l.startsWith('/_attachments/') && /\.b64$/.test(l)) || (l.startsWith('/private_notes/') && (l.endsWith('.md.enc') || l.endsWith('/_vault.json'))));
 };
 const idOf = (content: string) => /^id:\s*["']?([^"'\s]+)/m.exec(content)?.[1] ?? null;
+
+interface Seen {
+  store: string;
+  v: Record<string, { v: number; gone?: true }>;
+}
 
 export class Mirror {
   private running = false;
@@ -64,6 +71,8 @@ export class Mirror {
   private cursor: string | null = null;
   /** This sync took in something newer than the listing it started from. */
   private readAhead = false;
+  private seen: Seen | null = null;
+  private seenChanged = false;
 
   constructor(private o: MirrorOptions) {}
 
@@ -126,6 +135,8 @@ export class Mirror {
     syncLog.info(next.name, 'switch', `Switched sync provider from ${prevName} to ${next.name}`);
     await this.reset();
     await this.o.kv.del(FOLDERS_KEY);
+    this.seen = null;
+    await this.o.kv.del(SEEN_KEY);
     for (const f of await this.o.files.all()) {
       if (f.deleted) await this.o.files.remove(f.path);
       else if (f.rev || !f.dirty) await this.o.files.put({ ...f, rev: null, dirty: true });
@@ -188,11 +199,11 @@ export class Mirror {
         return;
       }
       this.readAhead = false;
-      const pullStats = await this.pull();
+      const pullStats = await this.pull().finally(() => this.saveSeen());
       // Cut off half-way (offline, app closed), we don't know where we are: list everything next time.
       const tracks = !!this.o.adapter.currentCursor;
       if (tracks && (await this.o.files.all()).some((f) => f.dirty || f.deleted)) await this.reset();
-      const pushStats = await this.push();
+      const pushStats = await this.push().finally(() => this.saveSeen());
       for (const d of pullStats.drops) await this.claimDrop(d);
       // If the adapter tracks its own cursor after our pushes (e.g. GitHub commit SHA / FileSync), persist it.
       if (tracks) {
@@ -237,8 +248,45 @@ export class Mirror {
     }
   }
 
+  // ---------- an older copy of a shared file put in place of the newer one ----------
+
+  private async loadSeen(store: string | undefined): Promise<void> {
+    if (!store) {
+      this.seen = null;
+      return;
+    }
+    if (!this.seen) this.seen = (await this.o.kv.get<Seen>(SEEN_KEY)) ?? null;
+    if (this.seen?.store !== store) this.seen = { store, v: {} };
+  }
+  private note(path: string, version: number | undefined, gone = false): void {
+    if (!this.seen || version === undefined || version < (this.seen.v[path.toLowerCase()]?.v ?? 0)) return;
+    this.seen.v[path.toLowerCase()] = { v: version, ...(gone ? { gone: true as const } : {}) };
+    this.seenChanged = true;
+  }
+  private async saveSeen(): Promise<void> {
+    if (!this.seen || !this.seenChanged) return;
+    this.seenChanged = false;
+    await this.o.kv.set(SEEN_KEY, this.seen);
+  }
+  /** The drive has a version from before the one we already had from it. A restore is a new version, so it isn't this. */
+  private isStale(path: string, version: number | undefined): boolean {
+    const known = this.seen?.v[path.toLowerCase()];
+    return version !== undefined && !!known && version < known.v;
+  }
+
+  private async send(path: string, content: string, rev: string | null): Promise<{ rev: string }> {
+    const r = await this.o.adapter.upload(path, content, rev);
+    this.note(path, r.version);
+    return r;
+  }
+  private async erase(path: string, rev: string | null): Promise<void> {
+    const r = await this.o.adapter.remove(path, rev);
+    if (r) this.note(path, r.version, true);
+  }
+
   private async pull(): Promise<{ drops: RemoteEntry[]; downloaded: number; deleted: number }> {
     const r = await this.o.adapter.list(this.cursor);
+    await this.loadSeen(r.store);
     // These only report the net change since the cursor. Cut off half-way with the old cursor kept, a file we
     // already took that's deleted before the next try would never be mentioned: list everything then.
     if (this.o.adapter.currentCursor && r.files.length) await this.reset();
@@ -257,8 +305,12 @@ export class Mirror {
         if (f.rev && !f.dirty && !f.deleted && !remote.has(f.path.toLowerCase())) {
           // A shared backup file also says what was deleted. Missing without being deleted means another
           // device's older copy of the file replaced ours (OneDrive, Syncthing…): put the task back.
-          if (r.deletions && !r.deletions.has(f.path.toLowerCase())) await this.o.files.modify(f.path, (now) => now && !now.deleted ? { ...now, rev: null, dirty: true } : undefined);
-          else if (await this.dropLocal(f.path)) deleted++;
+          const deletedAt = r.deletions?.get(f.path.toLowerCase());
+          if (r.deletions && (deletedAt === undefined || this.isStale(f.path, deletedAt))) await this.o.files.modify(f.path, (now) => now && !now.deleted ? { ...now, rev: null, dirty: true } : undefined);
+          else if (await this.dropLocal(f.path)) {
+            this.note(f.path, deletedAt, true);
+            deleted++;
+          }
         } else if (f.rev && !remote.has(f.path.toLowerCase())) {
           // Edited here, gone there: goes back up as new. Deleted on both: nothing left to do.
           await this.o.files.modify(f.path, (now) => (!now || now.deleted ? null : { ...now, rev: null }));
@@ -287,7 +339,17 @@ export class Mirror {
         continue;
       }
       const f = byLower.get(lower);
-      if (f && f.rev === e.rev) continue;
+      if (this.isStale(e.path, e.version) && f?.rev !== e.rev && !(f && isLazyStub(f.content))) {
+        syncLog.warn(this.o.adapter.name, 'sync', `An older copy of ${e.path} came back; keeping the newer one`);
+        // Ours goes over it (or it's deleted again), based on the old copy that's there now.
+        if (f) await this.o.files.modify(f.path, (now) => (now ? { ...now, rev: e.rev, dirty: !now.deleted } : undefined));
+        else if (this.seen?.v[lower]?.gone) await this.erase(e.path, e.rev).catch((err) => { if (!(err instanceof NotFoundError || err instanceof ConflictError)) throw err; });
+        if (f || this.seen?.v[lower]?.gone) continue;
+      }
+      if (f && f.rev === e.rev) {
+        this.note(e.path, e.version);
+        continue;
+      }
       if (f && (f.dirty || f.deleted)) continue; // resolved during push
       // Lazy attachment sync: store a tiny stub instead of downloading megabytes eagerly; fetched on tap.
       if (isAttachmentPath(e.path)) {
@@ -300,6 +362,7 @@ export class Mirror {
           deleted: false,
           mtime: e.serverModified,
         });
+        this.note(e.path, e.version);
         downloaded++;
         continue;
       }
@@ -311,7 +374,8 @@ export class Mirror {
         await this.o.files.modify(f.path, (now) => ((mine = now), null));
         if (mine?.dirty) await this.o.files.put({ ...mine, path: e.path });
       }
-      await this.putPulled({ path: e.path, content, rev: dl.rev, dirty: false, deleted: false, mtime: e.serverModified, base: content });
+      await this.putPulled({ path: e.path, content, rev: dl.rev, dirty: false, deleted: false, mtime: e.serverModified, base: content, syncedAt: Date.now() });
+      this.note(e.path, e.version);
       downloaded++;
     }
     // Desktop Dropbox / Drive clients leave "(… conflicted copy …)" files when two devices save at
@@ -358,19 +422,24 @@ export class Mirror {
     try {
       const dl = await this.o.adapter.download(path);
       const content = await this.codec.decode(dl.content);
-      await this.o.files.put({
-        path,
-        content,
-        rev: dl.rev,
-        dirty: false,
-        deleted: false,
-        mtime: Date.now(),
-        base: content,
-      });
+      // Only in place of the placeholder: replaced or deleted meanwhile, that stays.
+      await this.o.files.modify(path, (now) => (!now || (!now.deleted && isLazyStub(now.content)) ? { path, content, rev: dl.rev, dirty: false, deleted: false, mtime: now?.mtime ?? Date.now(), base: content, syncedAt: Date.now() } : undefined));
       return content;
     } catch {
       return null;
     }
+  }
+
+  /** Download every attachment that's only a placeholder here. Returns the ones that couldn't be fetched. */
+  async fetchAttachments(onProgress?: (done: number, total: number) => void): Promise<string[]> {
+    const pending = (await this.o.files.all()).filter((f) => !f.deleted && isLazyStub(f.content));
+    const missing: string[] = [];
+    for (const [i, f] of pending.entries()) {
+      onProgress?.(i, pending.length);
+      const content = await this.fetchFileNow(f.path);
+      if (content === null || isLazyStub(content)) missing.push(f.path);
+    }
+    return missing;
   }
 
   private async push(): Promise<{ uploaded: number; deleted: number; merged: number }> {
@@ -399,7 +468,7 @@ export class Mirror {
     const gone = () => this.o.files.modify(f.path, (now) => (!now || now.deleted ? null : { ...now, rev: null, base: undefined, dirty: true }));
     if (!f.rev) return gone();
     try {
-      await this.o.adapter.remove(f.path, f.rev);
+      await this.erase(f.path, f.rev);
       await gone();
     } catch (e) {
       if (e instanceof NotFoundError) return gone();
@@ -407,7 +476,7 @@ export class Mirror {
         // Edited elsewhere after we deleted: keep their newer version.
         const theirs = await this.fetchRemote(f.path);
         if (!theirs) return gone();
-        return this.o.files.modify(f.path, (now) => (now && !now.deleted ? undefined : { ...f, content: theirs.content, base: theirs.content, rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now() }));
+        return this.o.files.modify(f.path, (now) => (now && !now.deleted ? undefined : { ...f, content: theirs.content, base: theirs.content, rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now(), syncedAt: Date.now() }));
       }
       throw e;
     }
@@ -440,11 +509,11 @@ export class Mirror {
   private uploaded(path: string, sent: LocalFile, content: string, rev: string): Promise<void> {
     return this.o.files.modify(path, (now) => {
       // Deleted (or moved) while it was uploading: the cloud's copy has to go too.
-      if (!now) return { ...sent, content, rev, base: content, dirty: false, deleted: true, mtime: Date.now() };
+      if (!now) return { ...sent, content, rev, base: content, syncedAt: Date.now(), dirty: false, deleted: true, mtime: Date.now() };
       // With changes from elsewhere in it, a delete here has to look again (old rev → conflict).
       if (now.deleted) return content === sent.content ? { ...now, rev } : undefined;
-      if (now.content === sent.content) return { ...now, content, rev, base: content, dirty: false };
-      return { ...now, content: this.combine(path, sent.content, now.content, content) ?? now.content, rev, base: content, dirty: true };
+      if (now.content === sent.content) return { ...now, content, rev, base: content, syncedAt: Date.now(), dirty: false };
+      return { ...now, content: this.combine(path, sent.content, now.content, content) ?? now.content, rev, base: content, syncedAt: Date.now(), dirty: true };
     });
   }
 
@@ -458,7 +527,7 @@ export class Mirror {
     // can tell our own copy from someone else's.
     if (!f.rev && f.base === undefined) await this.o.files.modify(path, (now) => (now && !now.rev && now.base === undefined ? { ...now, base: f.content } : undefined));
     try {
-      const { rev } = await this.o.adapter.upload(path, await this.codec.encode(f.content), f.rev);
+      const { rev } = await this.send(path, await this.codec.encode(f.content), f.rev);
       await this.uploaded(path, f, f.content, rev);
       return false;
     } catch (e) {
@@ -469,7 +538,7 @@ export class Mirror {
     const theirs = await this.fetchRemote(path);
     if (!theirs) {
       // Deleted elsewhere, edited here: the edit wins.
-      const { rev } = await this.o.adapter.upload(path, await this.codec.encode(f.content), null);
+      const { rev } = await this.send(path, await this.codec.encode(f.content), null);
       await this.uploaded(path, f, f.content, rev);
       return true;
     }
@@ -479,7 +548,7 @@ export class Mirror {
     const isMerged = isHistoryPath(path) || isJournalPath(path) || isTaxonomyPath(path);
     if (!f.rev && !isMerged && f.content !== theirs.content) {
       if (/\/_vault\.json$/i.test(path)) {
-        await this.o.files.put({ path, content: theirs.content, rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now(), base: theirs.content });
+        await this.o.files.put({ path, content: theirs.content, rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now(), base: theirs.content, syncedAt: Date.now() });
         return true;
       }
       if (!mine || mine !== idOf(theirs.content)) return this.keepBoth(path, theirs);
@@ -494,7 +563,7 @@ export class Mirror {
       const theirTime = this.remoteMeta.get(path.toLowerCase())?.serverModified ?? Date.now();
       merged = f.mtime > theirTime ? f.content : theirs.content;
     }
-    const { rev } = merged === theirs.content ? theirs : await this.o.adapter.upload(path, await this.codec.encode(merged), theirs.rev);
+    const { rev } = merged === theirs.content ? theirs : await this.send(path, await this.codec.encode(merged), theirs.rev);
     await this.uploaded(path, f, merged, rev);
     return true;
   }
@@ -509,7 +578,7 @@ export class Mirror {
     let ours: LocalFile | undefined;
     await this.o.files.modify(path, (now) => {
       ours = now;
-      return { path, content: theirs.content, rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now(), base: theirs.content };
+      return { path, content: theirs.content, rev: theirs.rev, dirty: false, deleted: false, mtime: Date.now(), base: theirs.content, syncedAt: Date.now() };
     });
     if (!ours || ours.deleted) return true; // deleted meanwhile
     const moved: LocalFile = { ...ours, path: alt, rev: null, base: undefined, dirty: true };

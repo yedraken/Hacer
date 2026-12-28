@@ -2,7 +2,8 @@ import { DAY_PARTS, PART_LABEL } from './dayparts';
 // S33 assistant: the app settings it may read and change, with the values each one accepts.
 // Pure data and checks; app/assistant.ts applies them (and undoes them) through settings.update.
 // Keys are paths into AppSettings ("reminders.defaultBefore"); tests check they all exist.
-// Never here: AI keys (secrets), the device id, sign-in tokens, encryption passphrases.
+// Never here: AI keys (secrets), the device id, sign-in tokens, encryption passphrases, and what the assistant
+// itself is allowed to see (NOT_FOR_ASSISTANT says why for each setting that's left out).
 
 const TIME = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -69,6 +70,8 @@ export const SETTING_SPECS: Record<string, SettingSpec> = {
   learnTimes: S('Learn how long tasks take', 'true|false', bool),
   askTook: S('Ask how long a finished task took', 'sometimes|always|off', oneOf('sometimes', 'always', 'off')),
   putOffAfter: S('Speak up about tasks put off this many times (0 = never)', '0|2|3|5', oneOf(0, 2, 3, 5)),
+  timerRing: S('A timer that goes off keeps ringing until I answer', 'true|false', bool),
+  blockTimer: S('New calendar blocks start their timer by themselves', 'true|false', bool),
   forgivingStreaks: S('Habit streaks let one missed day go', 'true|false', bool),
   rolloverTime: S('Evening roll-over time', 'HH:MM', time),
   rolloverMode: S('Unfinished tasks', 'snowball|morning|clean', oneOf('snowball', 'morning', 'clean')),
@@ -118,7 +121,29 @@ export const SETTING_SPECS: Record<string, SettingSpec> = {
   'hotkeys.voice': S('Voice hotkey', 'like Ctrl+Shift+V', hotkey, 'windows'),
 };
 
+/** Settings it can't change, and why. A new setting has to go here or in SETTING_SPECS (a test checks). */
+export const NOT_FOR_ASSISTANT: Record<string, string> = {
+  assistantAccess: 'only you decide what it can see',
+  deviceId: 'not a choice',
+  rememberKeys: 'about your AI keys',
+  'ai.custom': 'a web address your key is sent to',
+  layout: 'has its own actions (UPDATE_LAYOUT)',
+  categories: 'has its own actions (CREATE_CATEGORY)',
+  contexts: 'has its own actions (CREATE_CONTEXT)',
+  savedViews: 'made in search',
+  calendarFeed: 'makes a public link',
+  calendarTarget: 'picked from your calendars',
+  energyHours: 'set on a chart',
+  wifiContexts: 'needs the Wi-Fi you’re on',
+  handyPath: 'a file on this computer',
+  contextUntil: 'kept by the app',
+  doneClearedAt: 'kept by the app',
+  sortModes: 'kept by the app',
+  tourDone: 'kept by the app',
+};
+
 export const SETTINGS_SECTIONS: Record<string, string> = {
+  customise: 'Make it yours',
   appearance: 'Appearance',
   ai: 'Sorting & AI',
   calendar: 'Calendar',

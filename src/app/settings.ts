@@ -1,6 +1,6 @@
 // Non-secret, per-device settings (never contain keys; taxonomy synced separately via /_config/taxonomy.json).
 import { DEFAULT_AI_SETTINGS, type AiSettings } from '../ai/providers';
-import { CATEGORIES, cleanLayout, DEFAULT_DAY_TIMES, DEFAULT_LAYOUT, DEFAULT_ENERGY_HOURS, setDayTimes, type Context, type DayPart, type EnergyHours, type Layout, type SavedView } from '../core';
+import { CATEGORIES, cleanLayout, DEFAULT_ACCESS, DEFAULT_DAY_TIMES, DEFAULT_LAYOUT, DEFAULT_ENERGY_HOURS, setDayTimes, type AssistantAccess, type Context, type DayPart, type EnergyHours, type Layout, type SavedView } from '../core';
 import { localDb } from '../storage/db';
 
 export type Theme = 'auto' | 'light' | 'night';
@@ -128,6 +128,8 @@ export interface AppSettings {
   tshirtSizes: boolean;
   /** S33: assistant changes apply straight away (each with Undo). Off = it proposes, you tap Apply. */
   assistantAutoApply: boolean;
+  /** What the assistant may see besides your tasks. Private notes never. */
+  assistantAccess: AssistantAccess;
   /** Voice: long dictation is sorted by AI into actions (long), every recording is (always), or never (off). */
   voiceSort: 'long' | 'always' | 'off';
   /** Settings → Make it yours: which screens, parts and fields show here. Per device: a phone and a PC differ. */
@@ -205,6 +207,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   quickDo: false,
   tshirtSizes: true,
   assistantAutoApply: true,
+  assistantAccess: DEFAULT_ACCESS,
   voiceSort: 'long',
   layout: DEFAULT_LAYOUT,
   learnTimes: true,
@@ -215,6 +218,12 @@ export const DEFAULT_SETTINGS: AppSettings = {
   forgivingStreaks: true,
   eveningPlan: { on: true, time: '20:00' },
 };
+
+/** "Reset settings" says sync stays, so these do: which drive, how often, and Wi-Fi only. */
+const KEPT_ON_RESET = ['deviceId', 'syncProvider', 'syncEvery', 'syncSendAfter', 'syncWifiOnly'] as const satisfies readonly (keyof AppSettings)[];
+export function keptOnReset(saved: Partial<AppSettings> | undefined): Partial<AppSettings> {
+  return Object.fromEntries(KEPT_ON_RESET.flatMap((k) => (saved?.[k] === undefined ? [] : [[k, saved[k]]])));
+}
 
 let current: AppSettings = DEFAULT_SETTINGS;
 const listeners = new Set<(s: AppSettings) => void>();
@@ -237,6 +246,7 @@ export const settings = {
       energyHours: { ...DEFAULT_SETTINGS.energyHours, ...saved?.energyHours },
       dayTimes: { ...DEFAULT_DAY_TIMES, ...saved?.dayTimes },
       layout: cleanLayout(saved?.layout),
+      assistantAccess: { ...DEFAULT_ACCESS, ...saved?.assistantAccess },
       eveningPlan: { ...DEFAULT_SETTINGS.eveningPlan, ...saved?.eveningPlan },
     };
     if (!current.deviceId) {

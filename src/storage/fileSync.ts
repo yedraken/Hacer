@@ -2,25 +2,10 @@
 // Works in two modes:
 //   1. Active sync to a linked `.hacer.json` backup file or a plain Markdown folder
 //      (put it inside OneDrive, Google Drive Desktop, Dropbox, Syncthing, iCloud, or local storage).
-//   2. One-click Download Backup (.hacer.json / .zip) and Upload & Merge-Sync on any device.
+// Backups you download and restore by hand are in app/backup.ts and storage/restore.ts.
 import { platform } from '../adapters/platform';
-import {
-  buildBackup,
-  contentRev,
-  emptyBackup,
-  isHistoryPath,
-  isJournalPath,
-  merge3,
-  mergeJournals,
-  mergeLogs,
-  normalizeSyncPath,
-  parseBackup,
-  serializeBackup,
-  unzip,
-  type HacerBackup,
-} from '../core';
+import { contentRev, emptyBackup, normalizeSyncPath, parseBackup, serializeBackup, type HacerBackup } from '../core';
 import { localDb } from './db';
-import type { FileStore, LocalFile } from './repo';
 import { ConflictError, NotFoundError, StorageAuthError, StorageOfflineError, type ListResult, type RemoteEntry, type StorageAdapter } from './storageAdapter';
 import { syncLog } from '../sync/syncLog';
 
@@ -258,6 +243,7 @@ export class SingleFileSyncAdapter implements StorageAdapter {
 
   private async save(b: HacerBackup): Promise<void> {
     b.updatedAt = Date.now();
+    b.id ??= Math.random().toString(36).slice(2, 12) + Date.now().toString(36);
     await this.transport.write(serializeBackup(b));
   }
 
@@ -269,6 +255,7 @@ export class SingleFileSyncAdapter implements StorageAdapter {
       path: f.path,
       rev: f.rev,
       serverModified: f.serverModified,
+      ...(f.version ? { version: f.version } : {}),
     }));
     const folderSet = new Set<string>();
     for (const f of files) {
@@ -281,7 +268,8 @@ export class SingleFileSyncAdapter implements StorageAdapter {
       folders: [...folderSet],
       cursor: stamp,
       reset: true,
-      deletions: new Set(Object.keys(b.deleted)),
+      deletions: new Map(Object.entries(b.deleted)),
+      ...(b.id ? { store: b.id } : {}),
     };
   }
 
@@ -292,7 +280,7 @@ export class SingleFileSyncAdapter implements StorageAdapter {
     return { content: e.content, rev: e.rev };
   }
 
-  async upload(path: string, content: string, rev: string | null): Promise<{ rev: string }> {
+  async upload(path: string, content: string, rev: string | null): Promise<{ rev: string; version: number }> {
     const norm = normalizeSyncPath(path);
     const key = norm.toLowerCase();
     const b = await this.load();
@@ -300,21 +288,25 @@ export class SingleFileSyncAdapter implements StorageAdapter {
     if (rev === null && existing) throw new ConflictError(path);
     if (rev !== null && (!existing || existing.rev !== rev)) throw new ConflictError(path);
     const nextRev = contentRev(content);
-    b.files[key] = { path: norm, content, rev: nextRev, serverModified: Date.now() };
+    // Later than what it replaces, whatever this device's clock says.
+    const version = Math.max(Date.now(), (existing?.version ?? 0) + 1, (b.deleted[key] ?? 0) + 1);
+    b.files[key] = { path: norm, content, rev: nextRev, serverModified: Date.now(), version };
     delete b.deleted[key];
     await this.save(b);
-    return { rev: nextRev };
+    return { rev: nextRev, version };
   }
 
-  async remove(path: string, rev?: string | null): Promise<void> {
+  async remove(path: string, rev?: string | null): Promise<{ version: number }> {
     const key = normalizeSyncPath(path).toLowerCase();
     const b = await this.load();
     const existing = b.files[key];
     if (!existing) throw new NotFoundError(path);
     if (rev && existing.rev !== rev) throw new ConflictError(path);
     delete b.files[key];
-    b.deleted[key] = Date.now();
+    const version = Math.max(Date.now(), (existing.version ?? 0) + 1);
+    b.deleted[key] = version;
     await this.save(b);
+    return { version };
   }
 
   async createFolder(): Promise<void> {
@@ -530,7 +522,7 @@ export class FileSyncAdapter implements StorageAdapter {
     }
   }
 
-  async upload(path: string, content: string, rev: string | null): Promise<{ rev: string }> {
+  async upload(path: string, content: string, rev: string | null): Promise<{ rev: string; version?: number }> {
     const c = this.requireConfig();
     if (c.mode === 'file') {
       const a = this.singleFileAdapter(c);
@@ -555,13 +547,9 @@ export class FileSyncAdapter implements StorageAdapter {
     return { rev: contentRev(content) };
   }
 
-  async remove(path: string, rev?: string | null): Promise<void> {
+  async remove(path: string, rev?: string | null): Promise<{ version: number } | void> {
     const c = this.requireConfig();
-    if (c.mode === 'file') {
-      const a = this.singleFileAdapter(c);
-      await a.remove(path, rev);
-      return;
-    }
+    if (c.mode === 'file') return this.singleFileAdapter(c).remove(path, rev);
     const cur = await this.download(path);
     if (rev && cur.rev !== rev) throw new ConflictError(path);
     if (c.backend === 'tauri') {
@@ -622,125 +610,4 @@ export class FileSyncAdapter implements StorageAdapter {
       return { ok: false, message: err.message, detail: err.hint || err.detail };
     }
   }
-}
-
-// ---------- Manual one-click Backup Export & Upload-Merge (works on EVERY platform/browser) ----------
-
-export async function downloadBackupJson(filesStore: FileStore = localDb.files): Promise<{ name: string; count: number }> {
-  const all = (await filesStore.all()).filter((f) => !f.deleted);
-  const backup = buildBackup(all);
-  const json = serializeBackup(backup);
-  const date = new Date().toISOString().slice(0, 10);
-  const name = `Hacer-backup-${date}.hacer.json`;
-  if (platform === 'capacitor') {
-    const { TriageNative } = await import('../adapters/nativePlugin');
-    await TriageNative.shareFile({ name, mime: 'application/json', content: json });
-  } else {
-    const url = URL.createObjectURL(new Blob([json], { type: 'application/json;charset=utf-8' }));
-    const a = Object.assign(document.createElement('a'), { href: url, download: name });
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-  }
-  syncLog.info('Backup File', 'export', `Exported backup "${name}" (${all.length} files)`);
-  return { name, count: all.length };
-}
-
-export interface BackupMergeStats {
-  added: number;
-  updated: number;
-  merged: number;
-  unchanged: number;
-  removed: number;
-  /** Older in the backup than here, so left alone. */
-  kept: number;
-}
-
-/**
- * Reads an uploaded `.hacer.json` or `.zip` backup and syncs it into the local store.
- * - `mode: 'merge'` merges tasks field-by-field so nothing is lost on either device; copies older than yours are skipped.
- * - `mode: 'replace'` restores the device to match the backup exactly.
- */
-export async function syncUploadedBackup(
-  input: { name: string; bytes?: Uint8Array; text?: string },
-  filesStore: FileStore = localDb.files,
-  mode: 'merge' | 'replace' = 'merge',
-): Promise<BackupMergeStats> {
-  syncLog.info('Backup File', 'import', `Reading uploaded backup "${input.name}" (mode=${mode})`);
-  let incoming: { path: string; content: string; serverModified: number }[];
-  const isZip = input.name.toLowerCase().endsWith('.zip') || (input.bytes && input.bytes[0] === 0x50 && input.bytes[1] === 0x4b);
-  if (isZip) {
-    const bytes = input.bytes ?? new TextEncoder().encode(input.text ?? '');
-    const entries = await unzip(bytes);
-    incoming = entries.map((e) => ({ path: normalizeSyncPath(e.name), content: e.content, serverModified: e.mtime ?? 0 }));
-  } else {
-    const text = input.text ?? new TextDecoder().decode(input.bytes ?? new Uint8Array());
-    const parsed = parseBackup(text);
-    incoming = Object.values(parsed.files).map((f) => ({ path: f.path, content: f.content, serverModified: f.serverModified }));
-  }
-
-  const local = await filesStore.all();
-  const byLower = new Map<string, LocalFile>(local.filter((f) => !f.deleted).map((f) => [f.path.toLowerCase(), f]));
-  const seen = new Set<string>();
-  const stats: BackupMergeStats = { added: 0, updated: 0, merged: 0, unchanged: 0, removed: 0, kept: 0 };
-
-  for (const inc of incoming) {
-    const key = inc.path.toLowerCase();
-    seen.add(key);
-    const cur = byLower.get(key);
-    if (!cur) {
-      await filesStore.put({ path: inc.path, content: inc.content, rev: null, dirty: true, deleted: false, mtime: inc.serverModified || Date.now(), base: inc.content });
-      stats.added++;
-      continue;
-    }
-    if (cur.content === inc.content) {
-      stats.unchanged++;
-      continue;
-    }
-    if (mode === 'replace') {
-      await filesStore.put({ ...cur, path: inc.path, content: inc.content, dirty: true, deleted: false, mtime: Date.now() });
-      stats.updated++;
-      continue;
-    }
-    // Smart merge
-    if (isJournalPath(inc.path)) {
-      const merged = mergeJournals(cur.content, inc.content);
-      await filesStore.put({ ...cur, content: merged, dirty: true, deleted: false, mtime: Date.now() });
-      stats.merged++;
-    } else if (isHistoryPath(inc.path)) {
-      const merged = mergeLogs(cur.content, inc.content);
-      await filesStore.put({ ...cur, content: merged, dirty: true, deleted: false, mtime: Date.now() });
-      stats.merged++;
-    } else if (inc.path.toLowerCase().endsWith('.md') && !cur.dirty && inc.serverModified + 2000 < cur.mtime) {
-      // The backup's copy is from before the version already synced here, so what differs is what you've
-      // changed since. Merging would read that as the backup's edits and roll them back.
-      stats.kept++;
-    } else if (inc.path.toLowerCase().endsWith('.md')) {
-      const merged = merge3(cur.base ?? null, cur.content, inc.content);
-      await filesStore.put({ ...cur, content: merged, dirty: true, deleted: false, mtime: Date.now() });
-      stats.merged++;
-    } else if (inc.serverModified >= cur.mtime) {
-      await filesStore.put({ ...cur, content: inc.content, dirty: true, deleted: false, mtime: inc.serverModified });
-      stats.updated++;
-    } else {
-      stats.unchanged++;
-    }
-  }
-
-  if (mode === 'replace') {
-    for (const [key, cur] of byLower) {
-      if (!seen.has(key)) {
-        await filesStore.put({ ...cur, deleted: true, dirty: false, mtime: Date.now() });
-        stats.removed++;
-      }
-    }
-  }
-
-  syncLog.info(
-    'Backup File',
-    'import',
-    `Backup ${mode} complete: +${stats.added} added, ${stats.updated} updated, ${stats.merged} merged, ${stats.unchanged} unchanged${stats.removed ? `, -${stats.removed} removed` : ''}`,
-  );
-  return stats;
 }

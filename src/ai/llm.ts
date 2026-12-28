@@ -23,6 +23,9 @@ export const SYSTEM_PROMPT = triagePrompt(CATEGORIES);
 export const DIGEST_PROMPT =
   "You are a productivity coach. Summarize this task list into a friendly, 2-sentence morning briefing. Then list the single most important 'Deep Work' task, followed by 3 'Quick Wins'.";
 
+/** Added to the above when there's more to go on than tasks. */
+export const DIGEST_EXTRAS = " If habits, goals or free time are listed too, work the one that matters most today into those 2 sentences. Use the numbers as given; don't invent any.";
+
 /** Exact from addendum 16. */
 export const DELEGATE_PROMPT = 'Draft a polite, concise email delegating this task to a colleague. Leave a placeholder for their name.';
 
@@ -235,7 +238,7 @@ export async function chatText(system: string, user: string, s: AiSettings): Pro
  * S33 assistant and voice sorting: a conversation that must come back as JSON.
  * Throws the usual Ai* errors so the panel can say what went wrong; strict privacy blocks it.
  */
-export async function chatJson(system: string, messages: ChatMessage[], s: AiSettings, maxTokens = 1600): Promise<string> {
+export async function chatJson(system: string, messages: ChatMessage[], s: AiSettings, maxTokens = 2400): Promise<string> {
   const { settings } = await import('../app/settings');
   if (settings.get().strictPrivacy) throw new AiNotConfiguredError('strict privacy');
   const id = s.triageProvider;

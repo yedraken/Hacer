@@ -1,6 +1,6 @@
 // S33 Assistant panel (Ctrl+/) and voice notes sorted by AI.
 import { useEffect, useReducer, useRef, useState } from 'react';
-import { QUICK_ACTIONS, mutationSummary } from '../core';
+import { ACCESS, QUICK_ACTIONS, accessWords, isAnswer, mutationSummary, type AccessKey } from '../core';
 import { assistant, type Action, type VoiceNote } from '../app/assistant';
 import { useApp } from './ctx';
 import { ICON, Check, FileText, Loader2, Mic, Send, Sparkles, Trash2, Undo2 } from './icons';
@@ -49,9 +49,27 @@ function ActionRow({ a, owner, i, canSkip }: { a: Action; owner: string; i: numb
   );
 }
 
+/** Progress, time left, the day's plan: worked out by the app, shown straight away. */
+function Answers({ actions }: { actions: Action[] }) {
+  const said = actions.filter((a) => a.answer && a.state === 'applied');
+  if (!said.length) return null;
+  return (
+    <div className="mt-1.5 flex flex-col gap-2 rounded-lg border border-rule bg-card px-3.5 py-2.5" data-testid="assistant-answer">
+      {said.map((a, i) => (
+        <p key={i} className="whitespace-pre-wrap break-words text-[14px] leading-relaxed text-ink">
+          {a.answer}
+        </p>
+      ))}
+    </div>
+  );
+}
+
 /** "✨ Created 1 task, changed 2 · Undo" with the changes listed underneath on demand. */
-function ActionPill({ owner, actions, dropped }: { owner: string; actions: Action[]; dropped?: number }) {
+function ActionPill({ owner, actions: all, dropped }: { owner: string; actions: Action[]; dropped?: number }) {
   const [open, setOpen] = useState(false);
+  // Lookups change nothing: there's nothing to undo or apply.
+  const shown = all.map((a, i) => ({ a, i })).filter(({ a }) => !isAnswer(a.m) || a.state === 'failed');
+  const actions = shown.map((x) => x.a);
   if (!actions.length && !dropped) return null;
   const applied = actions.filter((a) => a.state === 'applied');
   const pending = actions.filter((a) => a.state === 'proposed' || a.state === 'undone' || a.state === 'failed');
@@ -75,13 +93,29 @@ function ActionPill({ owner, actions, dropped }: { owner: string; actions: Actio
       </div>
       {open && (
         <ul className="rounded-lg border border-rule bg-card px-3 py-1">
-          {actions.map((a, i) => (
+          {shown.map(({ a, i }) => (
             <ActionRow key={i} a={a} owner={owner} i={i} />
           ))}
           {!!dropped && <li className="py-2 text-[13px] text-pencil">{dropped} change{dropped === 1 ? '' : 's'} ignored (unknown task or bad format).</li>}
         </ul>
       )}
     </div>
+  );
+}
+
+const EXAMPLES = ['I’ve had three glasses of water today', 'Create a goal to save £5,000 by December', 'Use my packing checklist for tomorrow', 'I’m exhausted. Leave me an hour to relax tonight', 'Start my study timer', 'Make Hacer as simple as possible'];
+
+/** One line on what it can see, and where to change that. */
+function Sees({ onChange }: { onChange: () => void }) {
+  const { assistantAccess } = useSettings();
+  const { sees, hidden } = accessWords(assistantAccess);
+  return (
+    <p className="text-[13px] leading-snug text-pencil" data-testid="assistant-sees">
+      Sees your open tasks, settings{sees ? `, ${sees}` : ''}. Doesn’t see {hidden ? `${hidden}, ` : ''}private notes.{' '}
+      <button type="button" className="-my-3 inline-block py-3 underline underline-offset-2 hover:text-ink" onClick={onChange}>
+        Change
+      </button>
+    </p>
   );
 }
 
@@ -92,7 +126,9 @@ function Chat() {
   const [text, setText] = useState('');
   const end = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    end.current?.scrollIntoView({ block: 'end' });
+    // All the way down: the box to type in covers the last bit of the list.
+    const box = end.current?.closest('.overflow-y-auto');
+    box?.scrollTo({ top: box.scrollHeight });
   }, [chat.length, busy]);
   const ready = rt.service.hasAi();
   const send = (t: string, label?: string) => {
@@ -120,9 +156,16 @@ function Chat() {
         </div>
       )}
       {!chat.length && ready && (
-        <p className={note}>
-          Ask about your tasks (“what’s left for today?”), or tell it what to change (“add weekly shop sometime this week every week”, “create a @shopping list”, “remove @shopping”, “remind me every Monday at 9 to put the bins out”, “turn on dark mode”). It sees your open tasks and settings, never your private notes or AI keys. Changes come with an Undo; removing a key waits for your tap.
-        </p>
+        <div className="flex flex-col gap-2" data-testid="assistant-examples">
+          <p className={note}>Ask about your day, or tell it what to change. Every change has Undo. Tap one to try it:</p>
+          <div className="flex flex-col items-start gap-1">
+            {EXAMPLES.map((x) => (
+              <button key={x} type="button" className="min-h-11 rounded-2xl border border-rule bg-card px-3.5 py-2 text-left text-[15px] text-ink hover:border-ink" onClick={() => setText(x)}>
+                {x}
+              </button>
+            ))}
+          </div>
+        </div>
       )}
       <div className="flex flex-col gap-3">
         {chat.map((t) =>
@@ -133,7 +176,13 @@ function Chat() {
           ) : (
             <div key={t.id} className="mr-6 self-start">
               <p className={`whitespace-pre-wrap rounded-2xl rounded-bl-md border px-3.5 py-2 text-[15px] leading-relaxed ${t.error ? 'border-pen-red/40 text-pen-red' : 'border-rule bg-card text-ink'}`}>{t.text}</p>
-              {t.actions && <ActionPill owner={t.id} actions={t.actions} dropped={t.dropped} />}
+              {t.note && (
+                <p role="status" className="mt-1 px-1 text-[14px] text-pen-red" data-testid="assistant-note">
+                  {t.note}
+                </p>
+              )}
+              {t.actions && <Answers actions={t.actions} />}
+              {t.actions && <ActionPill owner={t.id} actions={t.actions} dropped={t.note ? 0 : t.dropped} />}
             </div>
           ),
         )}
@@ -144,7 +193,7 @@ function Chat() {
         )}
         <div ref={end} />
       </div>
-      <div className="sticky bottom-0 mt-auto flex flex-col gap-2 bg-paper pb-1 pt-2">
+      <div className="sticky -bottom-10 -mb-10 mt-auto flex flex-col gap-2 bg-paper pb-4 pt-2">
         <div className="flex gap-1 overflow-x-auto">
           {QUICK_ACTIONS.map((q) => (
             <button key={q.label} type="button" className={`${chip(false)} shrink-0`} disabled={!ready || busy} onClick={() => send(q.prompt, q.label)}>
@@ -180,6 +229,7 @@ function Chat() {
             <Send {...ICON} size={18} />
           </button>
         </form>
+        {ready && <Sees onChange={() => openSettings('assistant')} />}
         {chat.length > 0 && (
           <button type="button" className="self-start text-[13px] text-pencil underline-offset-2 hover:underline" onClick={() => void assistant.clearChat()}>
             Clear conversation
@@ -372,6 +422,16 @@ export function VoiceNoteSheet({ id, onClose }: { id: string; onClose: () => voi
               ) : (
                 <p className={note}>Nothing to do here. It’s kept as a note.</p>
               )}
+              {!!v.refused?.length && (
+                <div className="text-[14px] text-pencil" data-testid="voice-refused">
+                  <p>Left out:</p>
+                  <ul className="list-disc pl-5">
+                    {[...new Set(v.refused)].map((x) => (
+                      <li key={x}>{x}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               {pending.length > 0 && (
                 <button type="button" className={`${btn} mt-1`} data-testid="voice-apply-all" onClick={() => void assistant.apply(v.id, 'all')}>
                   Do {pending.length > 1 ? `all ${pending.length}` : 'it'}
@@ -399,7 +459,14 @@ export function AssistantSettings() {
   const s = useSettings();
   return (
     <div className="flex flex-col gap-4">
-      <Toggle on={s.assistantAutoApply} onChange={(v) => void settings.update({ assistantAutoApply: v })} label="Let the assistant make changes" hint="On: it changes tasks straight away, and each change has Undo. Off: it suggests changes and you tap Apply." />
+      <Toggle on={s.assistantAutoApply} onChange={(v) => void settings.update({ assistantAutoApply: v })} label="Let the assistant make changes" hint="On: it makes changes straight away, and each one has Undo. Off: it suggests changes and you tap Apply." />
+      <div className="flex flex-col gap-1" data-testid="assistant-access">
+        <p className="text-[15px] font-medium text-ink">What the assistant can see</p>
+        <p className={note}>Your open tasks, always (titles, dates, lengths and open steps, not notes). The rest is up to you. What it sees goes to your own AI provider when you use the assistant, a voice note or the morning briefing.</p>
+        {(Object.keys(ACCESS) as AccessKey[]).map((k) => (
+          <Toggle key={k} on={s.assistantAccess[k]} onChange={(v) => void settings.update({ assistantAccess: { ...s.assistantAccess, [k]: v } })} label={ACCESS[k].label} hint={ACCESS[k].hint} />
+        ))}
+      </div>
       <div className="flex flex-col gap-1">
         <p className="text-[15px] text-ink">Sort voice notes with AI</p>
         <Segmented
@@ -422,7 +489,7 @@ export function AssistantSettings() {
           New private note
         </button>
       </div>
-      <p className={note}>The assistant sends your open tasks (titles, dates, estimates, open steps, no notes) to your own AI provider. Private notes are never sent. Chats and voice notes stay on this device.</p>
+      <p className={note}>Private notes, task notes, goal log notes, passwords and AI keys are never sent. Chats and voice notes stay on this device.</p>
     </div>
   );
 }

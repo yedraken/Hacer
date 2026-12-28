@@ -13,7 +13,7 @@ import { platform } from '../adapters/platform';
 import { secrets } from '../adapters/secrets';
 import { PROVIDER_ORDER, type ProviderId } from './providers';
 
-const slot = (id: ProviderId) => `ai_key_${id}`;
+const slot = (id: ProviderId) => `ai_key_${id}` as const;
 const mem = new Map<ProviderId, string>();
 const listeners = new Set<() => void>();
 const changed = () => listeners.forEach((l) => l());

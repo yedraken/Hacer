@@ -42,15 +42,31 @@ export const onBreak = (h: Pick<Habit, 'breaks'>, date: string): boolean =>
     const [from, to] = b.split('/');
     return date >= from && (!to || date <= to);
   });
-export const isPaused = (h: Pick<Habit, 'breaks'>): boolean => h.breaks.endsWith('/');
-/** Pause from today, or carry on (the days in between never count against you). */
-export function togglePause(h: Habit, now = new Date()): Habit {
-  if (!isPaused(h)) return { ...h, breaks: [h.breaks, `${ymd(now)}/`].filter(Boolean).join(',') };
+export const isPaused = (h: Pick<Habit, 'breaks'>, now = new Date()): boolean => onBreak(h, ymd(now));
+/** The day a pause ends and it starts again; null = when you say so. */
+export function pausedUntil(h: Pick<Habit, 'breaks'>, now = new Date()): string | null {
+  const to = isPaused(h, now) ? h.breaks.split(',').pop()!.split('/')[1] : '';
+  return to ? ymd(addDays(parseYmd(to), 1)) : null;
+}
+/** Pause from today, until a day (it starts again then) or until you carry on. */
+export function pauseHabit(h: Habit, until: string | null, now = new Date()): Habit {
+  const before = isPaused(h, now) ? resumeHabit(h, now) : h;
+  return { ...before, breaks: [before.breaks, `${ymd(now)}/${until ? ymd(addDays(parseYmd(until), -1)) : ''}`].filter(Boolean).join(',') };
+}
+/** Carry on (the days in between never count against you). */
+export function resumeHabit(h: Habit, now = new Date()): Habit {
+  if (!isPaused(h, now)) return h;
   const from = h.breaks.split(',').pop()!.slice(0, 10);
   const rest = h.breaks.split(',').slice(0, -1);
   // Paused and carried on the same day: nothing happened.
   return { ...h, breaks: [...rest, ...(from < ymd(now) ? [`${from}/${ymd(addDays(now, -1))}`] : [])].join(',') };
 }
+export const togglePause = (h: Habit, now = new Date()): Habit => (isPaused(h, now) ? resumeHabit(h, now) : pauseHabit(h, null, now));
+
+export const DAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+/** "Every day", "3 times a week", "Mon, Wed" */
+export const howOften = (h: Pick<Habit, 'perWeek' | 'days'>): string => (h.perWeek ? `${h.perWeek} time${h.perWeek === 1 ? '' : 's'} a week` : h.days.length === 7 ? 'Every day' : h.days.map((d) => DAY_SHORT[d]).join(', '));
+export const fromMonday = (days: number[]): number[] => [...days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
 
 /** The habit as it was on a day in the past. */
 export function asOf(h: Habit, date: string): Habit {

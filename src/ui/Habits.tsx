@@ -5,14 +5,13 @@ import { useMemo, useRef, useState } from 'react';
 import { settings } from '../app/settings';
 import { habitsFromFiles } from '../app/taskService';
 import {
-  asDayPart, DAY_PARTS, dayState, habitAdvice, habitId, HABIT_IDEAS, habitLetter, habitLine, habitTitle, iconFrom, heatmap, isDone, isForToday, isPaused, newHabit, parseYmd, PART_LABEL, REST, settledToday, SMALL, stageOf, startOf, streak, strength, timesDone, todayStr, togglePause, weekCount,
+  asDayPart, DAY_PARTS, DAY_SHORT, dayState, habitAdvice, HABIT_IDEAS, habitLetter, habitLine, habitTitle, howOften, iconFrom, heatmap, isDone, isForToday, isPaused, newHabit, parseYmd, PART_LABEL, pausedUntil, REST, settledToday, SMALL, stageOf, startOf, streak, strength, timesDone, todayStr, togglePause, weekCount,
   type DayLog, type Habit, type HabitAdvice,
 } from '../core';
 import { useApp } from './ctx';
 import { useSettings } from './hooks';
 import { Empty, SectionTitle, Sheet, Toggle, btn, chip, ghost, h3, input, note, section } from './kit';
 
-const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const small = 'min-h-11 shrink-0 rounded-md px-3 text-[14px] font-medium';
 
 export function useHabits(): { habits: Habit[]; logs: Map<string, DayLog> } {
@@ -59,28 +58,22 @@ function canDraw(icon: string): boolean {
   return ok;
 }
 
+/** "Paused", "Paused until Mon 4 Jan" */
+function pausedText(h: Habit): string {
+  const until = pausedUntil(h);
+  return until ? `Paused until ${parseYmd(until).toLocaleDateString(undefined, { weekday: 'short', day: 'numeric', month: 'short' })}` : 'Paused';
+}
+
 function HabitIcon({ habit: h }: { habit: Habit }) {
   return h.icon && canDraw(h.icon) ? <span aria-hidden>{h.icon}</span> : <span aria-hidden className="text-[0.85em] font-semibold text-ink-soft">{habitLetter(h)}</span>;
 }
 
-const howOften = (h: Habit) => (h.perWeek ? `${h.perWeek} time${h.perWeek === 1 ? '' : 's'} a week` : h.days.length === 7 ? 'Every day' : h.days.map((d) => DAY_NAMES[d]).join(', '));
 const amount = (h: Habit, v: unknown) => `${typeof v === 'number' ? v : 0}/${h.target}${h.unit ? ` ${h.unit}` : ''}`;
-const fromMonday = (days: number[]) => [...days].sort((a, b) => ((a + 6) % 7) - ((b + 6) % 7));
 
 /** Save one habit (new or changed), keeping its place in the list. */
 function useSaveHabit() {
   const { rt } = useApp();
-  const { habits } = useHabits();
-  return async (h: Habit) => {
-    let id = h.id;
-    if (!id) {
-      const base = habitId(h.name);
-      id = base;
-      for (let n = 2; habits.some((x) => x.id === id); n++) id = `${base}_${n}`;
-    }
-    const next = { ...h, id, name: h.name.trim(), days: fromMonday(h.days), started: h.started ?? (h.id ? null : todayStr()) };
-    await rt.service.saveHabits(habits.some((x) => x.id === id) ? habits.map((x) => (x.id === id ? next : x)) : [...habits, next]);
-  };
+  return (h: Habit) => rt.service.saveHabit(h);
 }
 
 /** How settled it is: a bar that climbs as you do it, and barely dips when you miss one. */
@@ -407,8 +400,8 @@ export function HabitForm({ initial, onClose }: { initial: Habit; onClose: () =>
             d.days.length < 7 && (
               <div className="flex gap-0.5">
                 {[1, 2, 3, 4, 5, 6, 0].map((i) => (
-                  <button key={i} type="button" aria-pressed={d.days.includes(i)} aria-label={DAY_NAMES[i]} className={`grid size-11 place-items-center rounded-full text-[13px] ${d.days.includes(i) ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`} onClick={() => (d.days.includes(i) ? d.days.length > 1 && set({ days: d.days.filter((x) => x !== i) }) : set({ days: [...d.days, i] }))}>
-                    {DAY_NAMES[i].slice(0, 2)}
+                  <button key={i} type="button" aria-pressed={d.days.includes(i)} aria-label={DAY_SHORT[i]} className={`grid size-11 place-items-center rounded-full text-[13px] ${d.days.includes(i) ? 'bg-ink text-paper' : 'text-ink-soft hover:bg-paper-2'}`} onClick={() => (d.days.includes(i) ? d.days.length > 1 && set({ days: d.days.filter((x) => x !== i) }) : set({ days: [...d.days, i] }))}>
+                    {DAY_SHORT[i].slice(0, 2)}
                   </button>
                 ))}
               </div>
@@ -481,7 +474,7 @@ export function HabitForm({ initial, onClose }: { initial: Habit; onClose: () =>
 
 export function HabitDetail({ habit: h, onClose }: { habit: Habit; onClose: () => void }) {
   const { rt } = useApp();
-  const { habits, logs } = useHabits();
+  const { logs } = useHabits();
   const { forgivingStreaks } = useSettings();
   const save = useSaveHabit();
   const [editing, setEditing] = useState(false);
@@ -494,7 +487,7 @@ export function HabitDetail({ habit: h, onClose }: { habit: Habit; onClose: () =
     <Sheet title={canDraw(h.icon) ? habitTitle(h) : h.name} onClose={onClose} testId="habit-detail">
       <div className="flex flex-col gap-4">
         <div className="flex flex-col gap-2 rounded-xl border border-rule bg-card p-4">
-          <p className="text-[15px] text-ink">{[h.cue, howOften(h)].filter(Boolean).join(' · ')}</p>
+          <p className="text-[15px] text-ink">{[h.cue, howOften(h), paused ? pausedText(h) : ''].filter(Boolean).join(' · ')}</p>
           {h.why && <p className={note}>Because: {h.why}</p>}
           <Strength habit={h} logs={logs} wide />
           <p className="text-[13px] text-pencil">Most habits take about two months to settle. Missing a day here and there barely matters.</p>
@@ -539,7 +532,7 @@ export function HabitDetail({ habit: h, onClose }: { habit: Habit; onClose: () =
                   className={`flex min-h-14 flex-col items-center justify-center gap-1 rounded-lg text-[12px] ${state === 'done' ? 'bg-[var(--hl)] text-ink' : state === 'small' ? 'bg-[var(--hl)]/45 text-ink' : state === 'missed' ? 'border border-rule text-ink-soft' : 'text-pencil opacity-70'}`}
                   onClick={() => void rt.service.logHabit(h, { date, value: hit ? (h.kind === 'bool' ? false : 0) : h.kind === 'bool' ? true : h.target })}
                 >
-                  <span>{DAY_NAMES[parseYmd(date).getDay()]}</span>
+                  <span>{DAY_SHORT[parseYmd(date).getDay()]}</span>
                   <span className="text-[14px]">{state === 'done' ? '✓' : state === 'small' ? '◐' : state === 'rest' ? '☾' : state === 'missed' ? '·' : '–'}</span>
                 </button>
               );
@@ -560,7 +553,7 @@ export function HabitDetail({ habit: h, onClose }: { habit: Habit; onClose: () =
             className={`${ghost} text-pen-red`}
             onClick={() => {
               if (!confirm(`Remove “${h.name}”? What you’ve logged stays in your journal files.`)) return;
-              void rt.service.saveHabits(habits.filter((x) => x.id !== h.id)).then(onClose);
+              void rt.service.removeHabit(h.id).then(onClose);
             }}
           >
             Remove
@@ -728,7 +721,7 @@ export function HabitsSettings() {
           </span>
           <span className="min-w-0 flex-1 text-[15px]">
             {h.name}
-            <span className="block text-[13px] text-pencil">{[isPaused(h) ? 'Paused' : howOften(h), habitLine(h)].filter(Boolean).join(' · ')}</span>
+            <span className="block text-[13px] text-pencil">{[isPaused(h) ? pausedText(h) : howOften(h), habitLine(h)].filter(Boolean).join(' · ')}</span>
           </span>
           <button type="button" className="min-h-11 px-2 text-[14px]" onClick={() => setEditing(h)}>
             Edit

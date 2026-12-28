@@ -1,7 +1,7 @@
 // Google sign-in for Drive sync and Calendar, per platform.
 import { platform } from '../adapters/platform';
 import { cloudApps } from '../config';
-import { secrets } from '../adapters/secrets';
+import { SECRET_GOOGLE, secrets } from '../adapters/secrets';
 import { createPkce } from '../storage/dropbox';
 import { StorageAuthError, StorageOfflineError } from '../storage/storageAdapter';
 import { syncLog } from './syncLog';
@@ -51,7 +51,6 @@ interface Tok {
   scope?: string;
 }
 
-const SECRET = 'google_tokens';
 let tok: Tok | null = null;
 let refreshInFlight: Promise<string> | null = null;
 
@@ -66,7 +65,7 @@ async function load(): Promise<Tok | null> {
     }
     return tok;
   }
-  const raw = await secrets.get(SECRET).catch(() => null);
+  const raw = await secrets.get(SECRET_GOOGLE).catch(() => null);
   tok = raw ? (JSON.parse(raw) as Tok) : null;
   return tok;
 }
@@ -83,8 +82,8 @@ async function save(t: Tok | null) {
     }
     return;
   }
-  if (t) await secrets.set(SECRET, JSON.stringify(t));
-  else await secrets.remove(SECRET);
+  if (t) await secrets.set(SECRET_GOOGLE, JSON.stringify(t));
+  else await secrets.remove(SECRET_GOOGLE);
 }
 
 // ---------- web: Google Identity Services token client ----------
