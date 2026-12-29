@@ -68,6 +68,8 @@ export function Preview({ text, pick, onPick }: { text: string; pick?: string | 
 export function CaptureSheet({ onClose, project, today, startVoice, slot: tapped }: { onClose: () => void; project?: string; today?: boolean; startVoice?: boolean; /** A gap tapped in the calendar. */ slot?: Slot }) {
   const { rt } = useApp();
   const [text, setText] = useState('');
+  const [saving, setSaving] = useState(false);
+  const submitting = useRef(false);
   const [pick, setPick] = useState<string | null>(null);
   const [slot, setSlot] = useState(tapped);
   const [lines, setLines] = useState<string[] | null>(null);
@@ -106,10 +108,21 @@ export function CaptureSheet({ onClose, project, today, startVoice, slot: tapped
     setText((t) => `${t.trim()} ${token}`.trim() + ' ');
     ref.current?.focus();
   };
-  const submit = () => {
-    if (!text.trim()) return;
-    const amb = parseQuickAdd(text).ambiguous;
-    void rt.service.capture(text, 'typed', { project, today, slot, ...(amb && !slot ? { due: pick ?? amb[0].due } : {}) });
+  const submit = async () => {
+    if (!text.trim() || submitting.current) return;
+    submitting.current = true;
+    setSaving(true);
+    try {
+      const amb = parseQuickAdd(text).ambiguous;
+      const saved = await rt.service.capture(text, 'typed', { project, today, slot, ...(amb && !slot ? { due: pick ?? amb[0].due } : {}) });
+      if (!saved) throw new Error('Empty task');
+      void saved.done.catch(() => showSnackbar({ message: 'Saved. Check your Inbox for pending tasks.' }));
+    } catch {
+      submitting.current = false;
+      setSaving(false);
+      showSnackbar({ message: 'Couldn’t save the task. Try again.' });
+      return;
+    }
     if (slot && slot.timer !== settings.get().blockTimer) void settings.update({ blockTimer: slot.timer });
     if (slot?.timer) void askToRing();
     setText('');
@@ -125,11 +138,12 @@ export function CaptureSheet({ onClose, project, today, startVoice, slot: tapped
           className="flex min-h-12 items-center gap-1 rounded-xl border-2 border-ink/80 bg-card pl-3 pr-0.5"
           onSubmit={(e) => {
             e.preventDefault();
-            submit();
+            void submit();
           }}
         >
           <input
             ref={ref}
+            disabled={saving}
             data-testid="new-task"
             aria-label="New task"
             autoComplete="off"
@@ -150,7 +164,7 @@ export function CaptureSheet({ onClose, project, today, startVoice, slot: tapped
             }}
           />
           {text.trim() ? (
-            <button type="submit" aria-label="Add" className="grid size-11 place-items-center rounded-lg bg-ink text-paper">
+            <button type="submit" disabled={saving} aria-label="Add" className="grid size-11 place-items-center rounded-lg bg-ink text-paper">
               <Plus {...ICON} />
             </button>
           ) : (

@@ -63,6 +63,10 @@ function record(path: string, before: string | null, after: string | null) {
 export function recordingStore(files: FileStore, store: KeyValue): FileStore {
   kv = store;
   if (!loaded) loaded = store.get<UndoEntry[]>(KEY).then((e) => void ((entries = e ?? []), emit()));
+  return observeWrites(files, record);
+}
+
+function observeWrites(files: FileStore, record: (path: string, before: string | null, after: string | null) => void): FileStore {
   const live = (f: LocalFile | undefined | null) => (f && !f.deleted ? f.content : null);
   return {
     ...files,
@@ -71,6 +75,17 @@ export function recordingStore(files: FileStore, store: KeyValue): FileStore {
     subscribe: (l) => files.subscribe(l),
     async bulkPut(fs) {
       for (const f of fs) await this.put(f);
+    },
+    async modify(path, change) {
+      let before: string | null = null;
+      let after: string | null = null;
+      await files.modify(path, (now) => {
+        const next = change(now);
+        before = live(now);
+        after = next === undefined ? before : live(next);
+        return next;
+      });
+      record(path, before, after);
     },
     async put(f) {
       const before = live(await files.get(f.path));
@@ -83,6 +98,39 @@ export function recordingStore(files: FileStore, store: KeyValue): FileStore {
       record(p, before, null);
     },
   } as FileStore;
+}
+
+// Capture only writes made through this batch. A sync or another window can
+// insert files at any point, and none of those belong to this Undo.
+export function batchStore(files: FileStore) {
+  const edits = new Map<string, UndoItem>();
+  const scoped = observeWrites(files, (path, before, after) => {
+    if (SKIP.test(path) || before === after) return;
+    const first = edits.get(path);
+    if (first) first.after = after;
+    else edits.set(path, { path, before, after });
+  });
+  const undo = async () => {
+    let restored = false;
+    await files.modifyAll((now) => {
+      const current = new Map(now.map((f) => [f.path, f]));
+      const put: LocalFile[] = [];
+      const forget: string[] = [];
+      for (const { path, before, after } of edits.values()) {
+        if (before === after) continue;
+        const f = current.get(path);
+        // A move touches two paths. Do not partially undo it or replace later edits.
+        if ((f && !f.deleted ? f.content : null) !== after) return { put: [] };
+        if (before !== null) put.push({ ...f, path, rev: f?.rev ?? null, content: before, dirty: true, deleted: false, mtime: Date.now() });
+        else if (f?.rev) put.push({ ...f, deleted: true, dirty: false, mtime: Date.now() });
+        else forget.push(path);
+      }
+      restored = true;
+      return { put, forget };
+    });
+    return restored;
+  };
+  return { scoped, undo };
 }
 
 export const undoHistory = {

@@ -32,7 +32,7 @@ export function dueLabel(due: string | null, part?: DayPart | null): { text: str
 
 export interface RowActions {
   onOpen: () => void;
-  onComplete: () => void;
+  onComplete: () => void | Promise<void>;
   onDelete: () => void;
   onToday?: () => void;
   onTomorrow?: () => void;
@@ -92,7 +92,7 @@ export function TaskRow(p: Props) {
   const longSwipe = Math.min(LONG_SWIPE_PX, width * 0.55);
 
   const complete = () => {
-    if (locked) return;
+    if (locked || striking) return;
     if (task.status === 'done') return p.onComplete();
     // If subtasks remain unfinished, expand them inline so the user can check them off (or finish all via snackbar).
     if (remainingSteps > 0) {
@@ -102,7 +102,9 @@ export function TaskRow(p: Props) {
     }
     setStriking(true);
     if (navigator.vibrate) navigator.vibrate(12);
-    setTimeout(p.onComplete, 260);
+    // Save immediately, even if the phone goes to sleep during the animation.
+    // A refused completion must leave the row tappable.
+    void Promise.resolve(p.onComplete()).finally(() => setStriking(false));
   };
 
   const buttons: [string, (() => void) | undefined, string][] = [

@@ -178,7 +178,9 @@ export function firstOn(rec: string, from: Date, anchorYmd?: string | null): str
   if (!r) return null;
   if (r.kind === 'after') return ymd(day0(from));
   const anchor = anchorYmd ? parseYmd(anchorYmd) : day0(from);
-  for (let i = 0; i < 400; i++) {
+  // A valid interval can be as long as 999 weeks or 99 months.
+  const horizon = r.kind === 'every' ? r.n * (r.unit === 'w' ? 7 : 1) : r.kind === 'everyMonths' ? 31 * r.n : 400;
+  for (let i = 0; i < horizon; i++) {
     const d = addDays(from, i);
     if (matches(r, d, anchor)) return ymd(d);
   }
@@ -220,13 +222,10 @@ export function nextOccurrence(rec: string, prevDue: string | null, today: Date 
     return fromToday;
   }
   const anchor = prevDue ? parseYmd(prevDue) : day0(today);
-  const start = addDays(today, 1);
-  for (let i = 0; i < 800; i++) {
-    const d = addDays(start, i);
-    if (i === 799 && r.kind === 'yearly') break;
-    if (matches(r, d, anchor)) return ymd(d);
-  }
-  return null;
+  // Finishing early consumes the scheduled occurrence, too. Otherwise the
+  // next ID can equal this task's own ID and the series silently stops.
+  const start = addDays(anchor > today ? anchor : today, 1);
+  return firstOn(rec, start, ymd(anchor));
 }
 
 /** True if this repeat rule makes sense as a flexible week-only repeat (no fixed weekday). */

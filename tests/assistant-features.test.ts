@@ -10,6 +10,11 @@ const h = vi.hoisted(() => {
   const db = {
     files: {
       all: async () => [...files.values()], get: async (p: string) => files.get(p), put: async (f: LocalFile) => void files.set(f.path, f),
+      modify: async (p: string, change: Parameters<FileStore['modify']>[1]) => {
+        const next = change(files.get(p));
+        if (next === null) files.delete(p);
+        else if (next) files.set(p, next);
+      },
       bulkPut: async (fs: LocalFile[]) => fs.forEach((f) => files.set(f.path, f)), remove: async (p: string) => void files.delete(p), subscribe: () => () => {},
     } as unknown as FileStore,
     captures: { all: async () => [], put: async () => {}, remove: async () => {}, subscribe: () => () => {} },

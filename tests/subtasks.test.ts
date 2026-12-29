@@ -1,4 +1,5 @@
 // Tests for subtask completion guards, auto-complete/reopen, and stepToTask bidirectional sync.
+import { onSnackbar } from '../src/app/events';
 import { describe, expect, it } from 'vitest';
 import { DEFAULT_SETTINGS } from '../src/app/settings';
 import { TaskService } from '../src/app/taskService';
@@ -130,4 +131,95 @@ describe('subtasks & stepToTask', () => {
     await svc.toggleSubtask('/Projects/Home/Laundry.md', 0);
     expect((await svc.get(childPath!))?.status).toBe('todo');
   });
+});
+
+describe('Task saves and repeats', () => {
+  const path = '/Inbox/Report.md';
+
+  it('keeps both edits when typing and completing at the same time', async () => {
+    const { db, svc } = makeService();
+    await seedTask(db, path, 'Report');
+    await Promise.all([svc.update(path, { status: 'done' }), svc.update(path, { notes: 'Final draft' })]);
+    expect(await svc.get(path)).toMatchObject({ status: 'done', notes: 'Final draft' });
+  });
+
+  it('does not lose either history entry when two changes finish together', async () => {
+    const { svc } = makeService();
+    await Promise.all([1, 2].map((t) => svc.appendHistory('report', { t, type: 'edited', note: String(t) })));
+    expect((await svc.log('report')).map((e) => e.note).sort()).toEqual(['1', '2']);
+  });
+
+  it('Undo removes the untouched repeat even if its pipeline changed, and does not reuse the calendar link', async () => {
+    const { db, svc } = makeService();
+    await seedTask(db, path, 'Report', { recurrence: 'daily', due_date: '2020-01-01', pipeline_state: 'today', calendar_event: 'original-event' });
+    let undo: (() => void) | undefined;
+    const off = onSnackbar((e) => { if (e.key?.startsWith('done-')) undo = e.action?.run; });
+    try {
+      await svc.setStatus(path, 'done');
+      const copy = (await svc.allTasks()).find((t) => t.path !== path)!;
+      const ref = copy.calendar_event;
+      await undo!();
+      expect((await svc.allTasks()).map((t) => t.path)).toEqual([path]);
+      expect(ref).toBeNull();
+    } finally { off(); }
+  });
+
+  it('does not revive a deleted note or overwrite a task with a late autosave', async () => {
+    const { db, svc } = makeService();
+    const note = await svc.createNote('Inbox', 'Draft');
+    await db.files.remove(note);
+    await svc.saveNote(note, 'late');
+    expect(await db.files.get(note)).toBeUndefined();
+    await seedTask(db, path, 'Report');
+    await svc.saveNote(path, 'late');
+    expect((await svc.get(path))?.title).toBe('Report');
+  });
+});
+
+it('converts the latest note draft to a single task at the same path', async () => {
+  const { db, svc } = makeService();
+  const path = await svc.createNote('Inbox', 'Original');
+  await svc.saveNote(path, '# Updated title\n\nLast words');
+  await svc.noteToTask(path);
+  expect((await svc.get(path))?.title).toBe('Updated title');
+  expect((await svc.get(path))?.notes).toContain('Last words');
+  expect((await db.files.all()).filter((f) => f.path.startsWith('/Inbox/'))).toHaveLength(1);
+});
+
+describe('Batch Undo', () => {
+  it('undoes moves without deleting unrelated files arriving from sync', async () => {
+    const { db, svc } = makeService();
+    const task = await seedTask(db, '/Inbox/A.md', 'A');
+    const undo = await svc.runBatch([task], async (service, t) => {
+      await service.update(t.path, { project: 'Work' });
+      await seedTask(db, '/Inbox/Synced.md', 'Synced');
+    });
+    expect(await undo()).toBe(true);
+    expect((await svc.allTasks()).map((t) => t.path).sort()).toEqual(['/Inbox/A.md', '/Inbox/Synced.md']);
+  });
+
+  it('does not partially undo a batch if one task was subsequently edited', async () => {
+    const { db, svc } = makeService();
+    const a = await seedTask(db, '/Inbox/A.md', 'A');
+    const b = await seedTask(db, '/Inbox/B.md', 'B');
+    const undo = await svc.runBatch([a, b], async (service, t) => {
+      await service.update(t.path, { category: 'Work' });
+    });
+    await svc.update(b.path, { notes: 'later' });
+    expect(await undo()).toBe(false);
+    expect((await svc.get(a.path))?.category).toBe('Work');
+    expect((await svc.get(b.path))?.notes).toBe('later');
+  });
+});
+
+it('uses the time a queued notification was tapped, including across midnight', async () => {
+  const { db, svc } = makeService();
+  const { path } = await seedTask(db, '/Inbox/Read.md', 'Read');
+  const pressed = new Date(2026, 11, 8, 23, 57);
+  await svc.snooze(path, 10, pressed);
+  expect((await svc.get(path))?.reminder).toBe('2026-12-09T00:07');
+  await svc.snooze(path, 'tomorrow', pressed);
+  expect((await svc.get(path))?.reminder).toBe('2026-12-09T09:00');
+  await svc.rollover([path], 'tomorrow', pressed);
+  expect((await svc.get(path))?.due_date).toBe('2026-12-09');
 });

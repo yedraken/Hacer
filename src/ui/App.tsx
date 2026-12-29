@@ -141,8 +141,10 @@ export function App() {
         else setFocus(true);
       }),
       on('open-task', (e) => {
-        const p = (e as CustomEvent<string>).detail;
-        if (typeof p === 'string' && parseHabitRef(p)) return setTab('habits');
+        const detail = (e as CustomEvent<string | { path?: string } | null>).detail;
+        const p = typeof detail === 'string' ? detail : detail?.path;
+        if (!p) return;
+        if (parseHabitRef(p)) return setTab('habits');
         void rt.service.get(p).then((t) => t && setTask(t));
       }),
       on('start-tour', () => (setShowSettings(false), setSettingsGroup(undefined), setTour(true))), // started from Settings, which would cover it
@@ -246,14 +248,6 @@ export function App() {
   }, [s.wifiContexts]);
 
   useEffect(() => (project ? pushBack(() => setProject(null)) : undefined), [project]);
-  useEffect(() => {
-    const onOpenTask = (e: Event) => {
-      const path = (e as CustomEvent<{ path?: string }>).detail?.path;
-      if (path) openTask(path);
-    };
-    window.addEventListener('open-task', onOpenTask);
-    return () => window.removeEventListener('open-task', onOpenTask);
-  }, [allTasks]);
 
   if (capture && rt) return <CaptureScreen request={capture} rt={rt} onDone={() => setCapture(null)} />;
   if (!rt || !files)

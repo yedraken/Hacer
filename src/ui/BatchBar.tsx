@@ -1,5 +1,6 @@
 // Multi-select batch action bar: edit dates, weeks, @lists, categories, projects, status, or delete many tasks at once (with Undo).
 import { useEffect, useState } from 'react';
+import type { TaskService } from '../app/taskService';
 import { showSnackbar } from '../app/events';
 import { CATEGORIES, contextKey, contextTag, contextsInUse, currentWeek, projectsOf, todayStr, tomorrowStr, type Task } from '../core';
 import { useApp } from './ctx';
@@ -29,16 +30,11 @@ export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
   const projects = ['Inbox', ...projectsOf(allTasks, Object.keys(metas)).filter((p) => p !== 'Inbox')];
   const contexts = [...new Set([...s.contexts.map((c) => c.name), ...contextsInUse(allTasks).map((u) => u.name)])];
 
-  const runBatch = async (label: string, fn: (t: Task) => Promise<void>) => {
+  const runBatch = async (label: string, fn: (service: TaskService, t: Task) => Promise<void>) => {
     if (busy) return;
     setBusy(true);
     try {
-      const before = new Map<string, string | null>();
-      for (const t of picked) before.set(t.path, await rt.service.readRaw(t.path));
-      const beforePaths = await rt.service.livePaths();
-      for (const t of picked) await fn(t);
-      const afterPaths = await rt.service.livePaths();
-      const created = [...afterPaths].filter((p) => !beforePaths.has(p));
+      const undo = await rt.service.runBatch(picked, fn);
       const n = picked.length;
       onClear();
       showSnackbar({
@@ -47,8 +43,7 @@ export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
         action: {
           label: 'Undo',
           run: async () => {
-            for (const p of created) await rt.service.writeRaw(p, null);
-            for (const [path, content] of before) await rt.service.writeRaw(path, content);
+            if (!(await undo())) showSnackbar({ message: 'These tasks changed again. Undo was skipped to keep your latest edits.' });
           },
         },
       });
@@ -86,7 +81,7 @@ export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
           type="button"
           disabled={busy}
           className={pill}
-          onClick={() => void runBatch('Moved to Today', (t) => rt.service.update(t.path, { due_date: todayStr(), due_week: null, ...(t.start_date && t.start_date > todayStr() ? { start_date: null } : {}) }, { skipTodayCheck: true }).then(() => {}))}
+          onClick={() => void runBatch('Moved to Today', (service, t) => service.update(t.path, { due_date: todayStr(), due_week: null, ...(t.start_date && t.start_date > todayStr() ? { start_date: null } : {}) }, { skipTodayCheck: true }).then(() => {}))}
         >
           Today
         </button>
@@ -94,7 +89,7 @@ export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
           type="button"
           disabled={busy}
           className={pill}
-          onClick={() => void runBatch('Moved to This week', (t) => rt.service.update(t.path, { due_date: null, due_time: null, due_week: currentWeek() }, { skipTodayCheck: true }).then(() => {}))}
+          onClick={() => void runBatch('Moved to This week', (service, t) => service.update(t.path, { due_date: null, due_time: null, due_week: currentWeek() }, { skipTodayCheck: true }).then(() => {}))}
         >
           This week
         </button>
@@ -102,7 +97,7 @@ export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
           type="button"
           disabled={busy}
           className={pill}
-          onClick={() => void runBatch('Moved to Tomorrow', (t) => rt.service.update(t.path, { due_date: tomorrowStr(), due_week: null }, { skipTodayCheck: true }).then(() => {}))}
+          onClick={() => void runBatch('Moved to Tomorrow', (service, t) => service.update(t.path, { due_date: tomorrowStr(), due_week: null }, { skipTodayCheck: true }).then(() => {}))}
         >
           Tomorrow
         </button>
@@ -117,7 +112,7 @@ export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
               e.target.value = '';
               if (!name) return;
               const tag = contextTag(name);
-              void runBatch(`Tagged @${contextKey(name)}`, (t) => rt.service.update(t.path, { tags: [...new Set([...t.tags, tag])] }, { skipTodayCheck: true }).then(() => {}));
+              void runBatch(`Tagged @${contextKey(name)}`, (service, t) => service.update(t.path, { tags: [...new Set([...t.tags, tag])] }, { skipTodayCheck: true }).then(() => {}));
             }}
           >
             <option value="">+ @list…</option>
@@ -137,7 +132,7 @@ export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
             const category = e.target.value;
             e.target.value = '';
             if (!category) return;
-            void runBatch(`Set category to ${category}`, (t) => rt.service.update(t.path, { category }, { skipTodayCheck: true }).then(() => {}));
+            void runBatch(`Set category to ${category}`, (service, t) => service.update(t.path, { category }, { skipTodayCheck: true }).then(() => {}));
           }}
         >
           <option value="">Category…</option>
@@ -156,7 +151,7 @@ export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
             const project = e.target.value;
             e.target.value = '';
             if (!project) return;
-            void runBatch(`Moved to ${project}`, (t) => rt.service.update(t.path, { project }, { skipTodayCheck: true }).then(() => {}));
+            void runBatch(`Moved to ${project}`, (service, t) => service.update(t.path, { project }, { skipTodayCheck: true }).then(() => {}));
           }}
         >
           <option value="">Move to…</option>
@@ -170,7 +165,7 @@ export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
           type="button"
           disabled={busy}
           className="min-h-9 shrink-0 rounded-full bg-ink px-3 text-[13px] font-medium text-paper disabled:opacity-40"
-          onClick={() => void runBatch('Completed', (t) => rt.service.setStatus(t.path, 'done', false).then(() => {}))}
+          onClick={() => void runBatch('Completed', (service, t) => service.setStatus(t.path, 'done', false).then(() => {}))}
         >
           Done
         </button>
@@ -178,7 +173,7 @@ export function BatchBar({ tasks, selected, onSelectAll, onClear }: Props) {
           type="button"
           disabled={busy}
           className="min-h-9 shrink-0 rounded-full border border-pen-red/40 bg-paper px-3 text-[13px] font-medium text-pen-red hover:bg-pen-red/10 disabled:opacity-40"
-          onClick={() => void runBatch('Deleted', (t) => rt.service.remove(t.path, false))}
+          onClick={() => void runBatch('Deleted', (service, t) => service.remove(t.path, false))}
         >
           Delete
         </button>
