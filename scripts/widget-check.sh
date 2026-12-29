@@ -44,6 +44,31 @@ UI3=$(ui); echo "===== add / list / progress / ramble ====="; texts "$UI3"
 if echo "$UI3" | grep -qiE "Can.t load widget|Problem loading widget"; then echo "WIDGET_FAILED: a widget shows an error"; FAIL=1; fi
 for want in "+ Task" "Tasks" "2 of 5" "Ramble"; do echo "$UI3" | grep -qF "$want" || { echo "WIDGET_FAILED: missing \"$want\""; FAIL=1; }; done
 
+# Quick capture must open the editable field, both cold and after an inline reply.
+check_quick_add() {
+  for attempt in 1 2 3 4 5; do
+    sleep 2
+    if ui | grep -q 'Quick add' ; then
+      echo "QUICK_ADD_OK: $1"
+      return
+    fi
+  done
+  echo "QUICK_ADD_FAILED: $1"
+  FAIL=1
+}
+adb shell am start -S -W -n app.hacer/.WidgetProbeActivity --ei set 5
+check_quick_add "cold launch"
+# Dismiss the keyboard if present, then tap Cancel to leave the app running.
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+B=$(ui | tr '>' '\n' | grep 'text="Cancel"' | head -1 | grep -o 'bounds="\[[0-9]*,[0-9]*\]\[[0-9]*,[0-9]*\]"' | grep -o '[0-9]\+' | tr '\n' ' ')
+if [ -n "$B" ]; then
+  set -- $B; adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); sleep 1
+fi
+if ui | grep -q 'Quick add'; then echo "QUICK_ADD_FAILED: cancel"; FAIL=1; fi
+adb shell am start -W -n app.hacer/.WidgetProbeActivity --ei set 5 --es last example
+check_quick_add "warm launch after reply"
+
 # Timers with the app gone: one counting down, one that starts by itself, then both go off.
 adb shell appops set app.hacer SCHEDULE_EXACT_ALARM allow
 adb shell am start -S -W --activity-clear-task -n app.hacer/.WidgetProbeActivity --ei set 3

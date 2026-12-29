@@ -5,6 +5,7 @@ import { chooseEngine, voiceErrorMessage, type SpeechSession } from '../adapters
 import { captureAndConfirm, finishAndroidCapture, type CaptureRequest } from '../app/nativeBridge';
 import type { Runtime } from '../app/runtime';
 import { isEmptyTranscript } from '../core';
+import { pushBack } from './backStack';
 import { MicButton } from './MicButton';
 import { assistant } from '../app/assistant';
 import { privateNotes } from '../app/privateNotes';
@@ -16,10 +17,32 @@ export function CaptureScreen({ request, rt, onDone }: { request: CaptureRequest
   const [interim, setInterim] = useState('');
   const session = useRef<SpeechSession | null>(null);
   const finished = useRef(false);
+  const [savingText, setSavingText] = useState(false);
+  const [saveError, setSaveError] = useState(false);
 
   const finish = async (text: string | null) => {
     if (finished.current) return;
     finished.current = true;
+    if (request.mode === 'text') {
+      if (text != null) {
+        setSavingText(true);
+        setSaveError(false);
+        try {
+          // Wait for local storage only. AI triage may need a connection.
+          const saved = await rt.service.capture(text, 'typed', { snackbar: false });
+          if (!saved) throw new Error('Empty task');
+          void saved.done.catch(() => systemNotify('Saved. Check the Inbox for pending tasks.'));
+        } catch {
+          finished.current = false;
+          setSavingText(false);
+          setSaveError(true);
+          return;
+        }
+        void systemNotify('Task saved', { haptic: true });
+      }
+      onDone();
+      return;
+    }
     if (request.mode === 'ramble') {
       // Ramble: with AI, it's sorted into tasks and the review opens in the app. Without AI, it's
       // kept as a private thought (encrypted), so nothing said is lost.
@@ -32,7 +55,7 @@ export function CaptureScreen({ request, rt, onDone }: { request: CaptureRequest
     }
     if (text != null) {
       if (isEmptyTranscript(text)) await systemNotify("Didn't catch that");
-      else await captureAndConfirm(rt, text, request.mode === 'share' ? 'share' : request.mode === 'text' ? 'hotkey' : 'voice');
+      else await captureAndConfirm(rt, text, request.mode === 'share' ? 'share' : 'voice');
     }
     onDone();
     await finishAndroidCapture();
@@ -54,7 +77,15 @@ export function CaptureScreen({ request, rt, onDone }: { request: CaptureRequest
   const [typed, setTyped] = useState('');
 
   useEffect(() => {
-    if (request.mode === 'text') return; // widget "+": quick-add modal
+    if (request.mode === 'text') {
+      // Android removes a handler when Back is pressed. Keep it available after a failed save.
+      let remove = pushBack(close);
+      function close() {
+        if (finished.current) remove = pushBack(close);
+        else void finish(null);
+      }
+      return () => remove();
+    }
     if (request.mode === 'share') {
       void finish(request.text.slice(0, 4000));
       return;
@@ -63,11 +94,12 @@ export function CaptureScreen({ request, rt, onDone }: { request: CaptureRequest
     engine
       .start(setInterim)
       .then((s) => {
-        if (cancelled) return s.cancel();
+        if (cancelled || finished.current) return s.cancel();
         session.current = s;
         s.ended?.then(() => void stop()); // stops by itself after a pause
       })
       .catch(async (e) => {
+        if (cancelled || finished.current) return;
         await systemNotify(voiceErrorMessage(e));
         await finish(null);
       });
@@ -86,19 +118,20 @@ export function CaptureScreen({ request, rt, onDone }: { request: CaptureRequest
             className="flex flex-col gap-3 text-left"
             onSubmit={(e) => {
               e.preventDefault();
-              void finish(typed.trim() ? typed : null);
+              if (typed.trim()) void finish(typed.trim());
             }}
           >
             <label className="font-hand text-[26px] text-ink" htmlFor="quick-text">
               Quick add
             </label>
-            <input id="quick-text" autoFocus enterKeyHint="done" className="min-h-12 rounded-xl border-2 border-ink bg-card px-4 text-[16px] text-ink focus:outline-none" placeholder="Create a budget due tomorrow #finance" value={typed} onChange={(e) => setTyped(e.target.value)} />
+            <input id="quick-text" disabled={savingText} autoFocus enterKeyHint="done" className="min-h-12 rounded-xl border-2 border-ink bg-card px-4 text-[16px] text-ink focus:outline-none" placeholder="Create a budget due tomorrow #finance" value={typed} onChange={(e) => setTyped(e.target.value)} />
+            {saveError && <p role="alert" className="text-pen-red">Couldn’t save this task. Try again.</p>}
             <div className="flex justify-end gap-2">
-              <button type="button" className="min-h-12 px-4 text-[15px] text-ink-soft" onClick={() => void finish(null)}>
+              <button type="button" disabled={savingText} className="min-h-12 px-4 text-[15px] text-ink-soft" onClick={() => void finish(null)}>
                 Cancel
               </button>
-              <button type="submit" className="min-h-12 rounded-lg bg-ink px-5 text-[15px] font-medium text-paper">
-                Add
+              <button type="submit" disabled={savingText || !typed.trim()} className="min-h-12 rounded-lg bg-ink px-5 text-[15px] font-medium text-paper disabled:opacity-50">
+                {savingText ? 'Saving…' : 'Add'}
               </button>
             </div>
           </form>

@@ -52,7 +52,7 @@ class QuickCaptureService : Service() {
 
         fun build(context: Context, last: String?): Notification {
             val nm = context.getSystemService(NotificationManager::class.java)
-            if (nm.getNotificationChannel(CHANNEL) == null) {
+            if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(CHANNEL) == null) {
                 nm.createNotificationChannel(NotificationChannel(CHANNEL, "Quick capture", NotificationManager.IMPORTANCE_LOW).apply {
                     setShowBadge(false)
                 })
@@ -68,18 +68,25 @@ class QuickCaptureService : Service() {
                 .addRemoteInput(remoteInput)
                 .setAllowGeneratedReplies(false)
                 .build()
+            // The whole row must work even when Android collapses the inline actions.
+            fun openCapture(mode: String, requestCode: Int) = PendingIntent.getActivity(
+                context, requestCode,
+                Intent(context, MainActivity::class.java)
+                    .setAction(Intent.ACTION_VIEW)
+                    .setData(Uri.parse("hacer://capture?mode=$mode"))
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
             val voice = Notification.Action.Builder(
-                Icon.createWithResource(context, R.drawable.ic_tile_mic), "Speak",
-                PendingIntent.getActivity(
-                    context, 2,
-                    Intent(Intent.ACTION_VIEW, Uri.parse("hacer://capture?mode=voice")).setPackage(context.packageName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-                ),
+                Icon.createWithResource(context, R.drawable.ic_tile_mic), "Speak", openCapture("voice", 2),
             ).build()
-            return Notification.Builder(context, CHANNEL)
+            @Suppress("DEPRECATION")
+            val builder = if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, CHANNEL) else Notification.Builder(context)
+            return builder
+                .setContentIntent(openCapture("text", 1))
                 .setSmallIcon(R.drawable.ic_tile_mic)
-                .setContentTitle(if (last != null) "Added: $last" else "Quick capture")
-                .setContentText("Tap “Add task” to type a task")
+                .setContentTitle(if (last != null) "Task queued" else "Quick capture")
+                .setContentText("Tap to open Quick add or use “Add task” here")
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
@@ -93,6 +100,7 @@ class QuickCaptureService : Service() {
 /** Receives the inline reply, queues it, and refreshes the notification (which also clears its spinner). */
 class QuickCaptureReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action != QuickCaptureService.ACTION_ADD) return
         val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(QuickCaptureService.KEY_TEXT)?.toString()?.trim()
         if (!text.isNullOrEmpty()) CaptureQueue.add(context, text, "typed")
         context.getSystemService(NotificationManager::class.java)

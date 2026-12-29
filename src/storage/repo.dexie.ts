@@ -43,7 +43,17 @@ export function createLocalDb(name: string): LocalDb {
     },
     captures: {
       all: () => db.captures.orderBy('createdAt').toArray(),
-      put: async (c) => void (await db.captures.put(c)),
+      put: async (c, nativeId) => {
+        if (!nativeId) return void (await db.captures.put(c));
+        // Only the head of the native FIFO can be replayed. Keep the receipt even
+        // after triage removes the capture, in case the app died before the ack.
+        const key = 'lastNativeCapture';
+        await db.transaction('rw', db.captures, db.kv, async () => {
+          if ((await db.kv.get(key))?.value === nativeId) return;
+          await db.captures.put(c);
+          await db.kv.put({ key, value: nativeId });
+        });
+      },
       remove: async (id) => void (await db.captures.delete(id)),
       subscribe: (cb) => live(() => db.captures.orderBy('createdAt').toArray(), cb),
     },
