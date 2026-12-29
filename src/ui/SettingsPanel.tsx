@@ -317,7 +317,7 @@ export function PlatformSection() {
       <div className={section}>
         <h3 className={h3}>Android</h3>
         <Toggle on={s.quickCaptureNotification} onChange={(v) => void settings.update({ quickCaptureNotification: v })} label="Quick-capture notification" />
-        <p className={note}>Keeps a small notification with an “Add task” box you can type into without opening the app. Widgets (task list and “The One Thing”) are in your launcher’s widget list.</p>
+        <p className={note}>Tap the notification to open Quick add. Expand it and tap “Add task” to type without opening Hacer, or “Speak” to dictate.</p>
       </div>
     );
   if (platform !== 'tauri') return <p className={note}>Install the Windows or Android app for hotkeys, widgets and reminders that ring when Hacer is closed.</p>;

@@ -23,6 +23,20 @@ class WidgetProbeActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (timers(intent.getIntExtra("set", 1))) return finish()
+        if (intent.getIntExtra("set", 1) == 5) {
+            // Use the real notification's pending intent, including after a reply.
+            val notification = QuickCaptureService.build(this, intent.getStringExtra("last"))
+            check(notification.actions.any { action ->
+                action.remoteInputs?.any { it.resultKey == QuickCaptureService.KEY_TEXT } == true
+            })
+            check(notification.actions.any { it.title.toString() == "Speak" })
+            val tap = checkNotNull(notification.contentIntent)
+            window.decorView.post {
+                tap.send()
+                finish()
+            }
+            return
+        }
         val today = Alarms.today()
         WidgetData.save(
             this,

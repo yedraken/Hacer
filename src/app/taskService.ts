@@ -284,7 +284,7 @@ export class TaskService {
 
   // ---------- capture & triage ----------
 
-  async capture(raw: string, source: Source, opts: { project?: string; snackbar?: boolean; today?: boolean; due?: string | null; slot?: Slot } = {}): Promise<CaptureResult | null> {
+  async capture(raw: string, source: Source, opts: { nativeId?: string; project?: string; snackbar?: boolean; today?: boolean; due?: string | null; slot?: Slot } = {}): Promise<CaptureResult | null> {
     if (!raw.trim()) return null;
     const c: Capture = { id: newId(), raw: raw.trim(), source, project: opts.project ?? INBOX, createdAt: Date.now(), ...(opts.due !== undefined ? { due: opts.due } : {}), ...(opts.slot ? { slot: opts.slot } : {}) };
     const parsed = parseQuickAdd(c.raw);
@@ -301,7 +301,7 @@ export class TaskService {
       if (first) c.due = first;
       else if (opts.today) c.raw = `${c.raw} today`;
     }
-    await this.db.captures.put(c);
+    await this.db.captures.put(c, opts.nativeId);
     const snack = opts.snackbar ?? true;
     const key = `cap-${c.id}`;
     const done = this.triage(c).then(async (t) => {

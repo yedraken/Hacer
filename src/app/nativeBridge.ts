@@ -1,4 +1,5 @@
 // Hooks that only exist on native platforms (spec §5).
+import { captureSweep } from './androidCaptures';
 import { systemNotify } from '../adapters/notify';
 import { platform } from '../adapters/platform';
 import type { SpeechSession } from '../adapters/speech';
@@ -97,14 +98,24 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
     if (mode === 'thought') window.dispatchEvent(new CustomEvent('quick-note')); // Ramble widget: private thought
     if (mode === 'text') onCapture({ mode: 'text' }); // widget "+" → quick-add modal
   };
-  handleUrl((await App.getLaunchUrl())?.url);
-  await App.addListener('appUrlOpen', ({ url }) => handleUrl(url));
+  // A second intent can arrive while Capacitor is resolving the launch URL.
+  let receivedUrl = false;
+  await App.addListener('appUrlOpen', ({ url }) => {
+    receivedUrl = true;
+    handleUrl(url);
+  });
+  const launch = await App.getLaunchUrl();
+  if (!receivedUrl) handleUrl(launch?.url);
 
   const checkShare = async () => {
     try {
       const r = await SendIntent.checkSendIntentReceived();
       const text = [r.description, r.title, r.url].find((s) => s && s.trim());
-      if (text) onCapture({ mode: 'share', text: decodeURIComponent(text) });
+      if (text) {
+        let decoded = text;
+        try { decoded = decodeURIComponent(text); } catch { /* plain text can contain a literal % */ }
+        onCapture({ mode: 'share', text: decoded });
+      }
     } catch {
       /* no share */
     }
@@ -113,22 +124,23 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
   window.addEventListener('sendIntentReceived', () => void checkShare());
   // Sweep text captured natively (catchphrase service, quick-capture notification) into triage.
   const { TriageNative } = await import('../adapters/nativePlugin');
-  const sweep = async () => {
-    const { items } = await TriageNative.drain().catch(() => ({ items: [] }));
-    for (const it of items) {
-      const text = it.source === 'voice' ? normalizeSpoken(it.text) : it.text;
-      if (text.trim()) await rt.service.capture(text, it.source === 'voice' ? 'voice' : 'typed');
+  const sweep = captureSweep(TriageNative, async (it) => {
+    const text = it.source === 'voice' ? normalizeSpoken(it.text) : it.text;
+    if (text.trim()) {
+      const saved = await rt.service.capture(text, it.source, { nativeId: it.id });
+      void saved?.done.catch(() => systemNotify('Saved. Check the Inbox for pending tasks.'));
     }
-  };
+  }, () => void systemNotify('Quick capture interrupted. Reopen Hacer to retry.'));
   // Commands from notification buttons and the widget, made while the app was closed.
   const commands = async () => {
     const { items } = await TriageNative.drainCommands().catch(() => ({ items: [] as { type: string; path?: string; minutes?: number; at?: number }[] }));
     for (const c of items) await handleCommand(rt, c.type, c.path ?? '', '', c.minutes, c.at);
   };
-  await sweep();
-  await commands();
+  // Subscribe before reading the queue so a reply during startup cannot be missed.
   await TriageNative.addListener('capture', () => void sweep());
   await TriageNative.addListener('command', () => void commands());
+  await sweep();
+  await commands();
   await TriageNative.addListener('backgroundSync', () => {
     void sweep();
     void commands();
@@ -194,16 +206,28 @@ export async function initAndroid(rt: Runtime, onCapture: (c: CaptureRequest) =>
   });
 
   // Persistent quick-capture notification follows the setting.
-  const applyQuickCapture = () => void TriageNative.setQuickCapture({ enabled: settings.get().quickCaptureNotification }).catch(() => {});
+  let lastEnabled: boolean | undefined;
+  const applyQuickCapture = () => {
+    const enabled = settings.get().quickCaptureNotification;
+    if (enabled === lastEnabled) return;
+    lastEnabled = enabled;
+    void TriageNative.setQuickCapture({ enabled }).catch(() => {
+      if (enabled && settings.get().quickCaptureNotification) {
+        void systemNotify('Quick capture couldn’t start. Check notification access and try again.');
+      }
+    });
+  };
   applyQuickCapture();
   settings.subscribe(applyQuickCapture);
 
   await App.addListener('resume', () => {
     void sweep();
     void commands();
-    void rt.mirror.sync();
+    if (settings.get().syncEvery !== -1) void rt.mirror.sync();
   });
-  await App.addListener('pause', () => void rt.mirror.sync());
+  await App.addListener('pause', () => {
+    if (settings.get().syncEvery !== -1) void rt.mirror.sync();
+  });
 }
 
 export async function finishAndroidCapture(): Promise<void> {

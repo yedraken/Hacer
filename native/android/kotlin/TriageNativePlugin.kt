@@ -110,25 +110,48 @@ class TriageNativePlugin : Plugin() {
             requestPermissionForAlias("notifications", call, "notifPerms")
             return
         }
-        QuickCaptureService.start(context)
-        call.resolve()
+        startQuickCapture(call)
     }
 
     @PermissionCallback
     private fun notifPerms(call: PluginCall) {
         if (getPermissionState("notifications") != PermissionState.GRANTED) return call.reject("Notifications are off")
-        QuickCaptureService.start(context)
-        call.resolve()
+        startQuickCapture(call)
+    }
+
+    private fun startQuickCapture(call: PluginCall) {
+        try {
+            val nm = context.getSystemService(android.app.NotificationManager::class.java)
+            val blocked = Build.VERSION.SDK_INT >= 26 &&
+                nm.getNotificationChannel(QuickCaptureService.CHANNEL)?.importance == android.app.NotificationManager.IMPORTANCE_NONE
+            if (!nm.areNotificationsEnabled() || blocked) return call.reject("Notifications are off")
+            QuickCaptureService.start(context)
+            call.resolve()
+        } catch (e: RuntimeException) {
+            call.reject("Could not start Quick capture", e)
+        }
     }
 
     // ---------- capture queue ----------
 
     @PluginMethod
-    fun drain(call: PluginCall) {
-        val q = CaptureQueue.drain(context)
-        val items = JSArray()
-        for (i in 0 until q.length()) items.put(q.getJSONObject(i))
-        call.resolve(JSObject().put("items", items))
+    fun pendingCaptures(call: PluginCall) {
+        try {
+            call.resolve(JSObject().put("items", CaptureQueue.pending(context)))
+        } catch (e: Exception) {
+            call.reject("Could not read captures", e)
+        }
+    }
+
+    @PluginMethod
+    fun acknowledgeCapture(call: PluginCall) {
+        val id = call.getString("id") ?: return call.reject("Missing capture ID")
+        try {
+            CaptureQueue.acknowledge(context, id)
+            call.resolve()
+        } catch (e: Exception) {
+            call.reject("Could not acknowledge capture", e)
+        }
     }
 
     // ---------- calendar ----------

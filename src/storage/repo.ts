@@ -57,7 +57,8 @@ export interface FileStore {
 
 export interface CaptureStore {
   all(): Promise<Capture[]>;
-  put(c: Capture): Promise<void>;
+  /** The Android queue delivers one item at a time until its save is acknowledged. */
+  put(c: Capture, nativeId?: string): Promise<void>;
   remove(id: string): Promise<void>;
   subscribe(cb: (c: Capture[]) => void): () => void;
 }
