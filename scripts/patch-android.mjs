@@ -254,7 +254,7 @@ addOnce(
 // CI only: a probe that hosts the widgets on an emulator to prove they render (never shipped).
 if (process.env.HACER_WIDGET_PROBE) {
   cpSync(join(root, 'native/android/probe'), javaDir, { recursive: true });
-  addOnce('WidgetProbeActivity', '</application>', `    <activity android:name=".WidgetProbeActivity" android:exported="true" />\n    `);
+  addOnce('WidgetProbeActivity', '</application>', `    <activity android:name=".WidgetProbeActivity" android:exported="true" android:taskAffinity="app.hacer.probe" android:excludeFromRecents="true" />\n    `);
 }
 
 writeFileSync(manifestPath, m);

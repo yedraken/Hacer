@@ -66,7 +66,7 @@ if [ -n "$B" ]; then
   set -- $B; adb shell input tap $(( ($1 + $3) / 2 )) $(( ($2 + $4) / 2 )); sleep 1
 fi
 if ui | grep -q 'Quick add'; then echo "QUICK_ADD_FAILED: cancel"; FAIL=1; fi
-adb shell am start -W -n app.hacer/.WidgetProbeActivity --ei set 5 --es last example
+adb shell am start -W --activity-clear-task -n app.hacer/.WidgetProbeActivity --ei set 5 --es last example
 check_quick_add "warm launch after reply"
 
 # Timers with the app gone: one counting down, one that starts by itself, then both go off.
