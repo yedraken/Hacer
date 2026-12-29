@@ -554,6 +554,9 @@ export class Mirror {
       if (!mine || mine !== idOf(theirs.content)) return this.keepBoth(path, theirs);
     }
     let base = f.base ?? (f.rev ? null : f.content);
+    // A first upload (including a retry) is not a shared ancestor. Treating our
+    // own completed task as the base makes an open copy look like an explicit Undo.
+    if (!f.rev && mine && base === f.content && theirs.content !== base && /^status:/m.test(f.content)) base = null;
     // A goal started on two devices has no version in common: keep what both wrote. (If the cloud has exactly
     // what we last tried to send, it's our own upload whose answer got lost, and that is the common one.)
     if (!f.rev && isGoalPath(path) && theirs.content !== base) base = null;

@@ -1,6 +1,6 @@
 // Mirror + encryption against an in-memory cloud (no network).
 import { describe, expect, it } from 'vitest';
-import { parseTaskFile, serializeTask } from '../src/core';
+import { merge3, parseTaskFile, serializeTask } from '../src/core';
 import type { FileStore, KeyValue, LocalFile } from '../src/storage/repo';
 import { ConflictError, NotFoundError, type ListResult, type StorageAdapter } from '../src/storage/storageAdapter';
 import { decryptText, encryptText, isEncrypted, newConfig } from '../src/sync/crypto';
@@ -117,6 +117,42 @@ describe('mirror', () => {
     await m.switchAdapter(two);
     await m.start();
     expect([...two.files.keys()]).toEqual(['/inbox/call dave.md']);
+  });
+
+  it('keeps a tick when the first upload meets an open copy with the same ID, even after retry', async () => {
+    for (const retry of [false, true]) {
+      const cloud = new FakeCloud();
+      const path = '/Inbox/Report.md';
+      const d = device();
+      const open = parseTaskFile(path, task('Report'), () => 'Report');
+      const done = serializeTask({ ...open, status: 'done', completed_at: '2026-12-01T10:00:00Z', pipeline_state: 'done' });
+      await cloud.upload(path, serializeTask({ ...open, pipeline_state: 'inbox', notes: 'Cloud note' }), null);
+      await d.store.put({ ...local(path, done), base: retry ? done : undefined });
+      const mirror = new Mirror({ adapter: cloud, files: d.store, kv: d.kvs, useLongpoll: false, onDrop: async () => {} });
+      await mirror.start();
+      await mirror.sync();
+      const remote = (await cloud.download(path)).content;
+      expect(d.files.get(path)!.content).toBe(remote);
+      expect(parseTaskFile(path, remote, () => '')).toMatchObject({
+        status: 'done', completed_at: '2026-12-01T10:00:00Z', pipeline_state: 'done', notes: 'Cloud note',
+      });
+    }
+  });
+
+  it('merges a concurrent reschedule without letting its pipeline reopen the task, and respects Undo', () => {
+    const path = '/Inbox/Report.md';
+    const taskFile = parseTaskFile(path, task('Report'), () => 'Report');
+    const original = serializeTask({ ...taskFile, pipeline_state: 'inbox' });
+    const done = serializeTask({ ...taskFile, status: 'done', completed_at: '2026-12-01T10:00:00Z', pipeline_state: 'done' });
+    const later = serializeTask({ ...taskFile, due_date: '2030-01-01', pipeline_state: 'later' });
+    for (const merged of [merge3(original, later, done), merge3(original, done, later), merge3(null, later, done)]) {
+      expect(parseTaskFile(path, merged, () => '')).toMatchObject({
+        status: 'done', completed_at: '2026-12-01T10:00:00Z', pipeline_state: 'done', due_date: '2030-01-01',
+      });
+    }
+    for (const reopened of [merge3(done, done, original), merge3(done, original, done)]) {
+      expect(parseTaskFile(path, reopened, () => '')).toMatchObject({ status: 'todo', completed_at: null, pipeline_state: 'inbox' });
+    }
   });
 
   it('both devices edit the same task offline: fields merge', async () => {
