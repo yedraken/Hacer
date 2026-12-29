@@ -82,7 +82,7 @@ function mergeLines(base: string, ours: string, theirs: string): string {
 /**
  * Merge `ours` and `theirs`, both edited from `base`. With no base (unknown, e.g. a Dropbox
  * "conflicted copy"), fields that differ come from whichever file was updated more recently and
- * body lines from both are kept.
+ * body lines from both are kept. Tied completion conflicts favour the completed copy.
  */
 export function merge3(base: string | null, ours: string, theirs: string): string {
   if (ours === theirs) return ours;
@@ -91,6 +91,17 @@ export function merge3(base: string | null, ours: string, theirs: string): strin
   if (!O.ok || !T.ok) return mergeLines(base ?? '', ours, theirs);
   const B = base !== null ? split(base) : null;
   const theirsNewer = updatedOf(T.fm) > updatedOf(O.fm);
+  // A concurrent scheduling edit changes pipeline_state too. Taking it from
+  // the open copy would make applyExternalPipelines reopen a completed task.
+  // With no shared version, prefer completion unless the open edit is newer.
+  const done = (fm: Map<string, string>) => /^status:\s*["']?done["']?\s*$/i.test(fm.get('status') ?? '');
+  let completion: Map<string, string> | undefined;
+  if (O.fm.has('status') && T.fm.has('status') && done(O.fm) !== done(T.fm)) {
+    const closed = done(O.fm) ? O.fm : T.fm;
+    const open = closed === O.fm ? T.fm : O.fm;
+    if (B) completion = done(B.fm) ? open : closed;
+    else completion = updatedOf(open) > updatedOf(closed) ? open : closed;
+  }
   const keys = [...O.fm.keys(), ...[...T.fm.keys()].filter((k) => !O.fm.has(k))];
   const out: string[] = [];
   for (const k of keys) {
@@ -98,7 +109,8 @@ export function merge3(base: string | null, ours: string, theirs: string): strin
     const t = T.fm.get(k);
     const b = B?.fm.get(k);
     let v: string | undefined;
-    if (o === t) v = o;
+    if (completion && (k === 'status' || k === 'completed_at' || k === 'pipeline_state')) v = completion.get(k);
+    else if (o === t) v = o;
     else if (k === 'updated') v = theirsNewer ? t : o;
     else if (B && o === b) v = t; // only they changed it (or removed it)
     else if (B && t === b) v = o; // only we changed it
