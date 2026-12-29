@@ -32,6 +32,7 @@ class WidgetProbeActivity : Activity() {
             check(notification.actions.any { it.title.toString() == "Speak" })
             val tap = checkNotNull(notification.contentIntent)
             window.decorView.post {
+                Log.i("HacerProbe", "quick-capture tap last=${intent.getStringExtra("last")}")
                 tap.send()
                 finish()
             }
