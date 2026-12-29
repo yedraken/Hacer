@@ -256,6 +256,8 @@ export async function oneThing(tasks: Task[], files: Awaited<ReturnType<typeof l
 
 /** Notification / toast / widget buttons. */
 export async function handleCommand(rt: Runtime, type: string, path: string, digest: string, minutes?: number, when = Date.now()): Promise<void> {
+  // Queued widget actions may be replayed after midnight, or hours after a snooze.
+  const pressed = new Date(when);
   if (path.startsWith('timer:')) return timerCommand(rt, type, path, minutes || 10, when);
   // A habit's reminder: "Done" ticks it for the day it was for.
   const ref = parseHabitRef(path);
@@ -265,7 +267,7 @@ export async function handleCommand(rt: Runtime, type: string, path: string, dig
     if (type === 'done') await rt.service.logHabit(h, { date: ref.date, value: h.kind === 'count' ? h.target : true });
     else if (type.startsWith('snooze') && platform !== 'capacitor') {
       // Android rings it again itself.
-      const later: ReminderItem = { id: `habit-${h.id}`, path, title: habitTitle(h), body: habitLine(h) || 'Time for your habit', at: Date.now() + (type === 'snooze60' ? 60 : (minutes ?? 10)) * 60_000 };
+      const later: ReminderItem = { id: `habit-${h.id}`, path, title: habitTitle(h), body: habitLine(h) || 'Time for your habit', at: when + (type === 'snooze60' ? 60 : (minutes ?? 10)) * 60_000 };
       await localDb.kv.set('habitSnoozed', [...((await localDb.kv.get<ReminderItem[]>('habitSnoozed')) ?? []).filter((r) => r.path !== path), later]);
       window.dispatchEvent(new Event('hacer-rearm'));
     } else if (type === 'open') window.dispatchEvent(new CustomEvent('open-view', { detail: 'habits' }));
@@ -276,35 +278,35 @@ export async function handleCommand(rt: Runtime, type: string, path: string, dig
       if (path) await rt.service.setStatus(path, 'done', false);
       break;
     case 'snooze':
-      if (path) await rt.service.snooze(path, minutes ?? 10);
+      if (path) await rt.service.snooze(path, minutes ?? 10, pressed);
       break;
     case 'moveTomorrow': {
       // Widget "Tmrw": the task itself moves to tomorrow (not just its reminder).
-      if (path) await rt.service.update(path, { due_date: addDaysStr(1), snoozed_until: null }, { skipTodayCheck: true });
+      if (path) await rt.service.update(path, { due_date: addDaysStr(1, pressed), snoozed_until: null }, { skipTodayCheck: true });
       break;
     }
     case 'reopen':
       if (path) await rt.service.setStatus(path, 'todo', false);
       break;
     case 'today':
-      if (path) await rt.service.update(path, { due_date: todayStr(), snoozed_until: null }, { skipTodayCheck: true });
+      if (path) await rt.service.update(path, { due_date: todayStr(pressed), snoozed_until: null }, { skipTodayCheck: true });
       break;
     case 'snooze60':
-      if (path) await rt.service.snooze(path, 60);
+      if (path) await rt.service.snooze(path, 60, pressed);
       break;
     case 'tomorrow':
-      if (path) await rt.service.snooze(path, 'tomorrow');
+      if (path) await rt.service.snooze(path, 'tomorrow', pressed);
       break;
     case 'skip':
       if (path) await skipOne(path);
       break;
     case 'pushUndone': {
-      const left = tasksFromFiles(await localDb.files.all()).filter((t) => t.status !== 'done' && t.due_date === todayStr() && !t.recurrence);
-      await rt.service.rollover(left.map((t) => t.path), 'tomorrow');
+      const left = tasksFromFiles(await localDb.files.all()).filter((t) => t.status !== 'done' && t.due_date === todayStr(pressed) && !t.recurrence);
+      await rt.service.rollover(left.map((t) => t.path), 'tomorrow', pressed);
       break;
     }
     case 'backlog': {
-      const left = tasksFromFiles(await localDb.files.all()).filter((t) => t.status !== 'done' && t.due_date === todayStr() && !t.recurrence);
+      const left = tasksFromFiles(await localDb.files.all()).filter((t) => t.status !== 'done' && t.due_date === todayStr(pressed) && !t.recurrence);
       await rt.service.rollover(left.map((t) => t.path), 'backlog');
       break;
     }

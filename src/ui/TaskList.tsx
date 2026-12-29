@@ -144,7 +144,13 @@ export function TaskList({ tasks, listKey, testId, sequence, suggestions, onKeep
       suggestion={suggestions?.has(t.path) && onKeep && onSkip ? { onKeep: () => onKeep(t), onSkip: () => onSkip(t) } : undefined}
       order={sequence ? { n: i + 1, onUp: i > 0 ? () => void svc.moveInSequence(sequence.project, t.id, -1) : undefined, onDown: i < shown.length - 1 ? () => void svc.moveInSequence(sequence.project, t.id, 1) : undefined } : undefined}
       onOpen={() => app.openTask(t)}
-      onComplete={() => void svc.setStatus(t.path, t.status === 'done' ? 'todo' : 'done')}
+      onComplete={async () => {
+        try {
+          await svc.setStatus(t.path, t.status === 'done' ? 'todo' : 'done');
+        } catch {
+          showSnackbar({ message: 'Couldn’t update this task. Please try again.' });
+        }
+      }}
       onDelete={() => void svc.remove(t.path)}
       onToday={() => void svc.update(t.path, { due_date: todayStr() })}
       onTomorrow={() => void svc.update(t.path, { due_date: tomorrowStr() }, { skipTodayCheck: true })}

@@ -2,6 +2,8 @@
 // checkbox lines, and "Make this a task" for the whole note. Autosaves.
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { backlinkIndex, bodyOf, isGoalPath, isNoteFile, linkSuggestions, noteTitle, parseLinks, resolveLink, toNote, type Linkable } from '../core';
+import { noteAutosave } from './noteAutosave';
+import { showSnackbar } from '../app/events';
 import { useApp } from './ctx';
 import { Markdown } from './round3';
 import { Sheet, ghost, input, note } from './kit';
@@ -90,17 +92,41 @@ export function NoteEditor({ path, onClose }: { path: string; onClose: () => voi
   const items = useLinkables();
   const title = noteTitle(path, text);
   const project = toNote(path, text).project;
+  const latest = useRef(text);
+  latest.current = text;
+  const service = app.rt.service;
+  const autosave = useMemo(() => noteAutosave(
+    (value) => service.saveNote(path, value),
+    () => showSnackbar({ message: 'Couldn’t save the note. Please try again.' }),
+  ), [service, path]);
+  const edit = (value: string) => {
+    latest.current = value;
+    setText(value);
+    autosave.edit(value);
+  };
   useEffect(() => {
-    const t = setTimeout(() => void app.rt.service.saveNote(path, text), 600);
-    return () => clearTimeout(t);
-  }, [text, path, app.rt]);
+    if (file && !file.deleted && !autosave.pending()) setText(file.content);
+  }, [file, autosave]);
+  useEffect(() => {
+    const onHide = () => { if (document.hidden) void autosave.flush(); };
+    document.addEventListener('visibilitychange', onHide);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      void autosave.flush();
+    };
+  }, [autosave]);
+  const close = async (action?: () => Promise<void>) => {
+    if (!(await autosave.flush())) return;
+    if (action) await action();
+    onClose();
+  };
   const before = text.slice(0, caret);
   const open = /\[\[([^\]\n]*)$/.exec(before);
   const sugg = open ? linkSuggestions(open[1], items) : [];
   const insert = (target: string) => {
     const start = caret - (open?.[1].length ?? 0);
     const next = `${text.slice(0, start)}${target}]]${text.slice(caret)}`;
-    setText(next);
+    edit(next);
     requestAnimationFrame(() => {
       const pos = start + target.length + 2;
       ref.current?.setSelectionRange(pos, pos);
@@ -112,7 +138,7 @@ export function NoteEditor({ path, onClose }: { path: string; onClose: () => voi
   return (
     <Sheet
       title={title}
-      onClose={onClose}
+      onClose={() => void close()}
       testId="note-editor"
       actions={
         <button type="button" className="min-h-12 px-2 text-[14px] text-ink" onClick={() => setPreview(!preview)}>
@@ -129,7 +155,7 @@ export function NoteEditor({ path, onClose }: { path: string; onClose: () => voi
             aria-label="Note"
             className={`${input} min-h-[50dvh] py-2 font-mono text-[15px]`}
             value={text}
-            onChange={(e) => (setText(e.target.value), setCaret(e.target.selectionStart))}
+            onChange={(e) => (edit(e.target.value), setCaret(e.target.selectionStart))}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
           />
           {sugg.length > 0 && (
@@ -157,7 +183,7 @@ export function NoteEditor({ path, onClose }: { path: string; onClose: () => voi
                   onClick={async () => {
                     const r = await app.rt.service.capture(`${t} +${project}`, 'typed');
                     const created = await r?.done;
-                    if (created) setText(text.replace(l, l.replace(t, `[[${created.title}]]`)));
+                    if (created && latest.current.includes(l)) edit(latest.current.replace(l, l.replace(t, `[[${created.title}]]`)));
                   }}
                 >
                   Make task
@@ -168,10 +194,10 @@ export function NoteEditor({ path, onClose }: { path: string; onClose: () => voi
         </div>
       )}
       <div className="mt-4 flex flex-wrap gap-2">
-        <button type="button" className={ghost} onClick={() => void app.rt.service.noteToTask(path).then(onClose)}>
+        <button type="button" className={ghost} onClick={() => void close(() => service.noteToTask(path))}>
           Make this a task
         </button>
-        <button type="button" className={`${ghost} text-pen-red`} onClick={() => void app.rt.service.remove(path).then(onClose)}>
+        <button type="button" className={`${ghost} text-pen-red`} onClick={() => void close(() => service.remove(path))}>
           Delete note
         </button>
       </div>

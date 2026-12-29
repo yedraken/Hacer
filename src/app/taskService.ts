@@ -49,6 +49,11 @@ import {
   moveInOrder,
   newId,
   newNoteContent,
+  noteTitle,
+  addDays,
+  daysBetween,
+  parseYmd,
+  absReminder,
   nextOccurrence,
   parseLog,
   parseProjectMeta,
@@ -132,7 +137,7 @@ import {
   type PipelineState,
   type RolloverMode,
 } from '../core';
-import { recordingStore, undoHistory } from './undoHistory';
+import { batchStore, recordingStore, undoHistory } from './undoHistory';
 import type { Capture, LocalDb, LocalFile, Slot } from '../storage/repo';
 import { cardStore } from './cards';
 import { showSnackbar } from './events';
@@ -272,6 +277,19 @@ export class TaskService {
     }
   }
 
+  /** Isolate the file changes made by a multi-select action, including moves and repeats. */
+  async runBatch(tasks: Task[], apply: (service: TaskService, task: Task) => Promise<void>) {
+    const { scoped, undo } = batchStore(this.db.files);
+    const service = new TaskService({ ...this.db, files: scoped }, this.getSettings, this.onChange, false, this.nameById);
+    service.calendar = this.calendar;
+    for (const task of tasks) await apply(service, task);
+    return async () => {
+      const restored = await undo();
+      if (restored) this.onChange();
+      return restored;
+    };
+  }
+
   /** Undo any recorded action, even an old one. */
   async undoAction(id: string): Promise<{ ok: boolean; changedSince: number }> {
     return undoHistory.undo(id, (p, c) => this.writeRaw(p, c), (p) => this.readRaw(p));
@@ -297,7 +315,7 @@ export class TaskService {
       // on the right day instead of sitting undated. Today counts unless its time has already passed.
       const now = new Date();
       const passed = !!parsed.time && parsed.time <= `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
-      const first = parsed.recurrence ? nextOccurrence(parsed.recurrence, null, passed ? now : new Date(now.getTime() - 864e5)) : null;
+      const first = parsed.recurrence ? nextOccurrence(parsed.recurrence, null, passed ? now : addDays(now, -1)) : null;
       if (first) c.due = first;
       else if (opts.today) c.raw = `${c.raw} today`;
     }
@@ -657,9 +675,8 @@ export class TaskService {
   }
 
   /** Evening roll-over: one tap for all. */
-  async rollover(paths: string[], to: 'tomorrow' | 'backlog' | 'keep'): Promise<void> {
+  async rollover(paths: string[], to: 'tomorrow' | 'backlog' | 'keep', d = new Date()): Promise<void> {
     if (to === 'keep') return;
-    const d = new Date();
     const tomorrow = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
     const due = to === 'tomorrow' ? `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}` : null;
     for (const p of paths) await this.update(p, { due_date: due }, { skipTodayCheck: true });
@@ -851,9 +868,11 @@ export class TaskService {
 
   async appendHistory(id: string, e: HistoryEvent): Promise<void> {
     const path = historyPath(id);
-    const prev = await this.db.files.get(path);
-    const content = appendLine(prev && !prev.deleted ? prev.content : '', { ...e, dev: this.getSettings().deviceId });
-    await this.db.files.put({ path, content, rev: prev?.rev ?? null, base: prev?.base, syncedAt: prev?.syncedAt, dirty: true, deleted: false, mtime: Date.now() });
+    const event = { ...e, dev: this.getSettings().deviceId };
+    await this.db.files.modify(path, (prev) => ({
+      ...prev, path, rev: prev?.rev ?? null, dirty: true, deleted: false, mtime: Date.now(),
+      content: appendLine(prev && !prev.deleted ? prev.content : '', event),
+    }));
   }
 
   async log(id: string): Promise<HistoryEvent[]> {
@@ -869,7 +888,7 @@ export class TaskService {
    * first. New files are now named and written one at a time, and a taken name gets the next free one
    * (the caller's task is updated to the final path).
    */
-  private async writeTask(t: Task, history?: Omit<HistoryEvent, 't'>): Promise<void> {
+  private async writeTask(t: Task, history?: Omit<HistoryEvent, 't'>): Promise<string> {
     if (history?.type !== 'created') return this.putTask(t, history);
     return withLock('hacer-new-task-file', async () => {
       const there = await this.db.files.get(t.path);
@@ -880,15 +899,25 @@ export class TaskService {
     });
   }
 
-  private async putTask(t: Task, history?: Omit<HistoryEvent, 't'>): Promise<void> {
-    const prev = await this.db.files.get(t.path);
-    // S19 / D18: pipeline_state is a mirror for other tools, refreshed on every write.
-    const open = new Set(tasksFromFiles(await this.db.files.all()).filter((x) => x.status !== 'done').map((x) => x.id));
-    t = { ...t, pipeline_state: derivePipeline(t, open) };
+  private async putTask(t: Task, history?: Omit<HistoryEvent, 't'>): Promise<string> {
+    const open = await this.openIds();
+    const saved = { ...t, pipeline_state: derivePipeline(t, open) };
+    const content = serializeTask(saved);
+    await this.db.files.modify(t.path, (prev) => ({
+      ...prev, path: t.path, rev: prev?.rev ?? null, content, dirty: true, deleted: false, mtime: Date.now(),
+    }));
+    await this.afterWrite(saved, history);
+    return content;
+  }
+
+  private async openIds(): Promise<Set<string>> {
+    return new Set(tasksFromFiles(await this.db.files.all()).filter((x) => x.status !== 'done').map((x) => x.id));
+  }
+
+  private async afterWrite(t: Task, history?: Omit<HistoryEvent, 't'>): Promise<void> {
     const last = (await this.db.kv.get<Record<string, PipelineState>>('pipelineWritten')) ?? {};
     last[t.id] = t.pipeline_state!;
     await this.db.kv.set('pipelineWritten', last);
-    await this.db.files.put({ path: t.path, content: serializeTask(t), rev: prev?.rev ?? null, base: prev?.base, syncedAt: prev?.syncedAt, dirty: true, deleted: false, mtime: Date.now() });
     if (history) await this.appendHistory(t.id, { t: Date.now(), ...history });
     this.onChange();
   }
@@ -923,7 +952,7 @@ export class TaskService {
     } else if (patch.estimated_minutes !== undefined) patch = { ...patch, duration: null };
     const part = patch.due_part !== undefined ? patch.due_part : t.due_part;
     if (!opts.skipTodayCheck && !part && patch.due_date !== undefined && patch.due_date !== t.due_date) patch = { ...patch, due_date: await this.fitToday(patch.due_date, t.title, path) };
-    const next: Task = { ...t, ...patch, tags: patch.tags ?? t.tags, subtasks: patch.subtasks ?? t.subtasks };
+    let next: Task = { ...t, ...patch, tags: patch.tags ?? t.tags, subtasks: patch.subtasks ?? t.subtasks };
     const project = patch.project !== undefined ? await this.resolveProject(patch.project) : t.project;
     if (project !== t.project) {
       const taken = await this.taken();
@@ -933,7 +962,24 @@ export class TaskService {
     }
     const fields = diffTask(t, next);
     const history = opts.history === false ? undefined : (opts.history ?? (project !== t.project ? { type: 'moved' as const, from: t.project, to: project } : Object.keys(fields).length ? { type: 'edited' as const, fields } : undefined));
-    await this.writeTask(next, history);
+    if (project !== t.project) await this.writeTask(next, history);
+    else {
+      // A sync, a tick, or another field edit may have landed while we were
+      // waiting. Apply only this patch to the current version in one transaction.
+      const open = await this.openIds();
+      let written = false;
+      await this.db.files.modify(path, (file) => {
+        if (!file || file.deleted || !isTaskContent(file.content)) return;
+        const current = parseTaskFile(path, file.content, () => t.id);
+        if (current.id !== t.id) return;
+        next = { ...current, ...patch, project, tags: patch.tags ?? current.tags, subtasks: patch.subtasks ?? current.subtasks };
+        next.pipeline_state = derivePipeline(next, open);
+        written = true;
+        return { ...file, content: serializeTask(next), dirty: true, mtime: Date.now() };
+      });
+      if (!written) return null;
+      await this.afterWrite(next, history);
+    }
     // Learn from hand edits (§3.2).
     if (!opts.history && (patch.estimated_minutes !== undefined && patch.estimated_minutes !== t.estimated_minutes || patch.category !== undefined && patch.category !== t.category || patch.energy_level !== undefined && patch.energy_level !== t.energy_level)) {
       const value: Partial<Learned[string]> = {};
@@ -1017,6 +1063,8 @@ export class TaskService {
       history: { type: done ? 'completed' : t.status === 'done' ? 'reopened' : 'status', from: t.status, to: status },
     });
 
+    if (!next) return null;
+
     // If we auto-completed all subtasks, also complete any linked [[Title]] child tasks.
     if (done && remaining > 0 && opts.completeSubtasks) {
       for (const s of prevSubtasks) {
@@ -1057,9 +1105,9 @@ export class TaskService {
           const taken = await this.taken();
           copyPath = `${folder}/${stem}.md`;
           for (let n = 2; taken.has(copyPath.toLowerCase()); n++) copyPath = `${folder}/${stem} ${n}.md`;
-          const copy: Task = { ...t, id, path: copyPath, status: 'todo', due_date: null, due_week: flexibleNextWeek, due_time: null, due_part: null, completed_at: null, reminder: null, subtasks: t.subtasks.map((s) => ({ ...s, done: false })) };
-          copyContent = serializeTask(copy);
-          await this.writeTask(copy, { type: 'created', via: 'recurrence' });
+          const copy: Task = { ...t, id, path: copyPath, status: 'todo', calendar_event: null, due_date: null, due_week: flexibleNextWeek, due_time: null, due_part: null, completed_at: null, reminder: null, subtasks: t.subtasks.map((s) => ({ ...s, done: false })) };
+          copyContent = await this.writeTask(copy, { type: 'created', via: 'recurrence' });
+          copyPath = copy.path;
         }
       } else {
         const nextDue = nextOccurrence(t.recurrence, t.due_date, new Date());
@@ -1073,13 +1121,14 @@ export class TaskService {
             for (let n = 2; taken.has(copyPath.toLowerCase()); n++) copyPath = `${folder}/${stem} ${n}.md`;
             let reminder = t.reminder ?? null;
             if (reminder && /^\d{4}-\d{2}-\d{2}T/.test(reminder) && t.due_date) {
-              const shift = Date.parse(nextDue) - Date.parse(t.due_date);
-              const r = new Date(new Date(reminder).getTime() + shift);
-              reminder = `${r.getFullYear()}-${String(r.getMonth() + 1).padStart(2, '0')}-${String(r.getDate()).padStart(2, '0')}T${String(r.getHours()).padStart(2, '0')}:${String(r.getMinutes()).padStart(2, '0')}`;
+              // Preserve the local clock time across daylight-saving changes.
+              const r = new Date(reminder);
+              r.setDate(r.getDate() + daysBetween(parseYmd(t.due_date), parseYmd(nextDue)));
+              if (Number.isFinite(r.getTime())) reminder = absReminder(r);
             }
-            const copy: Task = { ...t, id, path: copyPath, status: 'todo', due_date: nextDue, due_week: null, completed_at: null, reminder, subtasks: t.subtasks.map((s) => ({ ...s, done: false })) };
-            copyContent = serializeTask(copy);
-            await this.writeTask(copy, { type: 'created', via: 'recurrence' });
+            const copy: Task = { ...t, id, path: copyPath, status: 'todo', calendar_event: null, due_date: nextDue, due_week: null, completed_at: null, reminder, subtasks: t.subtasks.map((s) => ({ ...s, done: false })) };
+            copyContent = await this.writeTask(copy, { type: 'created', via: 'recurrence' });
+            copyPath = copy.path;
           }
         }
       }
@@ -1186,9 +1235,10 @@ export class TaskService {
     await this.update(path, { reminder }, { skipTodayCheck: true });
   }
 
-  async snooze(path: string, minutes: number | 'tomorrow'): Promise<void> {
-    const at = minutes === 'tomorrow' ? (() => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1, 9, 0); })() : new Date(Date.now() + minutes * 60_000);
-    const { absReminder } = await import('../core');
+  async snooze(path: string, minutes: number | 'tomorrow', pressed = new Date()): Promise<void> {
+    const at = minutes === 'tomorrow'
+      ? new Date(pressed.getFullYear(), pressed.getMonth(), pressed.getDate() + 1, 9)
+      : new Date(pressed.getTime() + minutes * 60_000);
     await this.update(path, { reminder: absReminder(at) }, { skipTodayCheck: true, history: { type: 'snoozed', to: absReminder(at) } });
   }
 
@@ -1318,19 +1368,31 @@ export class TaskService {
   }
 
   async saveNote(path: string, content: string): Promise<void> {
-    const prev = await this.db.files.get(path);
-    if (prev && prev.content === content) return;
-    await this.db.files.put({ path, content, rev: prev?.rev ?? null, base: prev?.base, syncedAt: prev?.syncedAt, dirty: true, deleted: false, mtime: Date.now() });
-    this.onChange();
+    let changed = false;
+    await this.db.files.modify(path, (file) => {
+      if (!file || file.deleted || file.content === content || isTaskContent(file.content)) return;
+      changed = true;
+      return { ...file, content, dirty: true, mtime: Date.now() };
+    });
+    if (changed) this.onChange();
   }
 
   /** "Make this a task" on a note. */
   async noteToTask(path: string): Promise<void> {
     const f = await this.db.files.get(path);
-    if (!f) return;
-    const t = parseTaskFile(path, f.content, newId);
-    const g = classifyOffline(t.title, await this.learned());
-    await this.writeTask({ ...t, ...g, status: 'todo', notes: t.notes }, { type: 'created', via: 'note' });
+    if (!f || f.deleted || isTaskContent(f.content)) return;
+    const title = noteTitle(path, f.content);
+    const task: Task = { ...parseTaskFile(path, f.content, newId), ...classifyOffline(title, await this.learned()), title, status: 'todo' };
+    task.pipeline_state = derivePipeline(task, await this.openIds());
+    // Convert the note in place. The new-file path would create a second file.
+    let converted = false;
+    await this.db.files.modify(path, (now) => {
+      if (!now || now.deleted || now.content !== f.content) return;
+      converted = true;
+      return { ...now, content: serializeTask(task), dirty: true, mtime: Date.now() };
+    });
+    if (converted) await this.afterWrite(task, { type: 'created', via: 'note' });
+    else showSnackbar({ message: 'This note changed. Open it again before converting.' });
   }
 
   // ---------- sharing in (A22) ----------

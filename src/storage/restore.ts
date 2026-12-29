@@ -173,7 +173,18 @@ export function planRestore(items: BackupItem[], local: LocalFile[], mode: Resto
 
   if (mode === 'replace') {
     // A second spelling of a file that's staying: only this device's record of it goes.
-    for (const t of twins) if (seen.has(t.path.toLowerCase())) plan.forget.push(t.path);
+    for (const t of twins) {
+      const key = t.path.toLowerCase();
+      if (!seen.has(key)) continue;
+      plan.forget.push(t.path);
+      // A second spelling can contain unsent edits. Show the loss and recheck
+      // its contents at confirmation, without issuing a cloud delete.
+      if (t.content !== byLower.get(key)?.content) {
+        plan.removes.push(t.path);
+        touched.push(t);
+        stats.removed++;
+      }
+    }
     for (const cur of [...byLower.values(), ...twins]) {
       if (seen.has(cur.path.toLowerCase()) || !isHacerPath(cur.path)) continue;
       if (cur.rev) plan.put.push({ ...cur, deleted: true, dirty: false, mtime: now });
